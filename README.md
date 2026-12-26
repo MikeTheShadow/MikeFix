@@ -135,8 +135,6 @@ Changes how things look, for a higher frame rate.
 With the same start settings and five minutes of moving around, the measured pack uses about 6.4 GB with MikeFix and 12.4 GB
 without it, and graphics memory drops from 4.0 to 2.5 GB.
 
-![MikeFix, Optimum and vanilla](images/overview.png)
-
 Without any other mods, MikeFix still lowers the whole game from 4.7 to 3.3 GB on average (one run each).
 
 The measured pack has about 95 mods. All figures are from one computer (Ryzen 9 7900X, RX 6800 XT, 32 GB, Linux); others will differ.
