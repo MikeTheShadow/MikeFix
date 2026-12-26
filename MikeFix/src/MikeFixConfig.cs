@@ -1,0 +1,517 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace MikeFix;
+
+/// <summary>What a setting costs, which is how ModConfig/mikefix.json is sorted. One that fits two groups is in that of its biggest cost.</summary>
+public enum Group
+{
+    /// <summary>Things are read or unpacked again when needed, or there is a short pause.</summary>
+    SavesMemoryCostsCpu,
+    /// <summary>Results are remembered instead of worked out again.</summary>
+    SavesCpuCostsMemory,
+    /// <summary>Finishes sooner because more cores are busy for a moment.</summary>
+    UsesMoreCores,
+    /// <summary>Leaves out work or copies nobody needs, at no real cost while playing.</summary>
+    LessWork,
+    /// <summary>Problems of the game and of mods.</summary>
+    Fixes,
+    /// <summary>Stopgaps for a mistake in the files of one mod. Each does nothing once that mod is fixed.</summary>
+    ModRepairs,
+    /// <summary>Changes how things look, for a higher frame rate.</summary>
+    Graphics,
+}
+
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class GroupAttribute(Group group) : Attribute
+{
+    public Group Group { get; } = group;
+}
+
+/// <summary>
+/// Stored in ModConfig/mikefix.json. Each feature can be switched off on its own,
+/// so a problem can be traced to one feature by toggling it. Everything MikeFix changes needs a setting here.
+/// </summary>
+public class MikeFixConfig
+{
+    /// <summary>
+    /// After the world has loaded, free the raw file bytes the client still holds for these
+    /// asset categories. Unpatched assets are re-read from disk when needed; patched ones are kept.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool UnloadClientAssetsAfterLoad = true;
+
+    [Group(Group.SavesMemoryCostsCpu)]
+    public string[] ClientAssetCategoriesToUnload = ["shapes", "blocktypes", "itemtypes", "entities", "patches", "recipes"];
+
+    /// <summary>
+    /// Run one compacting garbage collection a few seconds after the world has loaded, which
+    /// returns load-time garbage and large-object fragmentation to the operating system.
+    /// Causes one short pause.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool CompactHeapAfterLoad = true;
+
+    /// <summary>Same as above, shortly after leaving a world (at the main menu).</summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool CompactHeapAfterLeavingWorld = true;
+
+    /// <summary>
+    /// Drop block and item shapes once everything has been built from them. The game reads them again when
+    /// needed. A mod that changes a shape while loading and expects to find it changed later would not.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool UnloadShapesAfterLoad = true;
+
+    /// <summary>
+    /// Decode most sounds when they are first played instead of all of them after entering a world, and drop
+    /// them again when they haven't been played for five minutes. Weather and block sounds always stay ready.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool ReleaseUnusedSounds = true;
+
+    /// <summary>
+    /// Keep the packet the server sends to joining players compressed, and unpack it only during a join.
+    /// In singleplayer this also replaces the copy kept in case someone joins over LAN.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool CompressJoinPacket = true;
+
+    /// <summary>Compress what only placing a structure needs once a structure of world generation has not been used for a minute, and bring it back when it is. The game keeps every one it has ever considered. The structures stay the same. Needs ScopeGlobalUnpatchAll.</summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool PackUnusedStructures = true;
+
+    /// <summary>Give memory that was freed outside of .NET back to the system, after a clean-up and every five minutes. Only does something on Linux.</summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool ReturnFreedMemory = true;
+
+    /// <summary>With optimizeRamMode 2, don't freeze for a memory clean-up at the moment the world is entered.</summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool SkipCompactionOnEntry = true;
+
+    /// <summary>
+    /// Look up which stacks fit each meal ingredient by item, instead of comparing every ingredient with
+    /// every stack in the game. The handbook is empty until this is done.
+    /// </summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool SpeedUpHandbookRecipes = true;
+
+    /// <summary>
+    /// Look wildcard translations up by how they begin, instead of trying thousands of them for every
+    /// block and item name. Speeds up the handbook the most, but also every other place that shows names.
+    /// </summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool SpeedUpTranslations = true;
+
+    /// <summary>
+    /// Note once per world which stacks, recipes and creatures could be listed on which item's page, so
+    /// opening a handbook page doesn't have to go through all of them.
+    /// </summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool NarrowHandbookPages = true;
+
+    /// <summary>Use O(1) and prefix-indexed lookups in BlockList.Search and GameMain.SearchItems.</summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool SpeedUpBlockSearch = true;
+
+    /// <summary>
+    /// Remember what the next stage of a boat or waterwheel needs until the stage or the chosen wood or metal changes. The game goes through every block and item
+    /// for it, about three times a second while an unfinished boat is in view.
+    /// </summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool RememberBuildingHelp = true;
+
+    /// <summary>While generating new land, work out the ore veins of a column once instead of again for each of the 48 columns around it, and the noise of their outline once instead of for every vein. The land stays the same.</summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool RememberOreVeins = true;
+
+    /// <summary>While generating new land, remember which columns a cave comes near, instead of following it again for each of the 120 columns around it, and only look at the blocks inside when digging it. The land stays the same.</summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool RememberCaves = true;
+
+    /// <summary>
+    /// Don't let the server's chunk thread keep a core busy while the chunks it has left can't be worked on. Off, because the
+    /// garbage that thread makes also has .NET clean up more often: without it the game takes about 0.6 GB more on average.
+    /// </summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool RestIdleChunkThread = false;
+
+    /// <summary>
+    /// Load block, item and entity types on all cores, and build each variant without first copying the
+    /// JSON of all its siblings. Speeds up opening a world.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpTypeLoading = true;
+
+    /// <summary>Create blocks and items that only use the game's own classes on all cores. Needs SpeedUpTypeLoading on the server.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool CreateInParallel = true;
+
+    /// <summary>Avoid comparing every recipe with all others that use the same ingredient while loading.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpRecipeLoading = true;
+
+    /// <summary>Read block, item and entity shapes on all cores, and shelf shapes once instead of per variant.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpShapeLoading = true;
+
+    /// <summary>Parse the mods' JSON patches, and the files they change, on all cores.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpJsonPatches = true;
+
+    /// <summary>Describe blocks, items and recipes for the client on all cores. The client can't start loading before that is done.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpAssetsPacket = true;
+
+    /// <summary>Read the images of block, item and entity textures on eight threads instead of two.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpAtlasImages = true;
+
+    /// <summary>Skip mod icon decoding while loading a world, parallelize mod discovery/unpacking, and avoid redundant loading screen redraws.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpModLoading = true;
+
+    /// <summary>Cache repeated full-world scans and parallelize asset finalizers in slow mods (Food Shelves, Purposeful Storage, Posts and Beams, Butchering, A Culinary Artillery, Attribute Rendering Library).</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpModLoadingHooks = true;
+
+    /// <summary>Collect the blocks and light of new chunks, and find their visible faces, on several cores. Everything mods add to a chunk still happens on the game's thread.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool PrepareChunkMeshesInParallel = true;
+
+    /// <summary>Pack the map regions for the save file on all cores. The server stands still for that in every autosave.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool PackRegionsOnAllCores = true;
+
+    /// <summary>For players, also on somebody else's server: share identical data in the background once the world is entered, not while loading. A dedicated server does it before it opens.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool ShareInBackground = true;
+
+    /// <summary>Before saving, look every millisecond whether the server's other threads have stopped, not only every ten.</summary>
+    [Group(Group.LessWork)]
+    public bool NoticePauseSooner = true;
+
+    /// <summary>
+    /// The handbook behavior on every block and item builds its own hidden smelting inventory.
+    /// Use one shared inventory per side instead.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareHandbookDummyInventory = true;
+
+    /// <summary>
+    /// Don't keep the line/column records Newtonsoft attaches to every parsed JSON value.
+    /// They are only used in some error messages.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool StripJsonLineInfo = true;
+
+    /// <summary>
+    /// Shelf-style blocks (Display behavior) build identical selection boxes for every variant.
+    /// Share them between variants that use the same shape.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareDisplaySelectionBoxes = true;
+
+    /// <summary>
+    /// Blocks and items whose attribute JSON is identical share one copy. Big saving, but a mod
+    /// that edits one block's attributes at runtime would then edit all blocks sharing that copy.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareIdenticalCollectibleAttributes = true;
+
+    /// <summary>
+    /// Grid recipe input slots with identical content share one ingredient object, instead of
+    /// one clone per slot per recipe. A mod that edits one recipe's ingredient at runtime would then
+    /// edit every recipe sharing it.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareIdenticalRecipeIngredients = true;
+
+    /// <summary>
+    /// Grid recipes (mostly their outputs) and creative inventory stacks with identical attribute JSON
+    /// share one copy of that JSON. The recipes and stacks themselves stay separate.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareIdenticalStackAttributes = true;
+
+    /// <summary>Entity types with identical behavior configs (AI tasks, drops...) share one copy of each.</summary>
+    [Group(Group.LessWork)]
+    public bool ShareIdenticalEntityBehaviors = true;
+
+    /// <summary>
+    /// Creature types repeat the same animations. Let equal positions of a body part share one object. The
+    /// keyframes themselves stay separate, since attaching gear to a creature changes them.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareIdenticalKeyframes = true;
+
+    /// <summary>Blocks with equal sounds share one set of them, instead of one per block.</summary>
+    [Group(Group.LessWork)]
+    public bool ShareIdenticalBlockSounds = true;
+
+    /// <summary>
+    /// In singleplayer, let the server and the client use the same copy of equal JSON: attributes of blocks and
+    /// items, creative inventory stacks and creature behaviors, each only if its own setting is on. A mod that
+    /// edits one of them while playing would then change it for both.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool ShareBetweenServerAndClient = true;
+
+    /// <summary>
+    /// Free the space structures keep from being rotated.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool TrimStructureSchematics = true;
+
+    /// <summary>Keep the icons of the mod list at 256 pixels at most once a world has loaded.</summary>
+    [Group(Group.LessWork)]
+    public bool ShrinkModIcons = true;
+
+    /// <summary>
+    /// Show the handbook's list as soon as the names are known and fill in the text used by its search
+    /// afterwards, and show an item's page right away while its recipes and other sections are still added.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool LoadHandbookLazily = true;
+
+    /// <summary>
+    /// Opening the handbook or switching tabs is a search for nothing, for which the game counts a match at every
+    /// character of every page. Work that count out instead.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool SpeedUpHandbookSearch = true;
+
+    /// <summary>Let the client do several short loading steps per drawn frame instead of one.</summary>
+    [Group(Group.LessWork)]
+    public bool SpeedUpLaunchTasks = true;
+
+    /// <summary>Avoid string.Intern lock contention and redundant allocations when creating AssetLocations.</summary>
+    [Group(Group.LessWork)]
+    public bool SpeedUpAssetLocations = true;
+
+    /// <summary>Tesselate and upload block and item inventory meshes on demand instead of all ~80,000 while loading.</summary>
+    [Group(Group.LessWork)]
+    public bool LazyInventoryMeshes = true;
+
+    /// <summary>In singleplayer, load saved land around the player all at once instead of ring by ring. New land is still generated exactly as by the game.</summary>
+    [Group(Group.LessWork)]
+    public bool RequestSavedLandEarly = true;
+
+    /// <summary>While generating new land, work out the light of a whole column at a time, instead of looking up each block and its neighbours one by one. The light stays the same.</summary>
+    [Group(Group.LessWork)]
+    public bool SpeedUpNewLandLight = true;
+
+    /// <summary>When the game turns a structure to another direction, look up each kind of block in it once instead of every single block. The structures stay the same.</summary>
+    [Group(Group.LessWork)]
+    public bool RememberStructureBlocks = true;
+
+    /// <summary>Convert the contents of chests, signs and chiselled blocks in structures from and to text without creating an object for every few characters. The result stays the same.</summary>
+    [Group(Group.LessWork)]
+    public bool FasterStructureTexts = true;
+
+    /// <summary>Turn chiselled blocks by a quarter without a matrix for each of their boxes. They look the same.</summary>
+    [Group(Group.LessWork)]
+    public bool FasterChiselledTurning = true;
+
+    /// <summary>Copy only the used part of the buffers a chunk mesh is built in, instead of up to a megabyte for each piece.</summary>
+    [Group(Group.LessWork)]
+    public bool TrimChunkMeshCopies = true;
+
+    /// <summary>Let all handbook pages use one hidden inventory instead of one each.</summary>
+    [Group(Group.LessWork)]
+    public bool ShareHandbookPageInventory = true;
+
+    /// <summary>Don't keep every text that was ever made of a piece of JSON until the game is closed.</summary>
+    [Group(Group.LessWork)]
+    public bool ForgetJsonTexts = true;
+
+    /// <summary>Make a creature's animation tables as deep as its body, instead of as many as it has parts.</summary>
+    [Group(Group.LessWork)]
+    public bool SmallerAnimators = true;
+
+    /// <summary>When something is put into the crafting grid, don't compare each recipe that uses it with all others found so far.</summary>
+    [Group(Group.LessWork)]
+    public bool SpeedUpCrafting = true;
+
+    /// <summary>Only ask the recipes that use the rarest item in the crafting grid, instead of all that use any of them. Needs SpeedUpCrafting.</summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool SearchByRarestItem = true;
+
+    /// <summary>
+    /// Compare the crafting grid with a compact index of the recipes, by pattern and ingredient, before asking a recipe itself. Needs SearchByRarestItem.
+    /// </summary>
+    [Group(Group.SavesCpuCostsMemory)]
+    public bool IndexCraftingRecipes = true;
+
+    /// <summary>Make that index on another core when a world has loaded, instead of at the first change of a crafting grid. Needs IndexCraftingRecipes.</summary>
+    [Group(Group.UsesMoreCores)]
+    public bool PrepareCraftingIndex = true;
+
+    /// <summary>
+    /// The game crashes with "Given pos contained NaN" when a player's motion is not a number. Stop the player
+    /// for a moment instead, and log where the bad number may have come from.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool PreventInvalidMotionCrash = true;
+
+    /// <summary>
+    /// A recipe that needs a liquid of a mod that isn't there crashed the game as soon as the handbook drew it. Draw the container empty instead.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool PreventMissingLiquidCrash = true;
+
+    /// <summary>
+    /// The game crashes when the handbook page of an item can't be built, for example because one of its recipes names an item that doesn't exist. Show a message on that page instead.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool PreventBrokenPageCrash = true;
+
+    /// <summary>
+    /// Where another mod changes the code that a feature speeds up, the feature leaves that part to the game, so that the other mod works. Write
+    /// that in the log, once per start of the game, with the setting, the mod and the method: it can explain why something is still slow.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool LogWhenSteppingAside = true;
+
+    /// <summary>
+    /// When the window is closed in a singleplayer world, the game doesn't wait until the world is saved. Keep the
+    /// window open until it is. Also when the computer is shut down or the user logs out; that no longer crashes the
+    /// game either, on servers too.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool FinishSavingBeforeClosing = true;
+
+    /// <summary>Free the music of the main menu once a world is entered and it has faded out.</summary>
+    [Group(Group.Fixes)]
+    public bool FreeMenuMusic = true;
+
+    /// <summary>Free the chunks the server has just sent to a player, instead of keeping them until others are sent.</summary>
+    [Group(Group.Fixes)]
+    public bool FreeSentChunks = true;
+
+    /// <summary>Free the old grid of slots when an inventory window is built anew. The one of the creative inventory takes 33 MB each time.</summary>
+    [Group(Group.Fixes)]
+    public bool FixInventoryGridLeak = true;
+
+    /// <summary>
+    /// Shortly after a session closes, unsubscribe its mod systems from loggers that outlive it
+    /// (vanilla ErrorReporter listens to the logger), so a lingering logger can't keep the whole
+    /// closed session in memory.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool DetachOldLogWatchers = true;
+
+    /// <summary>
+    /// Many mods keep the API, world, a mod system or a dialog of the last session in a static
+    /// field. A closed session stays in memory until every such field is overwritten. Shortly after
+    /// a session closes, clear static fields in mod code that lead to that session. Mods set them
+    /// again when the next world starts. Off, because it changes data of other mods: one that fills
+    /// such a field only once per launch would miss it in the next world.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool ClearStaleStaticReferences = false;
+
+    /// <summary>
+    /// Some mods call Harmony's UnpatchAll() without an id when a world closes, which removes
+    /// every mod's patches, not just theirs. Limit such calls to the calling mod's own patches.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool ScopeGlobalUnpatchAll = true;
+
+    /// <summary>
+    /// Mod ids the session cleanup never touches: their static fields are not cleared and their
+    /// mod systems are not detached from loggers. For mods that hook deep into the engine and may
+    /// keep the client in static fields on purpose (e.g. Komet).
+    /// </summary>
+    [Group(Group.Fixes)]
+    public string[] LeaveAloneModIds = [];
+
+    /// <summary>
+    /// Biodiversity: Trees 1.0.5 asks for planks in a way the game never finds, in its recipes for the large sail and
+    /// the large gear section. None of them can be crafted, and without PreventBrokenPageCrash their handbook pages crash the game. Lets
+    /// these recipes take any plank. Changes only what is in memory, not the mod's file. Fixed in the mod's source since June 2026, but not in a release.
+    /// </summary>
+    [Group(Group.ModRepairs)]
+    public bool RepairBiodiversityTreesRecipes = true;
+
+    /// <summary>
+    /// Two recipes for blasting powder of Expanded Matter 3.8.3 need plant debris, which Wildcraft: Fruits and Nuts switches off. They can't be crafted then, and
+    /// without PreventBrokenPageCrash the handbook page of blasting powder crashes the game. Leaves these two out, but only while
+    /// plant debris is switched off. The same recipes with rot stay. Changes only what is in memory, not the mod's file.
+    /// </summary>
+    [Group(Group.ModRepairs)]
+    public bool RepairExpandedMatterRecipes = true;
+
+    /// <summary>
+    /// Draw the shadows of everything far away only in every nth frame. 1 is the game's own way, in every frame.
+    /// 2 or 3 take work off the graphics card, but far moving shadows get less smooth, which shows below about 120 fps.
+    /// Does nothing on the lowest shadow quality.
+    /// </summary>
+    [Group(Group.Graphics)]
+    public int RedrawFarShadowsEvery = 1;
+}
+
+/// <summary>Reads and writes the settings file, which lists the settings under their group.</summary>
+public static class ConfigStore
+{
+    static readonly FieldInfo[] settings = typeof(MikeFixConfig).GetFields(BindingFlags.Public | BindingFlags.Instance);
+
+    /// <summary>Reads the file, or takes the defaults if there is none, and brings it up to date. The settings count even if that fails.</summary>
+    /// <exception cref="Exception">The file can't be read or is not valid. It is left as it is.</exception>
+    public static MikeFixConfig Load(string path, Action<Exception>? notWritten = null)
+    {
+        var before = File.Exists(path) ? File.ReadAllText(path) : null;
+        bool withoutGroups = false;
+        var config = before == null ? new MikeFixConfig() : Parse(before, out withoutGroups);
+        var now = Format(config);
+        if (now == before) return config;
+        try
+        {
+            // Older builds only understand settings without groups, so keep a file they can read.
+            if (withoutGroups && !File.Exists(path + ".old")) File.Copy(path, path + ".old");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            // In one step, so that a crash or a full disk can't leave half a file.
+            File.WriteAllText(path + ".new", now);
+            File.Move(path + ".new", path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { notWritten?.Invoke(e); }
+        return config;
+    }
+
+    /// <summary>A setting counts in whichever group it stands. One outside of any, as all were before there were groups, goes first.</summary>
+    public static MikeFixConfig Parse(string text, out bool withoutGroups)
+    {
+        var config = new MikeFixConfig();
+        var file = JsonConvert.DeserializeObject<JObject>(text) ?? [];
+        foreach (var group in file.PropertyValues().OfType<JObject>()) Take(group, config);
+        withoutGroups = Take(file, config);
+        return config;
+    }
+
+    static bool Take(JObject from, MikeFixConfig config)
+    {
+        bool any = false;
+        foreach (var field in settings)
+        {
+            if (from.GetValue(field.Name, StringComparison.OrdinalIgnoreCase) is not { Type: not JTokenType.Null } value) continue;
+            field.SetValue(config, value.ToObject(field.FieldType));
+            any = true;
+        }
+        return any;
+    }
+
+    public static string Format(MikeFixConfig config)
+    {
+        var file = new JObject();
+        foreach (var group in Enum.GetValues<Group>())
+        {
+            file[group.ToString()] = new JObject(settings.Where(f => f.GetCustomAttribute<GroupAttribute>()?.Group == group)
+                .Select(f => new JProperty(f.Name, JToken.FromObject(f.GetValue(config)!))));
+        }
+        return file.ToString(Formatting.Indented);
+    }
+}

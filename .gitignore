@@ -1,0 +1,6 @@
+bin/
+obj/
+Releases/
+*.user
+dumps/
+__pycache__/

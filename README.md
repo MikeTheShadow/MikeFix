@@ -1,0 +1,179 @@
+# MikeFix
+
+A mod that fixes a lot of issues that start to appear in larger modpacks and long playthrus, for Vintage Story 1.22 (mod id `mikefix`,
+formerly "Data Compaction"). It lowers memory use, makes loading, the handbook, crafting and saving faster, and prevents some crashes.
+Every feature can be switched off in `ModConfig/mikefix.json`. Nothing is required on the other
+side: the host and each player can install it independently. On a server without MikeFix, everything marked "Client" or "Both" works for you.
+Crafting is the exception: with a big mod pack the server freezes in its own slow search, so there it needs MikeFix as well.
+
+## Features
+
+`ModConfig/mikefix.json` sorts the settings by what they cost. One that fits two groups is in that of its biggest cost.
+A setting also counts in another group or outside of any, so files from older builds keep working: they are sorted when a
+world starts, and the old one is kept as `mikefix.json.old`.
+
+### `SavesMemoryCostsCpu`
+
+Uses less memory. In return, things are read or unpacked again when they are needed, or there is a short pause.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `UnloadClientAssetsAfterLoad` | Frees raw file bytes of unpatched assets in `ClientAssetCategoriesToUnload`; the game re-reads them on demand. | Client |
+| `CompactHeapAfterLoad` / `CompactHeapAfterLeavingWorld` | One compacting garbage collection 5 s after entering a world / at the menu. In the measured pack a pause of 5.3 s that frees 6.7 GB (1.3 s when started with `tools/start-fast.sh`). | Both |
+| `UnloadShapesAfterLoad` | Drops block and item shapes once everything has been built from them; the game reads them again when needed. Turn it off if a mod's block or item looks wrong or crashes when drawn. | Client |
+| `ReleaseUnusedSounds` | Decodes most sounds when first played instead of all of them after entering a world, and drops those not played for five minutes. | Client |
+| `CompressJoinPacket` | The server keeps the packet it sends to joining players (250 MB in the measured pack, 7 MB compressed) for as long as it runs. Keeps it compressed and unpacks it only during a join. In singleplayer it replaces the copy kept for LAN joins. | Server/host |
+| `PackUnusedStructures` | The server keeps every structure it has ever considered for a place unpacked, in each direction. Compresses the contents of those not used for a minute, and brings them back when they are needed. Sizes, entrances and connectors stay, so choosing a place works as before. The structures themselves are the same. Only together with `ScopeGlobalUnpatchAll`. |
+| `ReturnFreedMemory` | Linux only: gives memory that libraries outside of .NET have freed back to the system, after a clean-up and every five minutes. Linux otherwise leaves it with the game. |
+
+### `SavesCpuCostsMemory`
+
+Saves processor time by remembering results, which takes some memory.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `RememberOreVeins` | New land: works out the ore veins that start in a column once instead of again for each of the 48 columns around it, and the noise of their outline once per place instead of once per vein. Same veins. | Server/host |
+| `RememberCaves` | New land: remembers which columns a cave comes near instead of following it again for each of the 120 columns around it, and only looks at the blocks inside when digging. Same caves. | Server/host |
+| `RestIdleChunkThread` | Lets the server's chunk thread sleep while it has nothing it can do, instead of keeping a core busy. Off by default: the game then took about 0.6 GB more memory on average. | Server/host |
+| `SpeedUpHandbookRecipes` | The handbook stays empty until every page is built, and with a big pack most of that time went into comparing each meal, pie and mixing-recipe ingredient with every stack in the game (also in A Culinary Artillery's copy of that code). Looks the candidates up by item instead; the game's own check still decides. Also stops two freezes: scrolling past two recipes from different mods that use the same recipe code, and opening an item that is listed for a meal it can never be part of (egg yolk in a vegetable stew). | Client |
+| `SpeedUpTranslations` | Every block and item name without an entry of its own was compared with thousands of wildcard entries (`block-door-*`), twice. That was most of the handbook's load time. Looks them up by how they begin instead. | Both |
+| `NarrowHandbookPages` | Opening an item's page went through every stack about five times, and through every grid recipe and creature. Notes once per world what each of them could be listed for (a few milliseconds per tick after the handbook has loaded), so the game's own code only has to check those. Also stops pages with thousands of uses (hammer, rope, shelves) from comparing everything they list with everything else. | Client |
+| `SpeedUpBlockSearch` | Replaces O(N) linear scans in `BlockList.Search` and `SearchItems` with O(1) exact lookups and prefix-indexed wildcard searches. | Both, loading a world |
+| `SearchByRarestItem` | A recipe has to use everything in the crafting grid. So this only asks the recipes that use the item with the fewest of them, and leaves out those with a pattern of another shape. The game asks every recipe that uses any of the items. If a mod changes how recipes are matched, the game's own search decides. Remembers which recipes go by items alone and which ingredients an item can be. Needs `SpeedUpCrafting`. | Both, crafting |
+| `IndexCraftingRecipes` | Keeps the grid recipes in a compact table by ingredient and pattern (8 MB on each side with 135,000 recipes), and compares the crafting grid with that first. Usually only two or three recipes are then asked themselves, instead of hundreds. Which recipe is made stays the same. Needs `SearchByRarestItem`. | Both, crafting |
+| `RememberBuildingHelp` | Looking at an unfinished boat made the game go through every block and item for each material of the next stage, about three times a second (9 to 25 ms each time in the measured pack). Remembers the answer until the stage or the chosen wood or metal changes. Also for waterwheels, where the game asks less often. Same help. | Client, building in stages |
+| `SkipCompactionOnEntry` | With `optimizeRamMode` 2 the game stopped for seconds to compact its memory right when the world was entered. | Client |
+
+### `UsesMoreCores`
+
+Finishes sooner because more cores are busy for a moment, mostly while a world loads.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `PrepareChunkMeshesInParallel` | Up to four helper threads read chunks and find their visible faces before the game's own thread builds the meshes. Steps aside if another mod patches those steps. | Client |
+| `SpeedUpTypeLoading` | Reads block, item and entity type files on all cores, and builds each variant without first copying the JSON of all its siblings. Large types are spread over several threads; the game used one thread per type. | Server/host, loading a world |
+| `CreateInParallel` | Creates blocks and items on all cores. The compiled code of each mod's class and behavior is read first: if creating one could touch anything shared with others, or another mod has patched it, those blocks are still created one after the other. | Both, loading a world |
+| `SpeedUpRecipeLoading` | Works out the grid recipes' variants on all cores, finds wildcard ingredients in one text of all codes, and notes which recipes use an ingredient without comparing each with all others. The client reads the recipes while its textures load. | Both, loading a world |
+| `SpeedUpAssetsPacket` | Before the client can start loading it needs the server's description of every block, item and recipe. Makes that on all cores, without the game's pauses in between. | Server/host, loading a world |
+| `SpeedUpShapeLoading` | Reads block, item, entity and attribute-block shapes on all cores, collects block shapes in parallel, skips synchronous disk reads on wildcard texture/shape lookups, and caches shelf shapes, display selection boxes and fruit-tree shapes instead of rebuilding them per variant. | Both, loading a world |
+| `SpeedUpAtlasImages` | Reads texture atlas images and computes average/random particle colors on all helper cores instead of one or two threads. | Client, loading a world |
+| `SpeedUpModLoading` | Skips decoding the icons of unzipped mods while loading a world, parallelizes mod info/unpacking and caches ZIP hashes in singleplayer, avoids redundant loading-screen Cairo redraws, and defers boating OGG sound decoding out of `LevelFinalize`. | Both, loading a world |
+| `SpeedUpModLoadingHooks` | Caches repeated full-world collectible scans and parallelizes asset finalizers in expensive mods (Food Shelves, Purposeful Storage, Posts and Beams, Butchering, More Piles, Sammiches, A Culinary Artillery, W4RD0's Furniture, Attribute Rendering Library) and vanilla `BlockToolMold`. | Both, loading a world |
+| `SpeedUpJsonPatches` | Parses the mods' JSON patches and target files, and serializes patched JSON back to bytes, on all cores. Patches are still applied in the game's order. | Both, loading a world |
+| `ShareInBackground` | Does the sharing described above in the background once the world is entered, not while it loads. A dedicated server does it before it opens. | Client/host |
+| `PrepareCraftingIndex` | Makes that table, and compiles the search, on another core when the world has loaded. Otherwise the first change of a crafting grid waits for it, about 0.15 s with 135,000 recipes. Needs `IndexCraftingRecipes`. | Both |
+| `PackRegionsOnAllCores` | Every autosave packs all loaded map regions while the server stands still, 8 to 13 MB in the measured pack. Does it on all cores. Same save. | Server/host |
+
+### `LessWork`
+
+Leaves out work or copies that nobody needs. No real cost while playing.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `ShareHandbookDummyInventory` | One shared hidden smelting inventory instead of one per block and item (~165k). | Client/host |
+| `StripJsonLineInfo` | Stops Newtonsoft from keeping line/column records on every parsed JSON value. | Client/host |
+| `ShareDisplaySelectionBoxes` | Shelf-type blocks with identical final selection boxes share one array. Done after loading, by content, so mods that adjust boxes per block are respected. | Both |
+| `ShareIdenticalCollectibleAttributes` | Blocks/items with identical attribute JSON share one copy. On by default. A mod that edits one block's attributes at runtime would then edit all blocks sharing it. | Both |
+| `ShareIdenticalRecipeIngredients` | Grid recipe input slots with identical content share one ingredient object instead of one clone per slot per recipe. Only plain `CraftingRecipeIngredient`s; outputs are left alone. On by default. | Both |
+| `ShareIdenticalStackAttributes` | Grid recipes (mostly their outputs) and creative inventory stacks with identical attribute JSON share one copy of that JSON. The recipes, outputs and stacks stay separate. | Both |
+| `ShareIdenticalEntityBehaviors` | Entity types with identical behavior configs (AI tasks, drops...) share one copy of each. The game already treats these as read-only. | Both |
+| `ShareIdenticalKeyframes` | Creature types with the same animations share the positions of their body parts. The keyframes stay separate, since attaching gear changes them. | Both |
+| `ShareIdenticalBlockSounds` | Blocks with equal sounds share one set instead of having one each. | Both |
+| `ShareBetweenServerAndClient` | In singleplayer the server and the client use one copy of equal JSON (attributes, creative stacks, creature behaviors). A mod that edits one while playing would then change it for both. | Singleplayer/host |
+| `TrimStructureSchematics` | Frees the space structures keep from being rotated. | Server/host |
+| `ShrinkModIcons` | Keeps the icons of the mod list at 256 pixels at most once a world has loaded. | Both |
+| `RequestSavedLandEarly` | After a teleport or while flying over land that was generated before, asks for it many columns at a time instead of ring by ring. Only for finished columns whose neighbours are finished too, so generation is not affected. | Singleplayer |
+| `SpeedUpNewLandLight` | New land: works out sunlight and the light of lamps and lava for whole columns in plain arrays instead of locking and looking up every block. Same light. Columns with blocks that decide for themselves how much light they let through get the game's own sunlight code. | Server/host |
+| `RememberStructureBlocks` | The first time a structure is considered, the game turns it to all directions. Looks up each kind of block in it once instead of every block. Same structures. | Server/host |
+| `FasterStructureTexts`, `FasterChiselledTurning` | For the same step: convert the stored contents of chests, signs and chiselled blocks without an object for every few characters, and turn chiselled blocks without a matrix for every box. Same results. | Both |
+| `TrimChunkMeshCopies` | Each piece of a chunk's mesh was copied with its whole buffers for tints and water, up to 1 MB, however little was used. Copies only the used part. |
+| `ShareHandbookPageInventory`, `ForgetJsonTexts`, `SmallerAnimators` | Small savings: one hidden inventory for all handbook pages instead of one each; texts made of JSON are no longer kept until the game is closed; animation tables of creatures as deep as their body, not as many as it has parts. |
+| `SpeedUpCrafting` | Whenever the crafting grid changes, the game lists all recipes that use the items in it, and compared each with every other one already listed. With a big pack that froze the game for seconds, and once per item when crafting with shift + click. Looks that up instead; the list, its order and the recipe found stay the same. | Both, crafting |
+| `NoticePauseSooner` | Before saving, the server waits until its other threads have stopped, and looked only every 10 ms. Looks every millisecond at first. | Server/host |
+| `LoadHandbookLazily` | Shows the handbook list as soon as the names are ready and fills in the descriptions (only used by text search) afterwards. Item pages open with their first parts and fill in over the next frames instead of holding the game until everything is built. A page that can't be built that way opens the game's way, the others aren't affected. | Client |
+| `SpeedUpHandbookSearch` | Opening the handbook or switching tabs searches for nothing, and the game then counts a match at every character of every page. Works that count out instead: 443 -> 2 ms in the measured pack. | Client |
+| `LazyInventoryMeshes` | Tesselates and uploads block and item inventory meshes on demand instead of building GPU buffers for all ~80,000 blocks and items during loading (matching how the game already handles world block meshes). | Client, loading a world |
+| `SpeedUpAssetLocations` | Eliminates `string.Intern` global lock contention and redundant lowercase/substring allocations in `AssetLocation`, creative tabs, variant parts and `TreeAttribute`. | Both, loading a world |
+| `SpeedUpLaunchTasks` | The client did one loading step per drawn frame, however short. Now several, for up to 40 ms. | Client, loading a world |
+
+### `Fixes`
+
+Problems of the game and of mods.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `DetachOldLogWatchers` | 10 s after a closed world has been saved, unsubscribes its mod systems from loggers that outlive it. | Client/host, after leaving a world |
+| `ClearStaleStaticReferences` | Off by default, because it changes data of other mods. Without it, a closed world can stay in memory until the next one is loaded or the game is closed. 10 s after a closed world has been saved, searches every mod static field (through fields, arrays and delegates, up to 12 objects deep) and clears the ones that still lead to the closed session: collections lose only the entries that lead there, delegates only the stale handlers, anything else is set to null. Stops at once when another world starts. Never searches through process-wide engine objects. In the measured pack this freed the whole old session (menu heap 6.5 GB -> 0.33 GB in the dump analysis). | Client/host, after leaving a world |
+| `ScopeGlobalUnpatchAll` | A mod calling Harmony `UnpatchAll()` without an id only removes its own patches, not every mod's. | Both |
+| `LeaveAloneModIds` | Mod ids the two cleanups above never touch. Default empty. | Client/host |
+| `PreventInvalidMotionCrash` | The game shuts down with "Given pos contained NaN" when a player's motion is not a number, which happened with this pack long before MikeFix. Stops the player for a moment instead, repairs the values that would break it again, and logs where the bad number may have come from. A chat message, once per world session, asks the player to send that log to @MikeTheShadow on Discord. | Both |
+| `PreventMissingLiquidCrash` | The game shuts down when the handbook draws a recipe whose bucket, bowl or other container has to hold a liquid that doesn't exist, usually one of a mod that isn't installed. Shows the container empty instead and names the liquid in the log. | Client, handbook |
+| `PreventBrokenPageCrash` | The game shuts down when you open the handbook page of an item whose recipes or other data have a mistake, usually one that names an item of a mod that isn't installed. Shows a message on that page instead, with the name of the page. It asks for the log file, which has the whole error, and a link opens its folder. | Client, handbook |
+| `LogWhenSteppingAside` | Where another mod changes the code that a feature speeds up, the feature leaves that part to the game, so that the other mod works. Writes that in the log, once per start of the game, with the setting, the mod and the method: it can explain why something is still slow. | Both |
+| `FinishSavingBeforeClosing` | When the window is closed inside a singleplayer world, the game doesn't wait until the world is saved, so the last minutes can be lost. Keeps the window open on the "shutting down" screen until the save is done, also at logout or shutdown. If the server hangs, closing the window again after two minutes closes it. At logout or shutdown the game often crashed, because it closed the world while still drawing it; it now closes in good order, on other people's servers too. | Client/host |
+| `FreeMenuMusic`, `FreeSentChunks`, `FixInventoryGridLeak` | Things the game no longer needs but kept: the menu's music while you play, the chunks last sent to a player, and the old slots each time the creative inventory is built anew (33 MB). |
+
+### `ModRepairs`
+
+Stopgaps for a mistake in the files of one mod. They change only what is in memory, never the mod's file, and each does nothing without that mod or once it is fixed.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `RepairBiodiversityTreesRecipes` | Biodiversity: Trees 1.0.5 asks for planks in a way the game never finds, so its recipes for the large sail and the large gear section can't be crafted and the handbook pages of both items crash the game. Lets these recipes take any plank. | Server/host, crafting and handbook |
+| `RepairExpandedMatterRecipes` | Two recipes for blasting powder of Expanded Matter 3.8.3 need plant debris, which Wildcraft: Fruits and Nuts switches off, so they can't be crafted and the handbook page of blasting powder crashes the game. Leaves these two out while plant debris is switched off. The same recipes with rot stay. | Server/host, crafting and handbook |
+
+### `Graphics`
+
+Changes how things look, for a higher frame rate.
+
+| Config key | What it does | Where it helps |
+|---|---|---|
+| `RedrawFarShadowsEvery` | Off by default (1, the game's own way). 2 or 3 draw the shadows of everything far away only in every second or third frame, which takes work off the graphics card. Only for computers that reach well over 100 fps: below that, moving shadows far away look jerky. Does nothing on the lowest shadow quality, where the game has no separate shadows for what is close. | Client |
+
+## Less memory and smoother play
+
+With the same start settings and five minutes of moving around, the measured pack uses about 6.4 GB with MikeFix and 12.4 GB
+without it, and graphics memory drops from 4.0 to 2.5 GB.
+
+![MikeFix, Optimum and vanilla](images/overview.png)
+
+Without any other mods, MikeFix still lowers the whole game from 4.7 to 3.3 GB on average (one run each).
+
+The measured pack has about 95 mods. All figures are from one computer (Ryzen 9 7900X, RX 6800 XT, 32 GB, Linux); others will differ.
+
+## Loading a world
+
+The features that speed up loading took the measured pack from about 82 s to 55 s (and peak memory from ~14 GB
+to ~11.4 GB). With three .NET settings it takes about 25 s. A mod can't change those once the game runs, so they have to be set
+before it starts. They are optional.
+
+| Setting | What it does |
+|---|---|
+| `DOTNET_gcServer=1` | Cleans up memory on several cores at once. |
+| `DOTNET_GCHeapCount=8` | Limits that to eight parts instead of one per core, for shorter pauses while playing. |
+| `DOTNET_TC_CallCountingDelayMs=0` | Optimises busy code right away instead of after loading. |
+
+On Linux, start the game with `tools/start-fast.sh`, or put them in front of its command:
+
+    DOTNET_gcServer=1 DOTNET_GCHeapCount=8 DOTNET_TC_CallCountingDelayMs=0 vintagestory
+
+On Windows (not tested yet), save this as `start-fast.bat` in the folder with `Vintagestory.exe` and start the game with it:
+
+    @echo off
+    set DOTNET_gcServer=1
+    set DOTNET_GCHeapCount=8
+    set DOTNET_TC_CallCountingDelayMs=0
+    start "" /D "%~dp0" "%~dp0Vintagestory.exe"
+
+They help most with many cores and memory to spare: the game uses more memory with them. On a smaller computer, try
+`DOTNET_TC_CallCountingDelayMs=0` on its own first. If you notice small hitches while playing, leave out `DOTNET_gcServer=1`.
+
+## Build
+
+    ./package.sh          # Releases/mikefix_<version>.zip
+
+Tests (need the game in `/opt/vintagestory` or `$VINTAGE_STORY`):
+
+    dotnet test tests
+
+`tools/play-log` is a small test mod of its own that writes down frame rate, memory and stutter while playing.

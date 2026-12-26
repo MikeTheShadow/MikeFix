@@ -1,0 +1,265 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using HarmonyLib;
+using Newtonsoft.Json.Linq;
+using Vintagestory.API.Common;
+using Vintagestory.API.MathTools;
+using Vintagestory.GameContent;
+
+namespace MikeFix;
+
+internal static class Patches
+{
+    /// <summary>Every feature with its name in the log, in the order they are applied.</summary>
+    static readonly (string Name, Action<Harmony, ILogger> Apply)[] features =
+    [
+        ("JSON line info", (harmony, log) => JsonLineInfoPatch.Apply(harmony)),
+        ("handbook dummy inventory", (harmony, log) => HandbookInventoryPatch.Apply(harmony)),
+        ("scoped Harmony UnpatchAll()", (harmony, log) => ScopedUnpatchAll.Apply(harmony)),
+        ("compressed join packet", (harmony, log) => JoinPacketPatch.Apply(harmony)),
+        ("translations", (harmony, log) => TranslationPatch.Apply(harmony)),
+        ("type loading", (harmony, log) => TypeLoadingPatch.Apply(harmony)),
+        ("asset locations", (harmony, log) => AssetLocationPatch.Apply(harmony)),
+        ("block and item creation", (harmony, log) => ObjectCreationPatch.Apply(harmony)),
+        ("block search", (harmony, log) => BlockSearchPatch.Apply(harmony)),
+        ("mod loading", (harmony, log) => ModLoadingPatch.Apply(harmony)),
+        ("recipe index", (harmony, log) => RecipeIndexPatch.Apply(harmony)),
+        ("grid recipes", (harmony, log) => GridRecipeLoadingPatch.Apply(harmony)),
+        ("client recipes", (harmony, log) => ClientRecipesPatch.Apply(harmony)),
+        ("assets packet", (harmony, log) => AssetsPacketPatch.Apply(harmony)),
+        ("shape loading", (harmony, log) => ShapeLoadingPatch.Apply(harmony)),
+        ("lazy inventory meshes", (harmony, log) => LazyInventoryMeshesPatch.Apply(harmony)),
+        ("atlas images", (harmony, log) => AtlasImagesPatch.Apply(harmony)),
+        ("loading helpers", (harmony, log) => LoadingHelpersPatch.Apply(harmony)),
+        ("recipe code search", (harmony, log) => CodeSearchPatch.Apply(harmony)),
+        ("JSON patches", (harmony, log) => JsonPatchPatch.Apply(harmony)),
+        ("launch tasks", (harmony, log) => LaunchTasksPatch.Apply(harmony)),
+        ("compaction on entry", (harmony, log) => EntryCompactionPatch.Apply(harmony)),
+        ("mod loading hooks", (harmony, log) => ModFixesPatch.Apply(harmony, log)),
+        ("structure schematics", (harmony, log) => SchematicsPatch.Apply(harmony)),
+        ("shape unloading", (harmony, log) => ShapeUnloadingPatch.Apply(harmony)),
+        ("sound memory", (harmony, log) => SoundMemoryPatch.Apply(harmony)),
+        ("far shadows", (harmony, log) => FarShadowsPatch.Apply(harmony)),
+        ("motion guard", (harmony, log) => MotionGuardPatch.Apply(harmony)),
+        ("missing liquids", (harmony, log) => LiquidPicturePatch.Apply(harmony)),
+        ("broken handbook pages", (harmony, log) => BrokenPagePatch.Apply(harmony)),
+        ("saving before closing", (harmony, log) => SaveOnClosePatch.Apply(harmony)),
+        ("handbook recipes", (harmony, log) => HandbookPatch.Apply(harmony)),
+        ("handbook search", (harmony, log) => HandbookSearch.Apply(harmony)),
+        ("handbook list", (harmony, log) => LazyDescriptions.Apply(harmony)),
+        ("handbook page index", (harmony, log) => PageScans.Apply(harmony)),
+        ("handbook page lists", (harmony, log) => PageLists.Apply(harmony)),
+        ("handbook item pages", (harmony, log) => LazyPages.Apply(harmony)),
+        ("saved land", (harmony, log) => SavedLandPatch.Apply(harmony)),
+        ("chunk thread", (harmony, log) => ChunkThreadRestPatch.Apply(harmony)),
+        ("chunk meshes", (harmony, log) => ChunkMeshesPatch.Apply(harmony)),
+        ("ore veins", (harmony, log) => OreVeinsPatch.Apply(harmony)),
+        ("ore vein outlines", (harmony, log) => OreNoisePatch.Apply(harmony, log)),
+        ("caves", (harmony, log) => CaveReachPatch.Apply(harmony)),
+        ("cave digging", (harmony, log) => CaveDiggingPatch.Apply(harmony)),
+        ("turning structures", (harmony, log) => StructureTurningPatch.Apply(harmony)),
+        ("structure texts", (harmony, log) => StructureTextsPatch.Apply(harmony)),
+        ("turning chiselled blocks", (harmony, log) => ChiselledTurningPatch.Apply(harmony)),
+        ("light of new land", (harmony, log) => NewLandLightPatch.Apply(harmony)),
+        ("unused structures", (harmony, log) => StructurePacking.Apply(harmony)),
+        ("sent chunks", (harmony, log) => SentChunksPatch.Apply(harmony)),
+        ("inventory grids", (harmony, log) => SlotGridPatch.Apply(harmony)),
+        ("inventories of handbook pages", (harmony, log) => HandbookPageInventoryPatch.Apply(harmony)),
+        ("JSON texts", (harmony, log) => JsonTextPatch.Apply(harmony)),
+        ("animator depth", (harmony, log) => AnimatorDepthPatch.Apply(harmony)),
+        ("crafting search", (harmony, log) => CraftingSearchPatch.Apply(harmony)),
+        ("building help", (harmony, log) => BuildingHelpPatch.Apply(harmony)),
+        ("saving map regions", (harmony, log) => RegionSavingPatch.Apply(harmony)),
+        ("pause before saving", (harmony, log) => PauseSoonerPatch.Apply(harmony)),
+        ("copies of chunk meshes", (harmony, log) => ChunkMeshCopiesPatch.Apply(harmony)),
+    ];
+
+    /// <summary>
+    /// A dedicated server shows nothing, and its download has none of the libraries for a window. This one can't even be tried without them.
+    /// The others that only matter on a client are harmless there.
+    /// </summary>
+    internal static IEnumerable<(string Name, Action<Harmony, ILogger> Apply)> For(bool dedicatedServer) => features.Where(f => !dedicatedServer || f.Name != "handbook item pages");
+
+    /// <summary>Returns the names of the features that are off because they didn't fit.</summary>
+    public static List<string> ApplyAll(Harmony harmony, ILogger log, bool dedicatedServer = false) => [.. For(dedicatedServer).Where(f => !Try(harmony, log, f.Name, f.Apply)).Select(f => f.Name)];
+
+    /// <summary>True if at least one of this mod's patches is still in place.</summary>
+    public static bool AnyApplied(Harmony harmony) =>
+        Harmony.GetAllPatchedMethods().Any(m => Harmony.GetPatchInfo(m)?.Owners.Any(o => o == harmony.Id || o.StartsWith(harmony.Id + ".")) == true);
+
+    /// <summary>Applies a feature completely or not at all. Each gets its own id, so that its patches can be told from the others.</summary>
+    internal static bool Try(Harmony harmony, ILogger log, string name, Action<Harmony, ILogger> apply)
+    {
+        var own = new Harmony($"{harmony.Id}.{name.Replace(' ', '-')}");
+        try
+        {
+            apply(own, log);
+            var changed = ReplacedBy(own.Id).Where(m => !KnownCode.Knows(m)).Select(KnownCode.Name).ToList();
+            if (changed.Count > 0) throw new NotSupportedException($"this version of the game has other code than it was made for in {string.Join(", ", changed)}");
+            log.Notification("Patched: {0}", name);
+            return true;
+        }
+        catch (Exception e)
+        {
+            log.Error("Could not patch {0}, that feature is off: {1}", name, e);
+            try { own.UnpatchAll(own.Id); }
+            catch (Exception e2) { log.Error("Could not take back what was patched for {0}: {1}", name, e2); }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The methods that a feature may run its own code instead of, prepares something for, or whose code it rewrites. Those that rewrite also check that they find
+    /// what they replace, but not whether the code around it still does what they were written for.
+    /// </summary>
+    internal static IEnumerable<MethodBase> ReplacedBy(string id) => Harmony.GetAllPatchedMethods().ToList()
+        .Where(m => Harmony.GetPatchInfo(m) is { } info && (info.Transpilers.Any(p => p.owner == id) || info.Prefixes.Any(p => p.owner == id)));
+}
+
+/// <summary>Skip creating Newtonsoft's per-token line info records.</summary>
+internal static class JsonLineInfoPatch
+{
+    public static void Apply(Harmony harmony)
+    {
+        var target = AccessTools.Method(typeof(JToken), "SetLineInfo", [typeof(int), typeof(int)])
+            ?? throw new MissingMethodException("JToken.SetLineInfo(int, int)");
+        harmony.Patch(target, prefix: new HarmonyMethod(typeof(JsonLineInfoPatch), nameof(Prefix)));
+    }
+
+    static bool Prefix() => !MF.Config.StripJsonLineInfo;
+}
+
+/// <summary>
+/// CollectibleBehaviorHandbookTextAndExtraInfo.OnLoaded does `new InventorySmelting("smelting-handbook", api)`
+/// for every block and item. Replace that constructor call with a lookup of one shared inventory per api.
+/// </summary>
+internal static class HandbookInventoryPatch
+{
+    static readonly ConditionalWeakTable<ICoreAPI, InventorySmelting> shared = new();
+
+    public static void Apply(Harmony harmony)
+    {
+        var type = typeof(CollectibleBehaviorHandbookTextAndExtraInfo);
+        harmony.Patch(AccessTools.Method(type, "OnLoaded"),
+            transpiler: new HarmonyMethod(typeof(HandbookInventoryPatch), nameof(Transpiler)));
+
+        // The shared inventory is written to while checking smeltability; keep that check single-threaded.
+        harmony.Patch(AccessTools.Method(type, "getCanContainerSmelt"),
+            prefix: new HarmonyMethod(typeof(HandbookInventoryPatch), nameof(LockPrefix)),
+            finalizer: new HarmonyMethod(typeof(HandbookInventoryPatch), nameof(LockFinalizer)));
+    }
+
+    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var ctor = AccessTools.Constructor(typeof(InventorySmelting), [typeof(string), typeof(ICoreAPI)]);
+        var replacement = AccessTools.Method(typeof(HandbookInventoryPatch), nameof(GetInventory));
+        int replaced = 0;
+        foreach (var ins in instructions)
+        {
+            if (ins.opcode == OpCodes.Newobj && Equals(ins.operand, ctor))
+            {
+                replaced++;
+                yield return new CodeInstruction(OpCodes.Call, replacement).WithLabels(ins.labels).WithBlocks(ins.blocks);
+            }
+            else
+            {
+                yield return ins;
+            }
+        }
+        if (replaced != 1) throw new InvalidOperationException($"expected 1 InventorySmelting constructor call, found {replaced}");
+    }
+
+    public static InventorySmelting GetInventory(string inventoryId, ICoreAPI api)
+    {
+        if (!MF.Config.ShareHandbookDummyInventory) return new InventorySmelting(inventoryId, api);
+        return shared.GetValue(api, a => new InventorySmelting(inventoryId, a));
+    }
+
+    static readonly object smeltLock = new();
+    static void LockPrefix(out bool __state)
+    {
+        __state = false;
+        Monitor.Enter(smeltLock, ref __state);
+    }
+
+    static Exception? LockFinalizer(Exception? __exception, bool __state)
+    {
+        if (__state) Monitor.Exit(smeltLock);
+        return __exception;
+    }
+}
+
+/// <summary>
+/// BlockBehaviorDisplay builds a SelectionBoxes array per block variant (often ~250 boxes each, plus an
+/// Id string per box). Other mods may adjust them per block while loading (w4rd0s furniture rebuilds them
+/// from offset placement surfaces), so sharing is done once loading is over, and only between arrays whose
+/// final contents are identical. PlacementSurfaces are left alone: they are small and some mods edit them.
+/// The arrays are only read afterwards (block entities rotate copies of them).
+/// </summary>
+internal static class DisplayBoxSharing
+{
+    public static void Run(ICoreAPI api, ILogger log)
+    {
+        var byHash = new Dictionary<int, List<CuboidfWithId[]>>();
+        int behaviors = 0, shared = 0;
+        long boxesFreed = 0;
+        foreach (var block in api.World.Blocks)
+        {
+            if (block?.BlockBehaviors == null) continue;
+            foreach (var bh in block.BlockBehaviors)
+            {
+                if (bh is not BlockBehaviorDisplay display || display.SelectionBoxes == null || display.SelectionBoxes.Length == 0) continue;
+                behaviors++;
+                var boxes = display.SelectionBoxes;
+                int hash = Hash(boxes);
+                if (!byHash.TryGetValue(hash, out var candidates)) byHash[hash] = candidates = [];
+                var match = candidates.FirstOrDefault(c => ReferenceEquals(c, boxes) || SameBoxes(c, boxes));
+                if (match == null)
+                {
+                    candidates.Add(boxes);
+                }
+                else if (!ReferenceEquals(match, boxes))
+                {
+                    display.SelectionBoxes = match;
+                    shared++;
+                    boxesFreed += boxes.Length;
+                }
+            }
+        }
+        log.Notification("[{0}] Display selection boxes: {1:N0} of {2:N0} shelf-type blocks now share {3:N0} distinct box sets ({4:N0} boxes freed)",
+            api.Side, shared, behaviors, byHash.Values.Sum(l => l.Count), boxesFreed);
+    }
+
+    static int Hash(CuboidfWithId[] boxes)
+    {
+        var h = new HashCode();
+        h.Add(boxes.Length);
+        foreach (var b in boxes)
+        {
+            if (b == null) { h.Add(0); continue; }
+            h.Add(b.X1); h.Add(b.Y1); h.Add(b.Z1); h.Add(b.X2); h.Add(b.Y2); h.Add(b.Z2); h.Add(b.Id);
+        }
+        return h.ToHashCode();
+    }
+
+    internal static bool SameBoxes(CuboidfWithId[] a, CuboidfWithId[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            var x = a[i]; var y = b[i];
+            if (x == null || y == null) { if (x != y) return false; continue; }
+            if (!Same(x.X1, y.X1) || !Same(x.Y1, y.Y1) || !Same(x.Z1, y.Z1) || !Same(x.X2, y.X2) || !Same(x.Y2, y.Y2) || !Same(x.Z2, y.Z2) || x.Id != y.Id) return false;
+            if (x.GetType() != y.GetType()) return false;
+        }
+        return true;
+
+        // The exact bits, because 0 equals -0.
+        static bool Same(float a, float b) => BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
+    }
+}

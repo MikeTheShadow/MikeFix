@@ -1,0 +1,11 @@
+{
+  "type": "Code",
+  "modid": "playlog",
+  "name": "PlayLog (testing only)",
+  "description": "Writes down how smoothly the game runs while you play, in the PlayLog folder next to Mods. Changes nothing in the game and sends nothing.",
+  "version": "1.0.0",
+  "side": "Universal",
+  "requiredOnClient": false,
+  "requiredOnServer": false,
+  "dependencies": { "game": "1.22.0" }
+}

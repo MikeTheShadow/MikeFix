@@ -1,0 +1,87 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using HarmonyLib;
+using Vintagestory.API.MathTools;
+using Vintagestory.Server;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+public class ChunkLoadingTests
+{
+    [Fact]
+    public void Server_patches_find_the_code_they_change()
+    {
+        var harmony = new Harmony("mikefix-tests-chunks");
+        SavedLandPatch.Apply(harmony);
+        ChunkThreadRestPatch.Apply(harmony);
+        Assert.Equal(4, Harmony.GetAllPatchedMethods().Count(m => Harmony.GetPatchInfo(m).Owners.Contains(harmony.Id)));
+        harmony.UnpatchAll(harmony.Id);
+    }
+
+    // The chunk thread
+
+    [Theory]
+    [InlineData(-1, false, 100, 90, -1)] // busy a moment ago
+    [InlineData(-1, true, 1000, 0, -1)]  // something new to do
+    [InlineData(5, false, 1000, 0, 5)]   // the game lets it sleep anyway
+    public void The_chunk_thread_keeps_the_games_pace_while_there_is_work(int game, bool waiting, long now, long progress, int expected) =>
+        Assert.Equal(expected, ChunkThreadRestPatch.Interval(game, waiting, now, progress));
+
+    [Fact]
+    public void The_chunk_thread_rests_when_nothing_moves() =>
+        Assert.Equal(MagicNum.ChunkThreadTickTime, ChunkThreadRestPatch.Interval(-1, false, 1000, 0));
+
+    // Looking ahead
+
+    static List<(int, int)> Rings(int x, int z, int from, int to) =>
+        [.. Enumerable.Range(from, to - from + 1).SelectMany(r => ShapeUtil.GetOctagonPoints(x, z, r)).Select(p => (p.X, p.Y))];
+
+    sealed class Asker
+    {
+        public readonly SavedLandPatch.LookAhead Ahead = new();
+        public readonly List<(int, int)> Asked = [];
+        public Func<int, int, bool> Ready = (_, _) => true;
+
+        public int Next(int x, int z, int from, int to, int most) => Ahead.Next(x, z, from, to, most, Ready, (a, b) =>
+        {
+            if (Asked.Contains((a, b))) return false;
+            Asked.Add((a, b));
+            return true;
+        });
+    }
+
+    [Fact]
+    public void Saved_land_is_asked_for_once_and_in_the_games_order()
+    {
+        var asker = new Asker();
+        var counts = new List<int>();
+        while (asker.Next(100, 200, 0, 6, 10) is > 0 and var count) counts.Add(count);
+
+        Assert.Equal(Rings(100, 200, 0, 6).Distinct(), asker.Asked);
+        Assert.All(counts.SkipLast(1), c => Assert.Equal(10, c));
+    }
+
+    [Fact]
+    public void Looking_ahead_stops_at_the_first_ring_with_unfinished_land()
+    {
+        var asker = new Asker { Ready = (x, z) => (x, z) != (100, 197) };
+        for (int i = 0; i < 5; i++) asker.Next(100, 200, 0, 6, 100);
+        Assert.Equal(Rings(100, 200, 0, 2).Distinct(), asker.Asked);
+
+        // The game has taken care of ring 3 itself.
+        for (int i = 0; i < 5; i++) asker.Next(100, 200, 4, 6, 100);
+        Assert.Equal(Rings(100, 200, 0, 2).Concat(Rings(100, 200, 4, 6)).Distinct(), asker.Asked);
+    }
+
+    [Fact]
+    public void Looking_ahead_starts_over_where_the_player_is_now()
+    {
+        var asker = new Asker();
+        asker.Next(100, 200, 0, 6, 20);
+        asker.Asked.Clear();
+        while (asker.Next(500, 600, 0, 2, 100) > 0) { }
+        Assert.Equal(Rings(500, 600, 0, 2).Distinct(), asker.Asked);
+    }
+}
