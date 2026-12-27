@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 
@@ -68,12 +70,9 @@ internal sealed class WorldStore : IDisposable
         Path = path;
         this.connection = connection;
         this.clock = clock ?? (() => Environment.TickCount64);
-        // In this order: the file is changed for the log already with full flushing.
-        Pragma("synchronous", "full", "2");
-        Pragma("journal_mode", "wal", "wal");
-        Pragma("wal_autocheckpoint", "0", "0");
-        Pragma("fullfsync", "on", "1");
-        Pragma("checkpoint_fullfsync", "on", "1");
+        // First of all: the next step already changes the file.
+        SetSafe(connection);
+        Pragma(connection, "journal_mode", "wal", "wal");
         using var names = Command("select playeruid from playerdata where playeruid is not null").ExecuteReader();
         while (names.Read()) players.Add(names.GetString(0));
     }
@@ -132,7 +131,200 @@ internal sealed class WorldStore : IDisposable
         }
     }
 
-    void Pragma(string name, string value, string expected)
+    // ---- folding: what is in the log goes into the world file
+
+    /// <summary>From this size on, the log should be folded.</summary>
+    public const long FoldAbove = 64L << 20;
+
+    /// <summary>Held while folding, copying and closing: a copy needs the state of its beginning, which folding would take away.</summary>
+    readonly object folding = new();
+
+    public long LogSize => new FileInfo(Path + "-wal") is { Exists: true } log ? log.Length : 0;
+
+    /// <summary>Calls that aren't in the file. After closing: that never got into it.</summary>
+    public int Unsaved
+    {
+        get { lock (gate) return waiting.Count; }
+    }
+
+    /// <summary>
+    /// Folds the log. False if this isn't the moment for it: a copy is being made, someone reads an older state, saves wait, or something is damaged.
+    /// The log simply stays then, with everything in it.
+    /// </summary>
+    public bool Fold()
+    {
+        if (!Monitor.TryEnter(folding)) return false;
+        try
+        {
+            if (!Locked(() => MayFold)) return false;
+            try
+            {
+                // The long part, on a connection of its own, so that saves go on.
+                using var own = WorldCheck.Open(Path, SqliteOpenMode.ReadWrite, 1);
+                SetSafe(own);
+                Checkpoint(own, "passive");
+            }
+            catch (Exception e) when (WorldCheck.IsUnavailable(e))
+            {
+                return false;
+            }
+            return Locked(() => MayFold && Empty());
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        catch (SqliteException e)
+        {
+            StopWriting(e);
+            return false;
+        }
+        finally
+        {
+            Monitor.Exit(folding);
+        }
+    }
+
+    bool MayFold => waiting.Count == 0 && Current == Trouble.None;
+
+    /// <summary>The short rest: what was saved in the meantime.</summary>
+    bool Empty()
+    {
+        try
+        {
+            return Checkpoint(connection, "truncate");
+        }
+        catch (Exception e) when (WorldCheck.IsUnavailable(e))
+        {
+            return false;
+        }
+    }
+
+    static bool Checkpoint(SqliteConnection connection, string how)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"pragma wal_checkpoint({how})";
+        using var row = command.ExecuteReader();
+        return row.Read() && row.GetInt64(0) == 0 && row.GetInt64(1) == row.GetInt64(2);
+    }
+
+    void StopWriting(Exception e)
+    {
+        try
+        {
+            Locked(() =>
+            {
+                Set(ref writing, Trouble.Stopped, e.Message);
+                return true;
+            });
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// The normal end: everything is saved, and the world is one file. If that isn't possible, everything saved is in the log and stays there.
+    /// Later saves throw.
+    /// </summary>
+    /// <param name="patience">How long to keep trying if the file is in use. 10 seconds if not given</param>
+    /// <returns>If the world is one complete file now</returns>
+    public bool Close(TimeSpan? patience = null)
+    {
+        lock (folding)
+        lock (gate)
+        {
+            if (closed) return closedWell;
+            var time = Stopwatch.StartNew();
+            var limit = patience ?? TimeSpan.FromSeconds(10);
+            try
+            {
+                while (true)
+                {
+                    if (writing != Trouble.Stopped && waiting.Count > 0) WriteAll();
+                    if (waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || Empty()) break;
+                    if (time.Elapsed >= limit) break;
+                    Thread.Sleep(100);
+                }
+                if (MayFold && LogSize == 0)
+                {
+                    using var command = connection.CreateCommand();
+                    command.CommandText = "pragma journal_mode=delete";
+                    closedWell = command.ExecuteScalar() as string == "delete";
+                }
+            }
+            catch (Exception e) when (e is SqliteException or IOException or WorldDamagedException or UnauthorizedAccessException)
+            {
+                // What was saved is in the log.
+            }
+            Dispose();
+            try
+            {
+                SafeFiles.FlushFolderOf(Path);
+            }
+            catch (IOException) { }
+            return closedWell;
+        }
+    }
+
+    bool closedWell;
+
+    /// <summary>
+    /// A complete copy in one file, while the game goes on. It is read back and checked before it takes the place of an older one.
+    /// </summary>
+    public void CopyTo(string file)
+    {
+        string target = System.IO.Path.GetFullPath(file), unfinished = target + SafeFiles.Unfinished;
+        if (target == System.IO.Path.GetFullPath(Path)) throw new IOException("A world can't be copied onto itself");
+        foreach (var beside in new[] { "-wal", "-journal" })
+        {
+            // SQLite would apply it to the new copy.
+            if (new FileInfo(target + beside) is { Exists: true, Length: > 0 }) throw new IOException($"{target + beside} belongs to another copy and has to be moved away first");
+        }
+        lock (folding)
+        {
+            if (!Locked(() => MayFold)) throw new IOException("The world can't be copied right now: saves are waiting, or it is damaged");
+            Remove(unfinished);
+            try
+            {
+                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly, 5))
+                using (var copy = own.CreateCommand())
+                {
+                    copy.CommandTimeout = 0;
+                    copy.CommandText = "vacuum into $1";
+                    copy.Parameters.AddWithValue("$1", unfinished);
+                    copy.ExecuteNonQuery();
+                }
+                SafeFiles.Flush(unfinished);
+                var result = WorldCheck.Check(unfinished);
+                if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
+                if (result.Verdict != Verdict.Sound) throw new WorldDamagedException("The copy is not sound: " + string.Join("; ", result.Problems.Take(5)));
+                SafeFiles.Replace(unfinished, target);
+            }
+            catch (Exception e)
+            {
+                try { Remove(unfinished); }
+                catch (Exception other) when (other is IOException or UnauthorizedAccessException) { }
+                if (WorldCheck.IsDamage(e)) throw new WorldDamagedException(e.Message, e);
+                if (e is SqliteException) throw new IOException(e.Message, e);
+                throw;
+            }
+        }
+    }
+
+    static void Remove(string unfinished)
+    {
+        foreach (var file in new[] { unfinished, unfinished + "-journal", unfinished + "-wal", unfinished + "-shm" }) File.Delete(file);
+    }
+
+    /// <summary>Every step is on the disk, not only on its way there, when it is finished. And the log is only folded when the store says so.</summary>
+    static void SetSafe(SqliteConnection connection)
+    {
+        Pragma(connection, "synchronous", "full", "2");
+        Pragma(connection, "fullfsync", "on", "1");
+        Pragma(connection, "checkpoint_fullfsync", "on", "1");
+        Pragma(connection, "wal_autocheckpoint", "0", "0");
+    }
+
+    static void Pragma(SqliteConnection connection, string name, string value, string expected)
     {
         using (var set = connection.CreateCommand())
         {

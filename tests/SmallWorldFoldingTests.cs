@@ -1,0 +1,269 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using MikeFix.SmallWorlds;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+public sealed class SmallWorldFoldingTests : IDisposable
+{
+    readonly SmallWorldFiles files = new();
+    public void Dispose() => files.Dispose();
+
+    static byte[] Bytes(int seed, int length = 100) => SmallWorldFiles.Bytes(seed, length);
+
+    [Fact]
+    public void After_closing_there_is_one_file_without_a_log()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
+            Assert.True(store.LogSize > 0);
+            Assert.True(store.Close());
+            Assert.True(store.Close());
+        }
+        Assert.Equal([world], Directory.GetFiles(files.Folder));
+        Assert.Equal([1, 1], File.ReadAllBytes(world)[18..20]);
+        using var again = WorldStore.Open(world);
+        Assert.Equal(Bytes(1), again.Read(RecordKind.Chunk, 1));
+    }
+
+    [Fact]
+    public void Dropping_the_store_keeps_the_log_and_everything_in_it()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world)) store.Close();
+        byte[] before;
+        using (var store = WorldStore.Open(world))
+        {
+            before = File.ReadAllBytes(world);
+            store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
+        }
+        Assert.Equal(before, File.ReadAllBytes(world));
+        using (var store = WorldStore.Open(world)) Assert.Equal(Bytes(1), store.Read(RecordKind.Chunk, 1));
+    }
+
+    [Fact]
+    public void Folding_empties_the_log()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            store.Save(RecordKind.Chunk, [(1, Bytes(1, 1_000_000))]);
+            Assert.True(store.Fold());
+            Assert.Equal(0, store.LogSize);
+            Assert.True(store.Fold());
+            store.Save(RecordKind.Chunk, [(2, Bytes(2))]);
+            Assert.Equal(Bytes(1, 1_000_000), store.Read(RecordKind.Chunk, 1));
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
+    [Fact]
+    public void Saves_go_on_while_folding()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            for (int i = 0; i < 100; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 1_000_000))]);
+            Assert.True(store.LogSize > WorldStore.FoldAbove);
+            bool folding = true;
+            int saved = 0;
+            var longest = TimeSpan.Zero;
+            var saving = new Thread(() =>
+            {
+                while (Volatile.Read(ref folding))
+                {
+                    var time = Stopwatch.StartNew();
+                    store.Save(RecordKind.MapChunk, [(1, Bytes(++saved))]);
+                    if (time.Elapsed > longest) longest = time.Elapsed;
+                }
+            });
+            saving.Start();
+            bool folded = store.Fold();
+            Volatile.Write(ref folding, false);
+            saving.Join();
+            Assert.True(folded);
+            Assert.Equal(Trouble.None, store.State);
+            Assert.True(saved > 1);
+            Assert.InRange(longest.TotalSeconds, 0, 5);
+            Assert.Equal(Bytes(saved), store.Read(RecordKind.MapChunk, 1));
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
+    [Fact]
+    public void Folding_steps_back_for_a_reader_and_works_later()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin");
+            SmallWorldFiles.Run(other, "select count(*) from mf_chunk");
+            store.Save(RecordKind.Chunk, [(1, Bytes(2))]);
+            Assert.False(store.Fold());
+            Assert.Equal(Trouble.None, store.State);
+        }
+        Assert.True(store.Fold());
+        Assert.Equal(0, store.LogSize);
+    }
+
+    [Fact]
+    public void After_damage_nothing_is_folded_not_even_at_the_end()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world)) store.Close();
+        byte[] before = [];
+        using (var store = WorldStore.Open(world))
+        {
+            before = File.ReadAllBytes(world);
+            using (var other = WorldCheck.Open(world, Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+            Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.Chunk, 0));
+            store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
+            Assert.False(store.Fold());
+            Assert.False(store.Close());
+        }
+        Assert.Equal(before, File.ReadAllBytes(world));
+        using var after = SmallWorldFiles.Connect(world);
+        Assert.Equal(Bytes(1), SmallWorldFiles.Run(after, "select data from mf_chunk where position=1"));
+    }
+
+    [Fact]
+    public void Closing_writes_what_still_waits()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            var other = SmallWorldFiles.Connect(world);
+            SmallWorldFiles.Run(other, "begin immediate");
+            store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
+            store.SavePlayer("player1", Bytes(2));
+            Assert.Equal(2, store.Unsaved);
+            Assert.False(store.Fold());
+            var release = new Thread(() =>
+            {
+                Thread.Sleep(2500);
+                other.Dispose();
+            });
+            release.Start();
+            Assert.True(store.Close());
+            release.Join();
+            Assert.Equal(0, store.Unsaved);
+        }
+        using var again = WorldStore.Open(world);
+        Assert.Equal(Bytes(1), again.Read(RecordKind.Chunk, 1));
+        Assert.Equal(Bytes(2), again.Player("player1"));
+    }
+
+    [Fact]
+    public void Closing_says_what_could_not_be_saved()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        using var other = SmallWorldFiles.Connect(world);
+        SmallWorldFiles.Run(other, "begin immediate");
+        store.SavePlayer("player1", Bytes(2));
+        Assert.False(store.Close(TimeSpan.FromSeconds(1)));
+        Assert.Equal(1, store.Unsaved);
+    }
+
+    [Fact]
+    public void A_save_after_closing_throws_and_none_before_is_lost()
+    {
+        string world = files.Make("world");
+        var last = new int[8];
+        var errors = new List<Exception>();
+        using (var store = WorldStore.Open(world))
+        {
+            var threads = Enumerable.Range(0, 8).Select(t => new Thread(() =>
+            {
+                try
+                {
+                    for (int i = 1;; i++)
+                    {
+                        store.Save(RecordKind.Chunk, [(t, Bytes(t * 100_000 + i))]);
+                        last[t] = i;
+                    }
+                }
+                catch (ObjectDisposedException) { }
+                catch (Exception e) { lock (errors) errors.Add(e); }
+            })).ToList();
+            threads.ForEach(thread => thread.Start());
+            Thread.Sleep(300);
+            Assert.True(store.Close());
+            threads.ForEach(thread => thread.Join());
+        }
+        Assert.Empty(errors);
+        using var again = WorldStore.Open(world);
+        for (int t = 0; t < 8; t++)
+        {
+            Assert.True(last[t] > 0);
+            Assert.Equal(Bytes(t * 100_000 + last[t]), again.Read(RecordKind.Chunk, t));
+        }
+    }
+
+    [Fact]
+    public void A_copy_made_while_saving_is_sound()
+    {
+        string world = files.Make("world"), copy = files.At("copy");
+        using (var store = WorldStore.Open(world))
+        {
+            for (int i = 0; i < 20; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 1_000_000))]);
+            store.SavePlayer("player1", Bytes(7));
+            bool copying = true;
+            int saved = 0;
+            var saving = new Thread(() =>
+            {
+                while (Volatile.Read(ref copying)) store.Save(RecordKind.MapChunk, [(1, Bytes(++saved)), (2, Bytes(saved))]);
+            });
+            saving.Start();
+            store.CopyTo(copy);
+            Volatile.Write(ref copying, false);
+            saving.Join();
+            Assert.True(saved > 1);
+            Assert.True(store.Fold());
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(copy).Verdict);
+        Assert.False(File.Exists(copy + SafeFiles.Unfinished));
+        using var opened = WorldStore.Open(copy);
+        Assert.Equal(Bytes(19, 1_000_000), opened.Read(RecordKind.Chunk, 19));
+        Assert.Equal(Bytes(7), opened.Player("player1"));
+        Assert.Equal(opened.Read(RecordKind.MapChunk, 1), opened.Read(RecordKind.MapChunk, 2));
+    }
+
+    [Fact]
+    public void A_copy_that_fails_leaves_the_older_one()
+    {
+        string world = files.Make("world"), copy = files.At("copy");
+        using var store = WorldStore.Open(world);
+        store.CopyTo(copy);
+        byte[] before = File.ReadAllBytes(copy);
+
+        Assert.ThrowsAny<IOException>(() => store.CopyTo(files.At("missing/copy")));
+        Assert.ThrowsAny<IOException>(() => store.CopyTo(world));
+        // Damage nobody has read yet.
+        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        Assert.Throws<WorldDamagedException>(() => store.CopyTo(copy));
+        Assert.Equal(before, File.ReadAllBytes(copy));
+        Assert.Empty(Directory.GetFiles(files.Folder, "*" + SafeFiles.Unfinished + "*"));
+    }
+
+    /// <summary>SQLite would take the log for one of the new copy, and mix them.</summary>
+    [Fact]
+    public void A_copy_does_not_go_beside_a_log_of_another()
+    {
+        string world = files.Make("world"), copy = files.At("copy");
+        using var store = WorldStore.Open(world);
+        File.WriteAllText(copy + "-wal", "something");
+        Assert.ThrowsAny<IOException>(() => store.CopyTo(copy));
+        Assert.False(File.Exists(copy));
+        Assert.Equal("something", File.ReadAllText(copy + "-wal"));
+    }
+}
