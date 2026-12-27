@@ -47,11 +47,11 @@ internal sealed class WorldStore : IDisposable
 
     /// <summary>Calls that aren't in the file yet, oldest first.</summary>
     readonly LinkedList<Call> waiting = [];
-    readonly List<(Trouble, string)> news = [];
+    readonly Queue<(Trouble, string)> news = [];
     SqliteTransaction? transaction;
     long waitingSince, lastTry;
     Trouble writing, reading;
-    bool closed;
+    bool closed, telling;
 
     /// <summary>Called without any lock, after the state has changed, with the reason.</summary>
     public event Action<Trouble, string>? Changed;
@@ -80,7 +80,11 @@ internal sealed class WorldStore : IDisposable
     /// <summary>A new, empty world. A file that is there already stays as it is.</summary>
     public static WorldStore CreateNew(string path, Func<long>? clock = null)
     {
-        if (File.Exists(path)) throw new IOException($"{path} exists already");
+        foreach (var file in new[] { path, path + "-wal", path + "-journal" })
+        {
+            // SQLite would apply what is left of another world to the new one.
+            if (File.Exists(file)) throw new IOException($"{file} exists already");
+        }
         var connection = WorldCheck.Open(path, SqliteOpenMode.ReadWriteCreate, 1);
         try
         {
@@ -102,14 +106,16 @@ internal sealed class WorldStore : IDisposable
         SqliteConnection? connection = null;
         try
         {
+            path = SafeFiles.Real(path);
             connection = WorldCheck.Open(path, SqliteOpenMode.ReadWrite, 1);
             var result = WorldCheck.Check(connection);
             // Looks at the log separately, too.
             if (result.Verdict is Verdict.Damaged or Verdict.UnknownFormat) result = WorldCheck.Check(path) is { Verdict: not Verdict.Sound } closer ? closer : result;
-            else if (result.Verdict == Verdict.Sound) result = WorldCheck.CheckLog(path);
+            else if (result.Verdict == Verdict.Sound) result = WorldCheck.CheckLog(path, connection);
             if (result.Verdict != Verdict.Sound) throw new WorldRefusedException(result);
             // SQLite opens a file that may not be changed without a word, and would only fail at the first save.
             if (raw.sqlite3_db_readonly(connection.Handle!, "main") != 0) throw new UnauthorizedAccessException($"{path} is read-only");
+            using (var alone = connection.BeginTransaction(deferred: false)) WorldLog.WriteAgain(path);
             return new WorldStore(path, connection, clock);
         }
         catch (Exception e)
@@ -123,6 +129,7 @@ internal sealed class WorldStore : IDisposable
     /// <summary>Lets go of the files without folding the log. What still waits is lost.</summary>
     public void Dispose()
     {
+        lock (folding)
         lock (gate)
         {
             closed = true;
@@ -157,13 +164,27 @@ internal sealed class WorldStore : IDisposable
         if (!Monitor.TryEnter(folding)) return false;
         try
         {
+            return FoldAlone();
+        }
+        finally
+        {
+            Monitor.Exit(folding);
+            Tell();
+        }
+    }
+
+    bool FoldAlone()
+    {
+        try
+        {
             if (!Locked(() => MayFold)) return false;
             try
             {
                 // The long part, on a connection of its own, so that saves go on.
                 using var own = WorldCheck.Open(Path, SqliteOpenMode.ReadWrite, 1);
                 SetSafe(own);
-                Checkpoint(own, "passive");
+                // The rest is done while the game waits, so it has to be short.
+                if (Checkpoint(own, "passive", out long left) && left > MostLeft) return false;
             }
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
             {
@@ -180,10 +201,6 @@ internal sealed class WorldStore : IDisposable
             StopWriting(e);
             return false;
         }
-        finally
-        {
-            Monitor.Exit(folding);
-        }
     }
 
     bool MayFold => waiting.Count == 0 && Current == Trouble.None;
@@ -193,7 +210,7 @@ internal sealed class WorldStore : IDisposable
     {
         try
         {
-            return Checkpoint(connection, "truncate");
+            return Checkpoint(connection, "truncate", out long left) && left == 0;
         }
         catch (Exception e) when (WorldCheck.IsUnavailable(e))
         {
@@ -201,12 +218,19 @@ internal sealed class WorldStore : IDisposable
         }
     }
 
-    static bool Checkpoint(SqliteConnection connection, string how)
+    /// <summary>Pages of the log, 4 KB each.</summary>
+    const long MostLeft = 2000;
+
+    /// <param name="left">Pages of the log that aren't in the world file yet</param>
+    static bool Checkpoint(SqliteConnection connection, string how, out long left)
     {
         using var command = connection.CreateCommand();
         command.CommandText = $"pragma wal_checkpoint({how})";
         using var row = command.ExecuteReader();
-        return row.Read() && row.GetInt64(0) == 0 && row.GetInt64(1) == row.GetInt64(2);
+        left = long.MaxValue;
+        if (!row.Read() || row.GetInt64(0) != 0) return false;
+        left = row.GetInt64(1) - row.GetInt64(2);
+        return true;
     }
 
     void StopWriting(Exception e)
@@ -230,12 +254,23 @@ internal sealed class WorldStore : IDisposable
     /// <returns>If the world is one complete file now</returns>
     public bool Close(TimeSpan? patience = null)
     {
+        try
+        {
+            return CloseAlone(patience ?? TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            Tell();
+        }
+    }
+
+    bool CloseAlone(TimeSpan limit)
+    {
         lock (folding)
         lock (gate)
         {
             if (closed) return closedWell;
             var time = Stopwatch.StartNew();
-            var limit = patience ?? TimeSpan.FromSeconds(10);
             try
             {
                 while (true)
@@ -273,8 +308,8 @@ internal sealed class WorldStore : IDisposable
     /// </summary>
     public void CopyTo(string file)
     {
-        string target = System.IO.Path.GetFullPath(file), unfinished = target + SafeFiles.Unfinished;
-        if (target == System.IO.Path.GetFullPath(Path)) throw new IOException("A world can't be copied onto itself");
+        string target = SafeFiles.Real(file), unfinished = target + SafeFiles.Unfinished;
+        if (SafeFiles.IsSame(target, Path)) throw new IOException("A world can't be copied onto itself");
         foreach (var beside in new[] { "-wal", "-journal" })
         {
             // SQLite would apply it to the new copy.
@@ -356,7 +391,6 @@ internal sealed class WorldStore : IDisposable
     /// <summary>Runs with the lock, and tells about changes of the state afterwards.</summary>
     T Locked<T>(Func<T> work)
     {
-        (Trouble, string)[] told;
         try
         {
             lock (gate)
@@ -367,12 +401,27 @@ internal sealed class WorldStore : IDisposable
         }
         finally
         {
+            // Otherwise whoever holds that lock does it as soon as it is free.
+            if (!Monitor.IsEntered(folding)) Tell();
+        }
+    }
+
+    /// <summary>Only one thread tells at a time, so that the last thing told is how it is.</summary>
+    void Tell()
+    {
+        while (true)
+        {
+            (Trouble trouble, string why) next;
             lock (gate)
             {
-                told = [.. news];
-                news.Clear();
+                if (telling || !news.TryDequeue(out next)) return;
+                telling = true;
             }
-            foreach (var (trouble, why) in told) Changed?.Invoke(trouble, why);
+            try { Changed?.Invoke(next.trouble, next.why); }
+            finally
+            {
+                lock (gate) telling = false;
+            }
         }
     }
 
@@ -380,7 +429,7 @@ internal sealed class WorldStore : IDisposable
     {
         var before = Current;
         part = value;
-        if (Current != before) news.Add((Current, why));
+        if (Current != before) news.Enqueue((Current, why));
     }
 
     // ---- reading
@@ -390,7 +439,7 @@ internal sealed class WorldStore : IDisposable
     {
         foreach (var call in NewestFirst())
         {
-            if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return data;
+            if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return Own(data);
         }
         return Reading(() =>
         {
@@ -457,11 +506,11 @@ internal sealed class WorldStore : IDisposable
     });
 
     /// <summary>Null only for a player who has never been here, or was deleted.</summary>
-    public byte[]? Player(string uid) => Locked(() =>
+    public byte[]? Player(string uid) => uid == null ? throw new ArgumentNullException(nameof(uid)) : Locked(() =>
     {
         foreach (var call in NewestFirst())
         {
-            if (call is PlayerCall player && player.Uid == uid) return player.Data;
+            if (call is PlayerCall player && player.Uid == uid) return Own(player.Data);
         }
         return Reading(() =>
         {
@@ -477,7 +526,7 @@ internal sealed class WorldStore : IDisposable
     {
         foreach (var call in NewestFirst())
         {
-            if (call is GameCall game) return game.Data;
+            if (call is GameCall game) return Own(game.Data);
         }
         return Reading(() =>
         {
@@ -488,6 +537,9 @@ internal sealed class WorldStore : IDisposable
             return WorldLayout.Sum("gamedata", 1, data) == sum ? data : throw new WorldDamagedException("gamedata is damaged");
         });
     });
+
+    /// <summary>The game may change what it gets, and this is still to be written.</summary>
+    static byte[]? Own(byte[]? data) => (byte[]?)data?.Clone();
 
     IEnumerable<Call> NewestFirst()
     {
@@ -580,16 +632,25 @@ internal sealed class WorldStore : IDisposable
         if (writing == Trouble.Stopped) throw new WorldDamagedException("The world is damaged, and nothing is saved any more");
         var node = waiting.AddLast(call);
         // Behind others that wait, not every call tries again: each try can take a second.
-        if (waiting.Count == 1 || clock() - lastTry >= PauseBetweenTries) WriteAll();
-        if (waiting.Count > 0) node.Value = Copy(call);
+        try
+        {
+            if (waiting.Count == 1 || clock() - lastTry >= PauseBetweenTries) WriteAll();
+            if (waiting.Count > 0) node.Value = Copy(call);
+        }
+        catch
+        {
+            // The game is told that this one isn't saved.
+            if (node.List != null) waiting.Remove(node);
+            throw;
+        }
         return true;
     });
 
     /// <summary>What waits needs its own copy: the game may use its arrays for something else.</summary>
     static Call Copy(Call call) => call switch
     {
-        Records records => records with { Rows = records.Rows.ToDictionary(row => row.Key, row => (byte[]?)row.Value?.Clone()) },
-        PlayerCall player => player with { Data = (byte[]?)player.Data?.Clone() },
+        Records records => records with { Rows = records.Rows.ToDictionary(row => row.Key, row => Own(row.Value)) },
+        PlayerCall player => player with { Data = Own(player.Data) },
         GameCall game => new GameCall((byte[])game.Data.Clone()),
         _ => call
     };
@@ -668,8 +729,14 @@ internal sealed class WorldStore : IDisposable
                 var bits = Bits(key, out long sum);
                 lists[key] = list = bits == null ? (new byte[WorldLayout.ListBytes], null) : (bits, sum);
             }
-            // Deleting what isn't there leaves no trace.
-            if (old == null && data == null && (list.bits[bit >> 3] & 1 << (bit & 7)) == 0) continue;
+            if (old == null)
+            {
+                // A new record in its place would hide what is wrong.
+                if ((list.bits[bit >> 3] & 1 << (bit & 7)) != 0) throw new WorldDamagedException($"{table} {position} is lost");
+                // Deleting what isn't there leaves no trace.
+                if (data == null) continue;
+            }
+            else if (old is not long) throw new WorldDamagedException($"{table} {position} has no checksum");
 
             long own = WorldLayout.Sum(table, position, data);
             Change($"insert or replace into {table}(position, data, sum) values($1,$2,$3)", position, data, own);
@@ -690,19 +757,22 @@ internal sealed class WorldStore : IDisposable
     {
         Change("update mf_state set writer=1");
         var rows = new List<(long number, long sum)>();
-        using (var row = Command("select playerid, (select sum from mf_player m where m.playerid=p.playerid) from playerdata p where playeruid=$1", player.Uid).ExecuteReader())
+        using (var row = Command("select playerid, (select sum from mf_player m where m.playerid=p.playerid), data from playerdata p where playeruid=$1", player.Uid).ExecuteReader())
         {
             while (row.Read())
             {
                 if (row.IsDBNull(1)) throw new WorldDamagedException($"player {player.Uid} has no checksum");
+                // If the index is broken, this is the row of someone else.
+                if (WorldLayout.PlayerSum(row.GetInt64(0), player.Uid, Blob(row, 2)) != row.GetInt64(1)) throw new WorldDamagedException($"player {player.Uid} is damaged");
                 rows.Add((row.GetInt64(0), row.GetInt64(1)));
             }
         }
         if (rows.Count == 0)
         {
+            // Also if the step was in the file already, although its end had failed.
+            if (player.Data == null) return;
             // Another number for someone who is here already would hide what is wrong.
             if (players.Contains(player.Uid)) throw new WorldDamagedException($"player {player.Uid} is lost");
-            if (player.Data == null) return;
             Change("insert into playerdata(playeruid, data) values($1,$2)", player.Uid, player.Data);
             long number = Convert.ToInt64(Command("select last_insert_rowid()").ExecuteScalar());
             long sum = WorldLayout.PlayerSum(number, player.Uid, player.Data);

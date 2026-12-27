@@ -266,4 +266,41 @@ public sealed class SmallWorldFoldingTests : IDisposable
         Assert.False(File.Exists(copy));
         Assert.Equal("something", File.ReadAllText(copy + "-wal"));
     }
+
+    [Fact]
+    public void A_world_is_not_copied_onto_itself_by_another_name()
+    {
+        string folder = Path.Combine(files.Folder, "real"), link = Path.Combine(files.Folder, "link");
+        Directory.CreateDirectory(folder);
+        Directory.CreateSymbolicLink(link, folder);
+        string world = Path.Combine(folder, "world");
+        using (var store = WorldStore.CreateNew(world))
+        {
+            store.SavePlayer("a", Bytes(1));
+            Assert.True(store.Fold());
+            Assert.Throws<IOException>(() => store.CopyTo(Path.Combine(link, "world")));
+            store.SavePlayer("a", Bytes(2));
+            Assert.Equal(["world", "world-shm", "world-wal"], Directory.GetFiles(folder).Select(Path.GetFileName).Order());
+        }
+        using (var store = WorldStore.Open(world)) Assert.Equal(Bytes(2), store.Player("a"));
+    }
+
+    /// <summary>Whoever listens may close the world or wait for someone who does.</summary>
+    [Fact]
+    public void Nothing_is_held_while_a_change_is_told()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        bool? free = null;
+        var told = Trouble.None;
+        store.Changed += (trouble, _) => told = trouble;
+        store.Changed += (_, _) => free = System.Threading.Tasks.Task.Run(() => store.Close(TimeSpan.Zero)).Wait(5000);
+        Assert.True(store.Fold());
+        store.SavePlayer("a", Bytes(1));
+        // Without its beginning the file is no database any more, which folding finds out.
+        using (var file = File.Open(world, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) file.Write(new byte[100]);
+        Assert.False(store.Fold());
+        Assert.Equal(Trouble.Stopped, told);
+        Assert.True(free);
+    }
 }

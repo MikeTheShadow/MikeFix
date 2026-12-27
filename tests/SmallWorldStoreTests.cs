@@ -388,4 +388,141 @@ public sealed class SmallWorldStoreTests : IDisposable
             Assert.Equal(Bytes(t * 1000 + 199), again.Read(RecordKind.MapChunk, t * 100 + 199 % 7));
         }
     }
+
+    /// <summary>A new save must not hide that the old record was lost.</summary>
+    [Theory]
+    [InlineData("delete from mf_mapregion where position=1")]
+    [InlineData("update mf_mapregion set sum=null where position=1")]
+    public void Saving_over_a_lost_record_does_not_hide_the_loss(string sql)
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        SmallWorldFiles.WriteImpossible(world, "mf_mapregion", sql);
+        Assert.Throws<WorldDamagedException>(() => store.Save(RecordKind.MapRegion, [(1, Bytes(1))]));
+        Assert.Equal(Trouble.Stopped, store.State);
+    }
+
+    /// <summary>A broken index can lead to the row of someone else.</summary>
+    [Fact]
+    public void A_player_never_gets_the_row_of_another()
+    {
+        string world = files.Make("world"), uid;
+        using var store = WorldStore.Open(world);
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            uid = (string)SmallWorldFiles.Run(other, "select playeruid from playerdata order by playerid limit 1")!;
+            SmallWorldFiles.Run(other, "update mf_state set writer=1");
+            SmallWorldFiles.Run(other, "update playerdata set playeruid='someone else' where playeruid=$1", uid);
+            SmallWorldFiles.Run(other, "update playerdata set playeruid=$1 where playerid=(select max(playerid) from playerdata)", uid);
+            SmallWorldFiles.Run(other, "update mf_state set writer=0");
+        }
+        Assert.Throws<WorldDamagedException>(() => store.SavePlayer(uid, Bytes(1)));
+    }
+
+    /// <summary>If the end of a step fails, it can be in the file all the same, and is done again.</summary>
+    [Fact]
+    public void Deleting_a_player_who_is_gone_already_is_no_damage()
+    {
+        string world = files.At("world");
+        using var store = WorldStore.CreateNew(world);
+        store.SavePlayer("a", Bytes(1));
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin immediate; update mf_state set writer=1; delete from playerdata; delete from mf_player; update mf_state set writer=0, total=0; commit");
+        }
+        store.SavePlayer("a", null);
+        Assert.Equal(Trouble.None, store.State);
+        Assert.Null(store.Player("a"));
+        store.SavePlayer("a", Bytes(2));
+        Assert.Equal(Bytes(2), store.Player("a"));
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
+    [Fact]
+    public void What_is_read_while_it_waits_can_be_changed_without_harm()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin immediate");
+            store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
+            store.SavePlayer("a", Bytes(2));
+            store.SaveGameData(Bytes(3));
+            Array.Clear(store.Read(RecordKind.Chunk, 1)!);
+            Array.Clear(store.Player("a")!);
+            Array.Clear(store.GameData()!);
+            SmallWorldFiles.Run(other, "rollback");
+        }
+        store.Retry();
+        Assert.Equal(Bytes(1), store.Read(RecordKind.Chunk, 1));
+        Assert.Equal(Bytes(2), store.Player("a"));
+        Assert.Equal(Bytes(3), store.GameData());
+    }
+
+    [Fact]
+    public void A_save_that_threw_is_not_read_back()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        SmallWorldFiles.WriteImpossible(world, "mf_mapregion", "delete from mf_mapregion where position=1");
+        Assert.Throws<WorldDamagedException>(() => store.Save(RecordKind.MapRegion, [(1, Bytes(1)), (40, Bytes(2))]));
+        Assert.Null(store.Read(RecordKind.MapRegion, 40));
+    }
+
+    [Fact]
+    public void A_question_without_a_name_is_an_error_not_a_new_player()
+    {
+        using var store = WorldStore.Open(files.Make("world"));
+        Assert.Throws<ArgumentNullException>(() => store.Player(null!));
+    }
+
+    /// <summary>SQLite would apply it to the new world.</summary>
+    [Theory]
+    [InlineData("-wal")]
+    [InlineData("-journal")]
+    public void A_new_world_does_not_go_beside_the_rest_of_another(string rest)
+    {
+        string world = files.At("world");
+        File.WriteAllBytes(world + rest, Bytes(1));
+        Assert.Throws<IOException>(() => WorldStore.CreateNew(world));
+        Assert.False(File.Exists(world));
+    }
+
+    /// <summary>The log lies beside the real file, not beside the link.</summary>
+    [Fact]
+    public void A_world_behind_a_link_is_the_same_world()
+    {
+        string world = files.Make("world"), link = files.At("link");
+        File.CreateSymbolicLink(link, world);
+        using (var store = WorldStore.Open(link))
+        {
+            for (int i = 0; i < 5; i++) store.SavePlayer("a", Bytes(i, 9000));
+            Assert.True(store.LogSize > 0);
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(link).Verdict);
+        SmallWorldFiles.Flip(world + "-wal", 40);
+        Assert.Equal(Verdict.BadLog, WorldCheck.Check(link).Verdict);
+    }
+
+    /// <summary>Closing leaves a file that says it has no log. SQLite applies one all the same.</summary>
+    [Fact]
+    public void A_closed_world_beside_the_log_of_an_older_time_does_not_open()
+    {
+        string world = files.Make("world"), older = files.At("older");
+        using (var store = WorldStore.Open(world)) store.Close();
+        using (var store = WorldStore.Open(world))
+        {
+            store.SavePlayer("a", Bytes(1, 9000));
+            File.Copy(world + "-wal", older);
+            store.SavePlayer("b", Bytes(2, 90_000));
+            store.Save(RecordKind.MapRegion, [(1, Bytes(3, 90_000))]);
+            Assert.True(store.Close());
+        }
+        File.Copy(older, world + "-wal");
+        byte[] before = File.ReadAllBytes(world);
+        Assert.NotEqual(Verdict.Sound, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
+        Assert.Equal(before, File.ReadAllBytes(world));
+        Assert.Equal(File.ReadAllBytes(older), File.ReadAllBytes(world + "-wal"));
+    }
 }

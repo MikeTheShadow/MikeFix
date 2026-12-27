@@ -39,7 +39,9 @@ internal static class WorldLog
     static uint Number(ReadOnlySpan<byte> data) => BinaryPrimitives.ReadUInt32BigEndian(data);
 
     /// <param name="world">The world file. Its log has the same name with "-wal" behind it</param>
-    public static bool HasSavesAfterDamage(string world)
+    /// <param name="pageSize">Of the world. The one in the log may be what is damaged. And reading it from the world file would be a trap: on Linux and
+    /// macOS, closing any file takes away all locks that this program has on it, also those of SQLite</param>
+    public static bool HasSavesAfterDamage(string world, int pageSize)
     {
         if (new FileInfo(world + "-wal") is not { Exists: true, Length: > HeaderBytes }) return false;
         using var file = new FileStream(world + "-wal", FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20);
@@ -55,7 +57,7 @@ internal static class WorldLog
         ulong number = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(16)), numberBefore = 0;
         var before = Checksum.At(header.AsSpan(24));
         bool endsStep = false;
-        var page = new byte[PageHeaderBytes + PageSize(world)];
+        var page = new byte[PageHeaderBytes + pageSize];
         while (file.ReadAtLeast(page, page.Length, false) == page.Length)
         {
             ulong own = BinaryPrimitives.ReadUInt64BigEndian(page.AsSpan(8));
@@ -70,14 +72,22 @@ internal static class WorldLog
         return false;
     }
 
-    /// <summary>From the header of the world file: the one in the log may be what is damaged.</summary>
-    static int PageSize(string world)
+    /// <summary>
+    /// Makes sure that the log is on the disk and not only in the memory of the system. If flushing failed before, the system may have given up on writing
+    /// a step, but still shows it to every program, and says that all is flushed. New saves behind that step would be lost with it when the power goes off.
+    /// Whoever calls this keeps all others from writing to the log meanwhile.
+    /// </summary>
+    public static void WriteAgain(string world)
     {
-        Span<byte> size = stackalloc byte[2];
-        using var file = new FileStream(world, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-        file.Position = 16;
-        file.ReadExactly(size);
-        int bytes = BinaryPrimitives.ReadUInt16BigEndian(size);
-        return bytes == 1 ? 65536 : bytes is >= 512 and <= 32768 ? bytes : 4096;
+        if (new FileInfo(world + "-wal") is not { Exists: true, Length: > 0 }) return;
+        using var file = new FileStream(world + "-wal", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, 0);
+        var part = new byte[1 << 20];
+        long at = 0;
+        while (RandomAccess.Read(file.SafeFileHandle, part, at) is > 0 and var length)
+        {
+            RandomAccess.Write(file.SafeFileHandle, part.AsSpan(0, length), at);
+            at += length;
+        }
+        SafeFiles.Flush(file);
     }
 }

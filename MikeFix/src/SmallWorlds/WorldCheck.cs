@@ -88,10 +88,14 @@ internal static class WorldCheck
         Result result;
         try
         {
+            path = SafeFiles.Real(path);
             // A journal is there if a step was cut off that changed the world file itself. SQLite undoes that step, and has to write for it.
             var mode = Length(path + "-journal") > 0 ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly;
-            using (var connection = Open(path, mode)) result = Check(connection);
-            if (result.Verdict == Verdict.Sound) return CheckLog(path);
+            using (var connection = Open(path, mode))
+            {
+                result = Check(connection);
+                if (result.Verdict == Verdict.Sound) return CheckLog(path, connection);
+            }
             if (result.Verdict == Verdict.Unavailable || Length(path + "-wal") == 0) return result;
         }
         catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
@@ -110,9 +114,14 @@ internal static class WorldCheck
     }
 
     /// <summary>For a world file that is sound together with its log, as SQLite reads it.</summary>
-    public static Result CheckLog(string path) => WorldLog.HasSavesAfterDamage(path)
-        ? new(Verdict.BadLog, ["The log is damaged in the middle, and more was saved after that"])
-        : new(Verdict.Sound, []);
+    public static Result CheckLog(string path, SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "pragma page_size";
+        return WorldLog.HasSavesAfterDamage(path, Convert.ToInt32(command.ExecuteScalar()))
+            ? new(Verdict.BadLog, ["The log is damaged in the middle, and more was saved after that"])
+            : new(Verdict.Sound, []);
+    }
 
     /// <summary>The address of a world file for SQLite, as a file that can't change and so has no log.</summary>
     public static string WithoutLog(string fullPath)

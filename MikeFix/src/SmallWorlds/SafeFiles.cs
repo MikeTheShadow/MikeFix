@@ -15,16 +15,65 @@ internal static class SafeFiles
     /// <summary>What a copy is called until it is complete.</summary>
     public const string Unfinished = ".unfinished";
 
-    public static void Flush(string file)
+    /// <summary>The file itself, if this is a link to it. The files that belong to it lie beside the real one.</summary>
+    public static string Real(string file)
     {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        Flush(stream);
+        string full = Path.GetFullPath(file);
+        return File.Exists(full) ? File.ResolveLinkTarget(full, true)?.FullName ?? full : full;
     }
 
-    static void Flush(FileStream stream)
+    /// <summary>If both names lead to the same place, also through a linked folder or with other capitals where the system doesn't tell them apart.</summary>
+    public static bool IsSame(string one, string other)
     {
-        stream.Flush(true);
-        if (OperatingSystem.IsMacOS()) FlushHandle((int)stream.SafeFileHandle.DangerousGetHandle(), stream.Name);
+        if (string.Equals(one, other, StringComparison.OrdinalIgnoreCase)) return true;
+        string mark = ".same-" + Guid.NewGuid().ToString("N");
+        File.WriteAllBytes(one + mark, []);
+        try { return File.Exists(other + mark); }
+        finally { File.Delete(one + mark); }
+    }
+
+    public static void Flush(string file)
+    {
+        Patiently(file, () =>
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            Flush(stream);
+            return true;
+        });
+    }
+
+    /// <summary>On Windows, a virus scanner or a program that syncs files may hold a new file for a moment.</summary>
+    static void Patiently(string file, Func<bool> step)
+    {
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            int error;
+            try
+            {
+                if (step()) return;
+                error = Marshal.GetLastPInvokeError();
+            }
+            catch (Exception e) when (OperatingSystem.IsWindows() && (e is IOException or UnauthorizedAccessException) && waited.Elapsed.TotalSeconds <= 10)
+            {
+                error = e.HResult & 0xFFFF;
+                if (error is not (AccessDenied or SharingViolation)) throw;
+            }
+            if (error is not (AccessDenied or SharingViolation) || waited.Elapsed.TotalSeconds > 10)
+            {
+                throw new IOException($"Could not replace {file} (error {error})", unchecked((int)0x80070000 | error));
+            }
+            Thread.Sleep(200);
+        }
+    }
+
+    public static void Flush(FileStream stream)
+    {
+        // Not Flush(true): .NET says nothing if that fails, and the system reports such an error only once.
+        stream.Flush();
+        if (!OperatingSystem.IsWindows()) FlushHandle((int)stream.SafeFileHandle.DangerousGetHandle(), stream.Name);
+        else if (!FlushFileBuffers(stream.SafeFileHandle)) throw new IOException($"Could not flush {stream.Name} (error {Marshal.GetLastPInvokeError()})");
+        GC.KeepAlive(stream);
     }
 
     /// <summary>Makes new, changed and removed names in the folder of this file last. Windows writes those down by itself, in order.</summary>
@@ -64,41 +113,31 @@ internal static class SafeFiles
     /// <summary>Gives a flushed file the name of another, in one step: at every moment there is either the old file or the new one.</summary>
     public static void Replace(string from, string to)
     {
-        if (OperatingSystem.IsWindows()) ReplaceOnWindows(from, to);
+        if (OperatingSystem.IsWindows()) Patiently(to, () => MoveFileExW(from, to, ReplaceExisting | WriteThrough));
         else File.Move(from, to, true);
         FlushFolderOf(to);
     }
 
     const int AccessDenied = 5, SharingViolation = 32;
 
-    /// <summary>A virus scanner or a program that syncs files may hold either of them for a moment.</summary>
-    static void ReplaceOnWindows(string from, string to)
-    {
-        var waited = Stopwatch.StartNew();
-        while (!MoveFileExW(from, to, ReplaceExisting | WriteThrough))
-        {
-            int error = Marshal.GetLastPInvokeError();
-            if (error is not (AccessDenied or SharingViolation) || waited.Elapsed.TotalSeconds > 10)
-            {
-                throw new IOException($"Could not replace {to} (error {error})", unchecked((int)0x80070000 | error));
-            }
-            Thread.Sleep(200);
-        }
-    }
-
     static void FlushHandle(int handle, string name)
     {
         // On a Mac, fsync leaves the data in the memory of the drive. Some drives in a network only know fsync, though.
-        if (OperatingSystem.IsMacOS() && fcntl(handle, FullFlush) != -1) return;
+        if (OperatingSystem.IsMacOS())
+        {
+            if (fcntl(handle, FullFlush) != -1) return;
+            if (Marshal.GetLastPInvokeError() is var error and not (NotSupported or Invalid or NotForThis)) throw new IOException($"Could not flush {name} (error {error})");
+        }
         if (fsync(handle) != 0) throw new IOException($"Could not flush {name} (error {Marshal.GetLastPInvokeError()})");
     }
 
-    const int FullFlush = 51;
+    const int FullFlush = 51, NotSupported = 45, Invalid = 22, NotForThis = 25;
     const int ReplaceExisting = 1, WriteThrough = 8;
 
     [DllImport("libc", SetLastError = true)] static extern int open(string path, int flags);
     [DllImport("libc", SetLastError = true)] static extern int fsync(int handle);
     [DllImport("libc", SetLastError = true)] static extern int fcntl(int handle, int command);
     [DllImport("libc")] static extern int close(int handle);
+    [DllImport("kernel32", SetLastError = true)] static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle file);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, int flags);
 }
