@@ -376,4 +376,32 @@ public sealed class SmallWorldFoldingTests : IDisposable
         store.CopyTo(files.At("World"));
         Assert.Equal(Verdict.Sound, WorldCheck.Check(files.At("World")).Verdict);
     }
+
+    /// <summary>A copy reads everything, so it may be the first to come across damage. Folding would then change the only older state.</summary>
+    [Fact]
+    public void Damage_that_a_copy_comes_across_stops_folding()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        Assert.Throws<WorldDamagedException>(() => store.CopyTo(files.At("copy")));
+        Assert.Equal(Trouble.Damaged, store.State);
+        Assert.False(store.Fold());
+    }
+
+    [Fact]
+    public void A_closed_store_does_not_check()
+    {
+        var store = WorldStore.Open(files.Make("world"));
+        store.Close();
+        Assert.Throws<ObjectDisposedException>(() => store.Check());
+    }
+
+    [Fact]
+    public void A_new_world_knows_its_full_path()
+    {
+        string near = Path.GetRelativePath(Environment.CurrentDirectory, files.At("new"));
+        using var store = WorldStore.CreateNew(near);
+        Assert.Equal(files.At("new"), store.Path);
+    }
 }

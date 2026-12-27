@@ -130,8 +130,8 @@ public sealed class SmallWorldLogTests : IDisposable
     /// <summary>One bit in the header says in which order the bytes of all checksums are. SQLite skips the whole log if the header isn't right.</summary>
     [Theory]
     [InlineData(5, 32)]
-    // Of a single step only as long as the numbers that connect it with the header are there.
-    [InlineData(1, 16)]
+    // Of a single step only as long as the checksum that connects it with the header is there.
+    [InlineData(1, 24)]
     public void No_bit_of_the_header_can_hide_the_log(int saves, int bytes)
     {
         string world = WithLog(saves);
@@ -141,6 +141,16 @@ public sealed class SmallWorldLogTests : IDisposable
             Assert.True(Verdict.DamagedLog == WorldCheck.Check(world).Verdict, $"bit {bit}");
             SmallWorldFiles.Flip(world + "-wal", bit / 8, 1 << bit % 8);
         }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
+    /// <summary>Some systems make a file longer before they write into it. Zeros fit the checksum of zeros.</summary>
+    [Fact]
+    public void A_log_of_zeros_is_an_empty_log()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world)) store.Close();
+        File.WriteAllBytes(world + "-wal", new byte[Header + 3 * Frame]);
         Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
     }
 }

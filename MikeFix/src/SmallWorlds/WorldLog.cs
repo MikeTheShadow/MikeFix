@@ -63,18 +63,20 @@ internal static class WorldLog
         bool sound = headerSound;
 
         // Every start of a new log has another number, in the header and at each page. Without a sound header, the pages only have to agree with each other.
-        ulong number = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(16)), numberBefore = number;
+        ulong number = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(16)), numberBefore = 0;
         var before = Checksum.At(header.AsSpan(24));
         // SQLite flushes the header before it writes the first page. So a page that fits a damaged header was saved.
-        bool endsStep = !headerSound;
+        bool endsStep = !headerSound, first = true;
         var page = new byte[PageHeaderBytes + pageSize];
         while (file.ReadAtLeast(page, page.Length, false) == page.Length)
         {
             ulong own = BinaryPrimitives.ReadUInt64BigEndian(page.AsSpan(8));
             var stored = Checksum.At(page.AsSpan(16));
-            bool fits = before.Of(page.AsSpan(0, 8), bigEndian).Of(page.AsSpan(PageHeaderBytes), bigEndian) == stored;
+            // There is no page 0, but zeros would fit the checksum of zeros.
+            bool fits = Number(page) != 0 && before.Of(page.AsSpan(0, 8), bigEndian).Of(page.AsSpan(PageHeaderBytes), bigEndian) == stored;
             if (sound) sound = fits && own == number;
-            else if (fits && endsStep && own == (headerSound ? number : numberBefore)) return true;
+            else if (fits && endsStep && (headerSound ? own == number : first || own == numberBefore)) return true;
+            first = false;
             endsStep = Number(page.AsSpan(4)) != 0;
             before = stored;
             numberBefore = own;

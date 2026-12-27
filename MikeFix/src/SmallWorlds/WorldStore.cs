@@ -82,6 +82,7 @@ internal sealed class WorldStore : IDisposable
     /// <summary>A new, empty world. A file that is there already stays as it is.</summary>
     public static WorldStore CreateNew(string path, Func<long>? clock = null)
     {
+        path = System.IO.Path.GetFullPath(path);
         foreach (var file in new[] { path, path + "-wal", path + "-journal" })
         {
             // SQLite would apply what is left of another world to the new one.
@@ -311,6 +312,20 @@ internal sealed class WorldStore : IDisposable
     /// </summary>
     public void CopyTo(string file)
     {
+        try
+        {
+            CopyAlone(file);
+        }
+        catch (WorldDamagedException)
+        {
+            // Is it the world, or only the copy?
+            Check();
+            throw;
+        }
+    }
+
+    void CopyAlone(string file)
+    {
         string target = SafeFiles.Real(file), unfinished = target + SafeFiles.Unfinished;
         foreach (var end in new[] { "-wal", "-shm", "-journal" })
         {
@@ -360,6 +375,7 @@ internal sealed class WorldStore : IDisposable
         {
             lock (folding)
             {
+                Locked(() => true);
                 Result result;
                 // Not the log by itself: it grows while this reads.
                 using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly)) result = WorldCheck.Check(own);
