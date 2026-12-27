@@ -451,6 +451,27 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.DoesNotContain("move", reason);
     }
 
+    /// <summary>Whoever can't open a world has to know what to do now. The program is there before anything else is tried.</summary>
+    [Theory]
+    [InlineData("9.99.9")]
+    [InlineData("1.22.8")]
+    public void A_refused_world_names_the_program(string version)
+    {
+        string world = files.Make("world");
+        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        using var database = Opened("world");
+        string reason = SmallWorldStart.TakeOver(database, version, log, (_, _) => { }, out _, wayIn: path => path == world ? "/data/MikeFix/worlds.sh" : null)!;
+        Assert.Contains("/data/MikeFix/worlds.sh", reason);
+    }
+
+    [Fact]
+    public void For_a_normal_world_no_program_is_put_anywhere()
+    {
+        using (var plain = SmallWorldFiles.Connect(files.At("plain"))) SmallWorldFiles.Run(plain, "create table x(y)");
+        using var database = Opened("plain");
+        Assert.Null(SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _, wayIn: _ => throw new InvalidOperationException("nobody asked for it")));
+    }
+
     [Fact]
     public void A_world_behind_a_link_is_named_as_the_real_file()
     {

@@ -1,0 +1,146 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
+
+namespace MikeFix.SmallWorlds.Outside;
+
+/// <summary>For whoever starts the program without knowing its commands: shows the worlds, says how one is, and offers only what can help.</summary>
+/// <param name="program">The folder of the program. In the data folder, the worlds are beside it</param>
+internal sealed class Menu(TextReader input, TextWriter output, string program)
+{
+    readonly Commands commands = new(input, output, false);
+
+    string Data => Path.GetDirectoryName(Path.GetFullPath(program).TrimEnd(Path.DirectorySeparatorChar)) ?? "";
+
+    public int Show()
+    {
+        output.WriteLine("MikeFix, for worlds that were made smaller. Close the game or the server first.");
+        while (true)
+        {
+            var worlds = Worlds();
+            output.WriteLine();
+            for (int i = 0; i < worlds.Count; i++) output.WriteLine($"  {i + 1}  {Path.GetFileNameWithoutExtension(worlds[i])}   ({worlds[i]})");
+            if (worlds.Count == 0) output.WriteLine("  No world that was made smaller was found.");
+            if (Ask("Which world? Its number, or the path of another one. Only Enter ends this") is not { } answer) return Commands.Good;
+            if (Pick(worlds, answer) is { } world) One(world);
+            else output.WriteLine($"There is no {answer}.");
+        }
+    }
+
+    /// <summary>One world, until the player has enough of it.</summary>
+    void One(string world)
+    {
+        while (true)
+        {
+            output.WriteLine();
+            var ways = new List<(string text, Action work)>();
+            Safely(() => ways = Ways(world));
+            if (ways.Count == 0) return;
+            output.WriteLine();
+            for (int i = 0; i < ways.Count; i++) output.WriteLine($"  {i + 1}  {ways[i].text}");
+            if (Ask("What shall be done? Its number. Only Enter goes back, and changes nothing") is not { } answer) return;
+            if (Pick(ways, answer) is { work: { } work }) Safely(work);
+            else output.WriteLine($"There is no {answer}.");
+        }
+    }
+
+    /// <summary>Says how the world is. What it needs most comes first.</summary>
+    List<(string, Action)> Ways(string world)
+    {
+        if (File.Exists(SafeFiles.Real(world) + Exchange.Note))
+        {
+            commands.Check(world);
+            return [("finish what was cut off", () => commands.Finish(world))];
+        }
+        if (File.Exists(world) && IsNormal(world))
+        {
+            output.WriteLine($"{Path.GetFileName(world)} is a normal world. The game opens it without MikeFix.");
+            return [];
+        }
+        var restore = ("put a backup, or an old world that was kept, in its place", (Action)(() => WithCopy(world, copy => commands.Restore(world, copy))));
+        var normal = ("make it a normal world again, which opens without MikeFix", (Action)(() => commands.ToNormal(world)));
+        commands.Check(world, out var verdict);
+        return verdict switch
+        {
+            Verdict.Sound => [normal, restore],
+            Verdict.DamagedLog or Verdict.BadLog => [("leave out the part of the log that can't be used", () => commands.WithoutRest(world)), restore],
+            Verdict.Damaged => [("replace only the damaged records, from a backup that still has them", () => WithCopy(world, copy => commands.Rescue(world, copy))), restore],
+            // Another format, in use, or no world at all.
+            _ => File.Exists(world) ? [restore] : []
+        };
+    }
+
+    void WithCopy(string world, Action<string> work)
+    {
+        var copies = Copies(world);
+        output.WriteLine();
+        for (int i = 0; i < copies.Count; i++) output.WriteLine($"  {i + 1}  {copies[i].text}");
+        if (copies.Count == 0) output.WriteLine("  No backup by MikeFix was found.");
+        if (Ask("Which one? Its number, or the path of another one. Only Enter goes back") is not { } answer) return;
+        if (Pick(copies, answer) is { file: { } file }) work(file);
+        else if (Path_(answer) is { } other) work(other);
+        else output.WriteLine($"There is no {answer}.");
+    }
+
+    /// <summary>The backups, the newest first, and then what was kept beside the world.</summary>
+    List<(string text, string file)> Copies(string world)
+    {
+        world = SafeFiles.Real(world);
+        var copies = BackupFolders.Of(world, Path.Combine(Data, "Backups", "MikeFix")).Concat(BackupFolders.Of(world, Report.StandardBackups(world))).DistinctBy(backup => backup.File)
+            .Select(backup => ($"backup from {backup.Name.Written:yyyy-MM-dd HH:mm}, {Report.Readable(Report.Size(backup.File))}", backup.File)).ToList();
+        string name = Path.GetFileName(world);
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(world)!, name + ".*").Where(file => Regex.IsMatch(Path.GetFileName(file)[name.Length..], @"^\.[a-z-]+-\d+$")).OrderByDescending(File.GetLastWriteTimeUtc))
+        {
+            copies.Add(($"{Path.GetFileName(file)}, kept beside the world, last changed {File.GetLastWriteTime(file):yyyy-MM-dd HH:mm}", file));
+        }
+        return copies;
+    }
+
+    /// <summary>All small worlds, and those of which nobody can say what they are.</summary>
+    List<string> Worlds()
+    {
+        string known = Path.Combine(program, WayIn.Known), saves = Path.Combine(Data, "Saves");
+        var all = Directory.Exists(saves) ? Directory.GetFiles(saves, "*.vcdbs").Order(StringComparer.OrdinalIgnoreCase).ToList() : [];
+        if (File.Exists(known)) all.AddRange(File.ReadAllLines(known).Where(line => line.Length > 0));
+        return [.. all.Distinct().Where(world => File.Exists(world + Exchange.Note) || File.Exists(world) && !IsNormal(world))];
+    }
+
+    static bool IsNormal(string world)
+    {
+        try
+        {
+            using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
+            return !WorldCheck.IsSmall(connection);
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    // ---- questions
+
+    /// <summary>Null if nothing was typed, or if there is nobody to type any more.</summary>
+    string? Ask(string question)
+    {
+        output.WriteLine();
+        output.Write(question + ": ");
+        output.Flush();
+        string answer = (input.ReadLine() ?? "").Trim();
+        output.WriteLine();
+        return answer.Length > 0 ? answer : null;
+    }
+
+    static T? Pick<T>(List<T> all, string answer) => int.TryParse(answer, out int number) && number >= 1 && number <= all.Count ? all[number - 1] : default;
+
+    string? Pick(List<string> all, string answer) => Pick<string>(all, answer) ?? Path_(answer);
+
+    /// <summary>Dragged into the window, a path often comes in quotes.</summary>
+    static string? Path_(string answer) => answer.Trim('"', '\'') is var file && File.Exists(file) ? Path.GetFullPath(file) : null;
+
+    void Safely(Action work)
+    {
+        try { work(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { output.WriteLine($"That didn't work: {e.Message}"); }
+    }
+}

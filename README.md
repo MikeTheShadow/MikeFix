@@ -75,7 +75,7 @@ Leaves out work or copies that nobody needs. No real cost while playing.
 
 | Config key | What it does | Where it helps |
 |---|---|---|
-| `SmallWorlds` | **Off by default, and not finished: there is no way to make a world smaller yet.** Will allow worlds to be saved in a smaller format, which only opens with MikeFix. | Singleplayer/host/server |
+| `SmallWorlds` | **Off by default, and not finished: there is no way to make a world smaller yet.** Will allow worlds to be saved in a smaller format, which only opens with MikeFix. The first time such a world is opened, a small program is put into the folder `MikeFix` in the data folder. Started by itself (`worlds.cmd`, `worlds.sh` or `worlds.command`), it checks worlds, puts backups in place and turns a world back into a normal one, also when the game or MikeFix don't start any more. | Singleplayer/host/server |
 | `SmallWorldWatchDisk` | While a small world is open: keeps 64 MB beside it for the last saves (given back when the world is closed), and tells players when less than 512 MB are free. If the disk is full, that room is given up, and the server saves and stops. | Singleplayer/host/server |
 | `ShareHandbookDummyInventory` | One shared hidden smelting inventory instead of one per block and item (~165k). | Client/host |
 | `StripJsonLineInfo` | Stops Newtonsoft from keeping line/column records on every parsed JSON value. | Client/host |

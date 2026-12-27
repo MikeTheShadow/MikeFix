@@ -9,13 +9,17 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
 {
     public const int Good = 0, NotSound = 1, CouldNot = 2;
 
-    public int Check(string world)
+    public int Check(string world) => Check(world, out _);
+
+    public int Check(string world, out Verdict verdict)
     {
+        verdict = Verdict.Unavailable;
         if (File.Exists(SafeFiles.Real(world) + Exchange.Note)) return Say($"Another world was being put in the place of {Path.GetFileName(world)}, and that was cut off. Use finish", NotSound);
         var report = Report.Of(world);
         foreach (var line in report.Lines()) output.WriteLine(line);
         foreach (var line in Report.Backups(world, Report.StandardBackups(world))) output.WriteLine(line);
-        return report.Whole.Verdict switch
+        verdict = report.Whole.Verdict;
+        return verdict switch
         {
             Verdict.Sound => Good,
             Verdict.UnknownFormat or Verdict.Unavailable => CouldNot,
@@ -85,6 +89,10 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         catch (NotPossibleException e)
         {
             return Say(e.Message + ". Nothing was changed.", CouldNot);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(world + Exchange.Note))
+        {
+            return Say($"This was stopped in the middle: {e.Message}. Nothing is lost. Use finish when that is out of the way", CouldNot);
         }
         finally
         {

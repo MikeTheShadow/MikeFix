@@ -13,6 +13,7 @@ internal static class Program
 {
     const string Help = """
         MikeFix, for worlds that were made smaller. Close the game or the server first.
+        Without any of these commands it shows your worlds and asks what to do.
 
           check <world>              says if a world is sound, and what is damaged. Changes nothing
           restore <world> <backup>   puts a backup in the place of the world
@@ -40,7 +41,7 @@ internal static class Program
             else words.Add(arguments[i]);
         }
         if (words is ["help" or "--help" or "-h", ..]) return Say(Help, 0);
-        if (words is not (["check" or "without-rest" or "to-normal" or "finish", _] or ["restore" or "rescue", _, _])) return Say(Help, 2);
+        if (words is not ([] or ["check" or "without-rest" or "to-normal" or "finish", _] or ["restore" or "rescue", _, _])) return Say(Help, 2);
         if (!SqliteFromGame.Use(game)) return Say("Vintage Story wasn't found. Its folder is needed for the files of SQLite in it. Name it with --game <folder>", 2);
         try
         {
@@ -57,6 +58,7 @@ internal static class Program
     static int Do(List<string> words, bool yes)
     {
         var commands = new Commands(Console.In, Console.Out, yes);
+        if (words.Count == 0) return new Menu(Console.In, Console.Out, AppContext.BaseDirectory).Show();
         return words[0] switch
         {
             "check" => commands.Check(words[1]),

@@ -37,7 +37,8 @@ internal static class SmallWorldStart
 
         string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small,
             (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
-            world => RoomFor(MF.Config, world, Little));
+            world => RoomFor(MF.Config, world, Little),
+            world => WayIn.Make(Path.Combine(GamePaths.DataPath, "MikeFix"), world, why => log.Warning("{0}", why)));
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -118,7 +119,8 @@ internal static class SmallWorldStart
 
     /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
     public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small,
-        System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null, System.Func<string, DiskRoom?>? room = null)
+        System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null, System.Func<string, DiskRoom?>? room = null,
+        System.Func<string, string?>? wayIn = null)
     {
         small = null;
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
@@ -132,6 +134,7 @@ internal static class SmallWorldStart
         // From here on, nothing of the game reaches the file.
         place.SetValue(database, new RefusedConnection("The small world isn't open"));
         string reason;
+        string? program = wayIn?.Invoke(path);
         try
         {
             WorldCheck.NoFoldingOnClose(connection);
@@ -162,6 +165,7 @@ internal static class SmallWorldStart
             reason = $"{name} could not be opened: {e.Message}.";
         }
         reason += " Nothing was changed.";
+        if (program != null) reason += $" To look at the world, put a backup in its place or turn it into a normal one, close the game and start {program}";
         place.SetValue(database, new RefusedConnection(reason));
         return reason;
     }
