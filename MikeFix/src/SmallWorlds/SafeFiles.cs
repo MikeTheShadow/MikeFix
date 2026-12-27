@@ -124,6 +124,42 @@ internal static class SafeFiles
         FlushFolderOf(to);
     }
 
+    /// <summary>One try, for whoever has to look again before the next. Only for Windows, where a file that is open somewhere can't be replaced.</summary>
+    /// <returns>False if something has one of the files open</returns>
+    public static bool ReplaceOnce(string from, string to)
+    {
+        if (MoveFileExW(from, to, ReplaceExisting | WriteThrough)) return true;
+        int error = Marshal.GetLastPInvokeError();
+        return error is AccessDenied or SharingViolation or LockViolation ? false : throw new IOException($"Could not change {to} (error {error})", unchecked((int)0x80070000 | error));
+    }
+
+    /// <summary>Nothing happens if it isn't there.</summary>
+    public static void Delete(string file)
+    {
+        Patiently(file, () =>
+        {
+            File.Delete(file);
+            return true;
+        });
+    }
+
+    /// <summary>Never over another file.</summary>
+    public static void Move(string from, string to)
+    {
+        Patiently(from, () =>
+        {
+            File.Move(from, to, false);
+            return true;
+        });
+    }
+
+    /// <summary>What is free on the disk of this folder. Null if the system can't say, as for some folders in a network.</summary>
+    public static long? FreeSpace(string folder)
+    {
+        try { return new DriveInfo(folder).AvailableFreeSpace; }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
     const int AccessDenied = 5, SharingViolation = 32, LockViolation = 33, Interrupted = 4;
 
     static void FlushHandle(int handle, string name)
@@ -135,7 +171,7 @@ internal static class SafeFiles
             do full = fcntl(handle, FullFlush);
             while (full == -1 && Marshal.GetLastPInvokeError() == Interrupted);
             if (full != -1) return;
-            if (Marshal.GetLastPInvokeError() is var error and not (NotSupported or Invalid or NotForThis)) throw new IOException($"Could not flush {name} (error {error})");
+            if (Marshal.GetLastPInvokeError() is var error and not (NotSupported or NotSupportedThere or Invalid or NotForThis)) throw new IOException($"Could not flush {name} (error {error})");
         }
         while (fsync(handle) != 0)
         {
@@ -143,7 +179,7 @@ internal static class SafeFiles
         }
     }
 
-    const int FullFlush = 51, NotSupported = 45, Invalid = 22, NotForThis = 25;
+    const int FullFlush = 51, NotSupported = 45, NotSupportedThere = 102, Invalid = 22, NotForThis = 25;
     const int ReplaceExisting = 1, WriteThrough = 8;
 
     [DllImport("libc", SetLastError = true)] static extern int open(string path, int flags);

@@ -27,24 +27,32 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         };
     }
 
-    public int Finish(string world) => Exchange.Continue(world) switch
+    public int Finish(string world)
     {
-        Exchange.Outcome.Nothing => Say("There is nothing to finish", CouldNot),
-        Exchange.Outcome.Cleared => Say("The world had not been exchanged yet. It stays as it was", Good),
-        Exchange.Outcome.Done => Say("The new world is in place now, and the old one lies beside it", Good),
-        _ => Say("The new file was lost or damaged, so the old world is back in its place", Good)
-    };
+        var outcome = Exchange.Continue(world, out string? kept);
+        string beside = kept == null ? "" : $". The {(outcome == Exchange.Outcome.Stayed ? "world as it was before that" : "old one")} lies beside it as {Path.GetFileName(kept)}";
+        return outcome switch
+        {
+            Exchange.Outcome.Nothing => Say("There is nothing to finish", CouldNot),
+            Exchange.Outcome.Cleared => Say("The world had not been exchanged yet. It stays as it was", Good),
+            Exchange.Outcome.Stayed => Say("The world was changed after this was cut off, so it stays as it is now" + beside, Good),
+            Exchange.Outcome.Done => Say("The new world is in place now" + beside, Good),
+            _ => Say("The new file was lost or damaged, so the old world is back in its place", Good)
+        };
+    }
 
-    public int Restore(string world, string backup) => Change(world, "before-restore", () =>
+    public int Restore(string world, string backup) => Change(world, "before-restore", world =>
     {
         Ways.Restore(world, backup);
-        var written = File.GetLastWriteTime(SafeFiles.Real(backup));
+        string real = SafeFiles.Real(backup);
+        // What was saved last can be in its log.
+        var written = new[] { real, real + "-wal" }.Where(file => Report.Size(file) > 0).Max(File.GetLastWriteTime);
         output.WriteLine($"This puts the backup {Path.GetFileName(backup)} from {written:yyyy-MM-dd HH:mm} ({Age(DateTime.Now - written)}) in the place of {Path.GetFileName(world)}.");
         output.WriteLine("Everything that was built and collected since then is not in it.");
         if (BackupFolders.NumberOf(world) is { } one && BackupFolders.NumberOf(world + Exchange.New) is { } other && !one.AsSpan().SequenceEqual(other)) output.WriteLine("CAREFUL: this is a backup of ANOTHER world.");
     });
 
-    public int WithoutRest(string world) => Change(world, "with-damaged-log", () =>
+    public int WithoutRest(string world) => Change(world, "with-damaged-log", world =>
     {
         var loss = Ways.WithoutRest(world);
         string log = Path.GetFileName(world) + "-wal";
@@ -52,26 +60,26 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         else
         {
             output.WriteLine($"{log} holds what was saved last. {(loss.Kept == 0 ? "None of it" : $"The first {loss.Kept} saves of it")} can be used; the rest, {Report.Readable(loss.Bytes)}, is left out.");
-            output.WriteLine($"The world is then as it was at some time before {File.GetLastWriteTime(SafeFiles.Real(world) + "-wal"):yyyy-MM-dd HH:mm}. If you have a newer backup, that is the better choice.");
+            output.WriteLine($"The world is then as it was at some time before {File.GetLastWriteTime(world + "-wal"):yyyy-MM-dd HH:mm}. If you have a newer backup, that is the better choice.");
         }
     });
 
-    public int ToNormal(string world) => Change(world, "small", () =>
+    public int ToNormal(string world) => Change(world, "small", world =>
     {
         int records = Ways.ToNormal(world);
         output.WriteLine($"This makes {Path.GetFileName(world)} a normal world again, which opens without MikeFix. All {records} records have been compared, and all are the same.");
-        output.WriteLine($"It becomes {Report.Readable(Report.Size(SafeFiles.Real(world) + Exchange.New))} big.");
+        output.WriteLine($"It becomes {Report.Readable(Report.Size(world + Exchange.New))} big.");
     });
 
-    public int Rescue(string world, string backup) => Change(world, "damaged", () =>
+    public int Rescue(string world, string backup) => Change(world, "damaged", world =>
     {
         var replaced = Ways.Rescue(world, backup);
         output.WriteLine($"{replaced.Count} damaged {(replaced.Count == 1 ? "record is" : "records are")} in the backup exactly as last saved: {string.Join(", ", replaced.Take(10))}{(replaced.Count > 10 ? " …" : "")}");
         output.WriteLine("With them the world is sound again, and nothing is lost.");
     });
 
-    /// <param name="prepare">Makes the new file and says what it is</param>
-    int Change(string world, string oldName, Action prepare)
+    /// <param name="prepare">Makes the new file and says what it is. Gets the real file, if the world is a link</param>
+    int Change(string world, string oldName, Action<string> prepare)
     {
         world = SafeFiles.Real(world);
         // Until the end: nobody else may put anything there while the player thinks about the question.
@@ -81,7 +89,7 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         output.WriteLine("This can take a while. The world itself isn't touched yet.");
         try
         {
-            prepare();
+            prepare(world);
             if (!Agreed()) return Say("Nothing was changed.", CouldNot);
             string old = Exchange.Put(world, oldName, made: made, alone: true);
             return Say($"Done. {(File.Exists(old) ? $"The old world is kept as {Path.GetFileName(old)}, beside it. Delete it when you are sure that all is well" : "")}", Good);

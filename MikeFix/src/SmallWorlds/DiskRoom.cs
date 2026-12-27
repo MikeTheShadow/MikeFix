@@ -12,7 +12,7 @@ namespace MikeFix.SmallWorlds;
 /// <param name="room">How much is free. May fail</param>
 /// <param name="tell">Told once when it gets little</param>
 /// <param name="size">Of the reserve</param>
-internal sealed class DiskRoom(string world, Func<long> room, Action<string> tell, long size = 64 << 20) : IDisposable
+internal sealed class DiskRoom(string world, Func<long?> room, Action<string> tell, long size = 64 << 20) : IDisposable
 {
     public const string Name = ".mikefix-reserve";
     const long Little = 512L << 20, TooLittle = 256L << 20;

@@ -47,7 +47,9 @@ internal static class Exchange
         /// <summary>The new world is in place.</summary>
         Done,
         /// <summary>The new file was lost or damaged, so the old world is back.</summary>
-        PutBack
+        PutBack,
+        /// <summary>The world was changed after the exchange was cut off, and stays as it is now.</summary>
+        Stayed
     }
 
     enum Phase
@@ -60,6 +62,8 @@ internal static class Exchange
         Replacing,
         /// <summary>The new file can't be used.</summary>
         PuttingBack,
+        /// <summary>The old world is back as a whole. Only copies are left.</summary>
+        Back,
         /// <summary>The world was used in the meantime, and stays.</summary>
         Staying
     }
@@ -107,14 +111,15 @@ internal static class Exchange
         }
         try
         {
-            return Forward(world, plan, held, before);
+            Forward(world, plan, held, before);
+            return Lasting(world, plan);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             held?.Dispose();
             Try(() =>
             {
-                if (IsWorld(world) && StateOf(world) == plan.World) PutBack(world, plan, null);
+                if (IsWorld(world) && StateOf(world) == plan.World) PutBack(world, plan, null, out _);
             });
             throw;
         }
@@ -127,8 +132,12 @@ internal static class Exchange
     }
 
     /// <summary>Finishes what was cut off.</summary>
-    public static Outcome Continue(string world, Action? before = null, bool alone = false)
+    public static Outcome Continue(string world, Action? before = null, bool alone = false) => Continue(world, out _, before, alone);
+
+    /// <param name="kept">Where the old world is now, if there was one and it isn't in its place</param>
+    public static Outcome Continue(string world, out string? kept, Action? before = null, bool alone = false)
     {
+        kept = null;
         world = SafeFiles.Real(world);
         using var own = alone ? null : Alone(world);
         if (!File.Exists(world + Note))
@@ -137,42 +146,43 @@ internal static class Exchange
             return Outcome.Nothing;
         }
         var plan = Read(world);
-        if (plan.Phase == Phase.Begun)
+        if (plan.Phase is Phase.Begun or Phase.Back)
         {
             ClearUp(world, before);
-            return Outcome.Cleared;
+            return plan.Phase == Phase.Back ? Outcome.PutBack : Outcome.Cleared;
         }
         // It may belong to what is there now. The stub has none.
         if (IsWorld(world) && Size(world + Journal) > 0) throw JournalError(world);
-        if (plan.Phase == Phase.PuttingBack)
-        {
-            PutBack(world, plan, before);
-            return Outcome.PutBack;
-        }
+        if (plan.Phase == Phase.PuttingBack) return PutBack(world, plan, before, out kept);
         if (plan.Phase == Phase.Replacing && !File.Exists(world + New) && IsWorld(world))
         {
-            Finish(world, plan, before);
+            kept = Finish(world, plan, before);
             return Outcome.Done;
         }
         var seen = StateOf(world);
-        if (plan.Phase == Phase.Staying || IsWorld(world) && seen != plan.World && StaysThere(world, before))
+        bool changed = IsWorld(world) && seen != plan.World;
+        if (plan.Phase == Phase.Staying || changed && StaysThere(world, before))
         {
-            Write(world, plan with { Phase = Phase.Staying }, before);
-            before?.Invoke();
-            File.Delete(world + New);
-            Finish(world, plan, before);
-            return Outcome.Cleared;
+            kept = Stay(world, plan, before);
+            return Outcome.Stayed;
         }
-        if (!File.Exists(world + New) || Sum(world + New) != plan.Sum)
-        {
-            PutBack(world, plan, before);
-            return Outcome.PutBack;
-        }
+        if (!File.Exists(world + New) || Sum(world + New) != plan.Sum) return PutBack(world, plan, before, out kept);
         using var held = IsWorld(world) ? Held.Take(world) : null;
         if (held != null && held.State(world) != seen) throw new InUseException(world);
-        if (held != null && seen == plan.World) SetAside(world, held, before);
-        Forward(world, plan with { World = seen }, held, before);
+        if (held != null && !changed) SetAside(world, held, before);
+        // What is there instead of the old world has just been copied together with its log. Beside the stub, only the old log has been copied.
+        kept = Forward(world, changed ? plan with { World = seen } : plan, held, before);
         return Outcome.Done;
+    }
+
+    /// <summary>What is in the place of the world stays there. The copies of the old one get their lasting name.</summary>
+    static string? Stay(string world, Plan plan, Action? before)
+    {
+        // So that this is what goes on if it is cut off, and nobody looks at half of the copies.
+        if (plan.Phase != Phase.Staying) Write(world, plan with { Phase = Phase.Staying }, before);
+        before?.Invoke();
+        SafeFiles.Delete(world + New);
+        return Finish(world, plan, before);
     }
 
     /// <summary>
@@ -218,9 +228,9 @@ internal static class Exchange
 
     /// <summary>From the complete copies on. Every step can be there already.</summary>
     /// <param name="held">The world, if it is still there</param>
-    static string Forward(string world, Plan plan, Held? held, Action? before)
+    static string? Forward(string world, Plan plan, Held? held, Action? before)
     {
-        PutStub(world, held, before);
+        PutStub(world, held, plan.World, before);
         RemoveLog(world, plan.World.Log, before);
         Write(world, plan with { Phase = Phase.Replacing }, before);
         before?.Invoke();
@@ -230,7 +240,9 @@ internal static class Exchange
         return Finish(world, plan, before);
     }
 
-    static void PutStub(string world, Held? held, Action? before)
+    /// <param name="held">The world, if it is there</param>
+    /// <param name="known">What has been copied</param>
+    static void PutStub(string world, Held? held, State known, Action? before)
     {
         if (File.Exists(world) && IsStub(world)) return;
         before?.Invoke();
@@ -240,9 +252,21 @@ internal static class Exchange
             SafeFiles.Flush(file);
         }
         before?.Invoke();
-        // Windows doesn't let an open file be replaced, whoever has it open.
-        if (OperatingSystem.IsWindows()) held?.Dispose();
-        SafeFiles.Replace(world + StubName, world);
+        if (held == null && IsWorld(world) && StateOf(world) != known) throw new InUseException(world);
+        if (!OperatingSystem.IsWindows())
+        {
+            SafeFiles.Replace(world + StubName, world);
+            return;
+        }
+        // Windows doesn't let an open file be replaced, whoever has it open. If something else has it open now, that may be the game, which saves and closes
+        // it again. So before each further try it has to be the same as before.
+        held?.Dispose();
+        for (int tries = 0; !SafeFiles.ReplaceOnce(world + StubName, world); tries++)
+        {
+            if (tries == 50) throw new InUseException(world);
+            System.Threading.Thread.Sleep(200);
+            if (IsWorld(world) && StateOf(world) != known) throw new InUseException(world);
+        }
     }
 
     /// <param name="known">The log that has been copied. Any other one is kept</param>
@@ -256,14 +280,15 @@ internal static class Exchange
             // First another name: a file that is deleted while a virus scanner reads it can keep its name on Windows, and be back after a power cut.
             SafeFiles.Replace(world + part, world + (keep ? Free(world, "unknown") + part : Gone));
         }
-        File.Delete(world + Gone);
-        File.Delete(world + Index);
+        SafeFiles.Delete(world + Gone);
+        SafeFiles.Delete(world + Index);
         SafeFiles.FlushFolderOf(world);
     }
 
     /// <summary>The old world takes its place again. The copies stay until it is there as a whole.</summary>
-    static void PutBack(string world, Plan plan, Action? before)
+    static Outcome PutBack(string world, Plan plan, Action? before, out string? kept)
     {
+        kept = null;
         if (plan.Phase != Phase.PuttingBack) Write(world, plan with { Phase = Phase.PuttingBack }, before);
         for (int tries = 0; ; tries++)
         {
@@ -274,43 +299,52 @@ internal static class Exchange
                 using var held = Held.Take(world);
                 if (held == null || held.State(world) == now)
                 {
+                    // With half of the copies gone, and someone playing, it would look as if there was something to put back.
+                    Write(world, plan with { Phase = Phase.Back }, before);
                     ClearUp(world, before);
-                    return;
+                    return Outcome.PutBack;
                 }
             }
             if (tries == 5) throw new InUseException(world);
             // If a copy was damaged since then, it is still the best there is.
             var aim = new State(StateOf(world + Old).World, SumOrNone(world + Old + Log));
-            bool there = IsWorld(world), onlyLogMissing = there && now.World == aim.World && now.Log == None && aim.Log != None;
-            if (onlyLogMissing && InUse(world)) throw new InUseException(world);
-            if (there && !onlyLogMissing && (now == aim || StaysThere(world, before)))
+            if (IsWorld(world) && now.World == aim.World && now.Log == None && aim.Log != None)
             {
+                // Only the log is missing. Nobody can use the world until it is there: it would be the log of another state then.
+                using var held = Held.Take(world);
+                if (held!.State(world) != now) continue;
+                if (OperatingSystem.IsWindows()) held.Dispose();
+                RemoveLog(world, aim.Log, before);
                 before?.Invoke();
-                File.Delete(world + New);
-                Finish(world, plan, before);
-                return;
+                SafeFiles.Copy(world + Old + Log, world + Log);
+                continue;
+            }
+            bool copied = IsWorld(world);
+            if (copied && (now == aim || StaysThere(world, before)))
+            {
+                kept = Stay(world, plan, before);
+                return now == aim ? Outcome.PutBack : Outcome.Stayed;
             }
             if (aim.World == None && plan.World.World != None)
             {
+                // Of no use without its world, but it isn't for the program to delete it.
+                if (File.Exists(world + Old + Log)) SafeFiles.Replace(world + Old + Log, world + Free(world, "unknown") + Log);
                 RemoveNote(world);
                 throw new IOException($"Neither the new world {world + New} nor the old one {world + Old} can be found. Restore a backup");
             }
-            if (!onlyLogMissing)
-            {
-                PutStub(world, null, before);
-                before?.Invoke();
-                // Makes room for the copies.
-                File.Delete(world + New);
-            }
-            RemoveLog(world, aim.Log, before);
+            PutStub(world, null, now, before);
+            before?.Invoke();
+            // Makes room for the copies.
+            SafeFiles.Delete(world + New);
+            RemoveLog(world, copied ? now.Log : aim.Log, before);
             if (aim.Log != None)
             {
                 before?.Invoke();
                 SafeFiles.Copy(world + Old + Log, world + Log);
             }
             before?.Invoke();
-            if (aim.World == None) File.Delete(world);
-            else if (!onlyLogMissing) SafeFiles.Copy(world + Old, world);
+            if (aim.World == None) SafeFiles.Delete(world);
+            else SafeFiles.Copy(world + Old, world);
             SafeFiles.FlushFolderOf(world);
         }
     }
@@ -342,7 +376,8 @@ internal static class Exchange
         return new(file, log);
     }
 
-    static string Finish(string world, Plan plan, Action? before)
+    /// <returns>The lasting name of the old world, if there is one</returns>
+    static string? Finish(string world, Plan plan, Action? before)
     {
         if (Taken(Old) && Taken(plan.Name) || Taken(Old + Log) && Taken(plan.Name + Log))
         {
@@ -354,15 +389,17 @@ internal static class Exchange
         {
             if (!File.Exists(world + Old + part)) continue;
             before?.Invoke();
-            File.Move(world + Old + part, world + plan.Name + part, false);
+            SafeFiles.Move(world + Old + part, world + plan.Name + part);
             SafeFiles.FlushFolderOf(world);
         }
         before?.Invoke();
         RemoveNote(world);
-        return world + plan.Name;
+        return Taken(plan.Name) ? Lasting(world, plan) : null;
 
         bool Taken(string part) => File.Exists(world + part) || Directory.Exists(world + part);
     }
+
+    static string Lasting(string world, Plan plan) => world + plan.Name;
 
     /// <summary>For a world that is exactly the old one: only takes away what this has made beside it.</summary>
     static void ClearUp(string world, Action? before)
@@ -371,7 +408,7 @@ internal static class Exchange
         {
             if (!File.Exists(world + part)) continue;
             before?.Invoke();
-            File.Delete(world + part);
+            SafeFiles.Delete(world + part);
         }
         before?.Invoke();
         RemoveNote(world);
@@ -382,18 +419,18 @@ internal static class Exchange
     {
         foreach (var part in new[] { New, Work, Work + Log })
         foreach (var end in new[] { "", SafeFiles.Unfinished })
-        foreach (var beside in new[] { "", Log, Index, Journal }) File.Delete(world + part + end + beside);
-        File.Delete(world + Note + SafeFiles.Unfinished);
+        foreach (var beside in new[] { "", Log, Index, Journal }) SafeFiles.Delete(world + part + end + beside);
+        SafeFiles.Delete(world + Note + SafeFiles.Unfinished);
     }
 
     static void RemoveNote(string world)
     {
-        foreach (var part in new[] { StubName, Gone, Old + Index, Old + SafeFiles.Unfinished, Old + Log + SafeFiles.Unfinished, SafeFiles.Unfinished, Log + SafeFiles.Unfinished }) File.Delete(world + part);
-        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(world)!, Path.GetFileName(world) + ".unknown-*" + SafeFiles.Unfinished)) File.Delete(file);
+        foreach (var part in new[] { StubName, Gone, Old + Index, Old + SafeFiles.Unfinished, Old + Log + SafeFiles.Unfinished, SafeFiles.Unfinished, Log + SafeFiles.Unfinished }) SafeFiles.Delete(world + part);
+        foreach (var file in Directory.GetFiles(Path.GetDirectoryName(world)!, Path.GetFileName(world) + ".unknown-*" + SafeFiles.Unfinished)) SafeFiles.Delete(file);
         RemovePrepared(world);
         // All others have to be gone for good before the note is.
         SafeFiles.FlushFolderOf(world);
-        File.Delete(world + Note);
+        SafeFiles.Delete(world + Note);
         SafeFiles.FlushFolderOf(world);
     }
 
@@ -537,7 +574,7 @@ internal static class Exchange
     }
 
     /// <summary>So that the program doesn't do this twice at the same time.</summary>
-    public static FileStream Alone(string world)
+    public static IDisposable Alone(string world)
     {
         world = SafeFiles.Real(world);
         string name = world + LockName;
@@ -546,22 +583,38 @@ internal static class Exchange
             FileStream file;
             try
             {
-                file = new(name, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                // Elsewhere, .NET would delete whatever has this name at the end, also the file of somebody else.
+                file = new(name, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None);
             }
-            catch (IOException e)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 throw new IOException($"The program is already at work on {Path.GetFileName(world)}, or can't write beside it: {e.Message}", e);
             }
             // The one before may have deleted it since it was opened here. Then the next one would get a new file, and both would be at work.
-            try
-            {
-                using var again = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            }
-            catch (FileNotFoundException) { }
-            catch (IOException)
-            {
-                return file;
-            }
+            if (HasName(file, name)) return new Lone(file, name);
+            file.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// If this open file is still the one with this name. A locked file can't be opened a second time to find out, but its time can be set through the one
+    /// and read through the other. Windows doesn't let anybody take the name away from an open file.
+    /// </summary>
+    internal static bool HasName(FileStream file, string name)
+    {
+        if (OperatingSystem.IsWindows()) return true;
+        // Some disks only know every other second.
+        var mark = DateTime.UnixEpoch.AddSeconds(2 * Random.Shared.Next(300_000_000, 1_000_000_000));
+        File.SetLastWriteTimeUtc(file.SafeFileHandle, mark);
+        return File.GetLastWriteTimeUtc(name) == mark;
+    }
+
+    sealed class Lone(FileStream file, string name) : IDisposable
+    {
+        public void Dispose()
+        {
+            // Before the lock is gone. Whoever has opened it already finds out that it has no name any more.
+            if (!OperatingSystem.IsWindows() && HasName(file, name)) File.Delete(name);
             file.Dispose();
         }
     }

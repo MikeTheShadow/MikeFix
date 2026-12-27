@@ -20,18 +20,17 @@ internal sealed record Loss(int Kept, long Bytes);
 internal static class Ways
 {
     /// <param name="backup">A copy of the world, or an old one that was kept with its log</param>
-    public static void Restore(string world, string backup) => Prepare(world, 1, backup, () =>
+    public static void Restore(string world, string backup) => Prepare(world, 1, backup = SafeFiles.Real(backup), world =>
     {
         if (!File.Exists(backup)) throw new NotPossibleException($"There is no file {backup}");
-        backup = SafeFiles.Real(backup);
-        if (string.Equals(backup, world, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) throw new NotPossibleException("That is the world itself, not a backup of it");
+        if (SafeFiles.IsSame(backup, world)) throw new NotPossibleException("That is the world itself, not a backup of it");
         if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } result) throw new NotPossibleException($"This backup can't be used, it is not sound: {result.Problems[0]}");
         WorldStore.CopyChecked(backup, world + Exchange.New);
         return true;
     });
 
     /// <summary>The world with the saves of its log up to the damage, or without that log if it doesn't belong there.</summary>
-    public static Loss WithoutRest(string world) => Prepare(world, 2, world, () =>
+    public static Loss WithoutRest(string world) => Prepare(world, 2, null, world =>
     {
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Sound) throw new NotPossibleException("The world and its log are sound. There is nothing to leave out");
@@ -94,7 +93,7 @@ internal static class Ways
 
     /// <summary>A file as the game makes it, without anything of MikeFix. Works with every version of the game.</summary>
     /// <returns>How many records are in it. All have been compared</returns>
-    public static int ToNormal(string world) => Prepare(world, 1, world, () =>
+    public static int ToNormal(string world) => Prepare(world, 1, null, world =>
     {
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
@@ -145,6 +144,8 @@ internal static class Ways
                 }
                 if (other.MoveNext()) throw new IOException("The new file has more in it than the world");
             }
+            const string next = "select name, seq from sqlite_sequence order by name";
+            if (!Rows(small, state, next).SelectMany(row => row).SequenceEqual(Rows(again, null, next).SelectMany(row => row))) throw new IOException("The new file has another number for the next player. Look at the disk");
         }
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;
@@ -160,12 +161,15 @@ internal static class Ways
     /// the total says if those checksums can be trusted. So nothing older gets into the world.
     /// </summary>
     /// <returns>What was replaced</returns>
-    public static IReadOnlyList<string> Rescue(string world, string backup) => Prepare(world, 2, world, () =>
+    public static IReadOnlyList<string> Rescue(string world, string backup) => Prepare(world, 2, null, world =>
     {
+        backup = SafeFiles.Real(backup);
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Sound) throw new NotPossibleException("The world is sound. There is nothing to replace");
         if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
         if (result.Verdict is Verdict.BadLog or Verdict.DamagedLog) throw new NotPossibleException("Here the log is what is damaged. Use without-rest");
+        // SQLite would write behind the last sound save, over all that comes after the damage.
+        if (WorldLog.HasSavesAfterDamage(world, PageSize(world))) throw new NotPossibleException("The log is damaged as well, and holds saves that would be lost. Restore a backup as a whole");
         if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } other) throw new NotPossibleException($"This backup can't be used, it is not sound: {other.Problems[0]}");
 
         SafeFiles.Copy(world, world + Exchange.Work);
@@ -205,6 +209,7 @@ internal static class Ways
             if (missing.Count > 0) throw new NotPossibleException($"This backup doesn't have what was saved last of: {string.Join(", ", missing.Take(10))}{(missing.Count > 10 ? $" and {missing.Count - 10} more" : "")}. Try another backup, or restore one as a whole");
             step.Commit();
         }
+        if (replaced.Count == 0) throw new NotPossibleException($"No single record is damaged, but something else: {result.Problems[0]}. Restore a backup as a whole");
         if (WorldCheck.Check(world + Exchange.Work) is { Verdict: not Verdict.Sound } still) throw new NotPossibleException($"More is damaged than single records: {still.Problems[0]}. Restore a backup as a whole");
         WorldStore.CopyChecked(world + Exchange.Work, world + Exchange.New);
         return (IReadOnlyList<string>)replaced;
@@ -220,18 +225,21 @@ internal static class Ways
     // ---- for all of them
 
     /// <param name="times">How often the size of the source is needed on the disk</param>
-    static T Prepare<T>(string world, int times, string source, Func<T> work)
+    /// <param name="source">What the new file is made from. Null for the world itself</param>
+    /// <param name="work">Gets the real file, if the world is a link. Its log lies beside that one</param>
+    static T Prepare<T>(string world, int times, string? source, Func<string, T> work)
     {
         world = SafeFiles.Real(world);
+        source ??= world;
         if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
         if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
         Exchange.RemovePrepared(world);
         long need = (Size(source) + Size(source + "-wal")) * times + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
-        long free = new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace;
+        long free = SafeFiles.FreeSpace(Path.GetDirectoryName(world)!) ?? long.MaxValue;
         if (free < need) throw new NotPossibleException($"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}");
         try
         {
-            return work();
+            return work(world);
         }
         catch (Exception e)
         {

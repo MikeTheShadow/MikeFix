@@ -143,6 +143,71 @@ public sealed class SmallWorldBackupTests : IDisposable
         Assert.Equal(2, All().Length);
     }
 
+    /// <summary>The disk has damaged the newest backup, and the world hasn't changed since.</summary>
+    [Fact]
+    public void A_new_start_makes_one_if_the_newest_is_damaged()
+    {
+        Pass(Make(), 5);
+        using (var other = SmallWorldFiles.Connect(All().Single())) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        Pass(Make(), 5);
+        Assert.Equal(2, All().Length);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(All()[^1]).Verdict);
+    }
+
+    [Theory]
+    [InlineData("/", "")]
+    [InlineData("", "/")]
+    public void The_same_folder_written_in_another_way_is_the_same(string first, string second)
+    {
+        string disk = Directory.CreateDirectory(files.At("disk")).FullName;
+        Save(1);
+        Pass(Make(disk + first), 5);
+        Assert.Single(All(disk));
+        Directory.Delete(disk, true);
+        Directory.CreateDirectory(disk);
+        Save(2);
+        Pass(Make(disk + second), 5);
+        Assert.Empty(Directory.GetFileSystemEntries(disk));
+        Assert.Single(warnings);
+    }
+
+    /// <summary>The new one is there. Saying that there is none would be wrong.</summary>
+    [Fact]
+    public void An_old_one_that_can_not_be_deleted_is_told_as_that()
+    {
+        var backups = Make(newest: 1, days: 0);
+        Save(1);
+        Pass(backups, 5);
+        Directory.CreateDirectory(All().Single() + "-shm");
+        Save(2);
+        Pass(backups, 62);
+        Assert.DoesNotContain("no new backup", Assert.Single(warnings));
+        Assert.Contains("delete", warnings[0]);
+    }
+
+    /// <summary>A disk in the network that doesn't answer any more gives no error, it just never ends.</summary>
+    [Fact]
+    public void One_that_never_ends_is_told_once()
+    {
+        using var never = new System.Threading.ManualResetEventSlim();
+        var backups = Make();
+        backups.Room = _ =>
+        {
+            never.Wait();
+            return long.MaxValue;
+        };
+        Save(1);
+        for (int i = 0; i < 100; i++)
+        {
+            time += 60_000;
+            backups.Tick();
+        }
+        never.Set();
+        backups.Wait();
+        Assert.Single(warnings);
+        Assert.Single(All());
+    }
+
     /// <summary>One autosave of the game is many steps, and a backup from the middle of it holds a chest from after and a player from before.</summary>
     [Fact]
     public void It_waits_for_a_pause_between_saves_but_not_forever()
@@ -357,7 +422,7 @@ public sealed class SmallWorldBackupTests : IDisposable
         time += 120_000;
         backups.Tick();
         // In the middle of it.
-        Assert.True(System.Threading.SpinWait.SpinUntil(() => Directory.Exists(Standard) && Directory.GetFiles(Standard, "*.unfinished", SearchOption.AllDirectories).Any(file => new FileInfo(file).Length > 1 << 20), 10_000));
+        Assert.True(System.Threading.SpinWait.SpinUntil(() => Directory.Exists(Standard) && Directory.GetFiles(Standard, "*.unfinished", SearchOption.AllDirectories).Any(file => new FileInfo(file) is { Exists: true, Length: > 1 << 20 }), 10_000));
         Assert.Empty(All());
         backups.Stop();
         Assert.True(store.Close());

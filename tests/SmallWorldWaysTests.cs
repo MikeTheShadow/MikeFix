@@ -275,6 +275,129 @@ public sealed class SmallWorldWaysTests : IDisposable
         Refused(() => Ways.Rescue(World, files.At("backup")), "sound");
     }
 
+    /// <summary>To repair the record, SQLite has to write behind the last sound save, over all that comes after the damage.</summary>
+    [Fact]
+    public void With_a_damaged_log_no_single_records_are_replaced()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        using (var other = SmallWorldFiles.Connect(World))
+        {
+            SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+            SmallWorldFiles.Run(other, "pragma wal_checkpoint(truncate)");
+        }
+        long third = 0;
+        using (var other = SmallWorldFiles.Connect(World))
+        {
+            WorldCheck.NoFoldingOnClose(other);
+            for (int i = 0; i < 10; i++)
+            {
+                if (i == 3) third = new FileInfo(World + "-wal").Length;
+                SmallWorldFiles.Run(other, $"update mf_chunk set data=x'0{i}' where position=0");
+            }
+        }
+        SmallWorldFiles.Flip(World + "-wal", third + 500);
+        Assert.Equal(Verdict.Damaged, WorldCheck.Check(World).Verdict);
+        Assert.True(WorldLog.HasSavesAfterDamage(World, 4096));
+        Refused(() => Ways.Rescue(World, files.At("backup")), "log");
+    }
+
+    /// <summary>A closed world says about itself that it has no log. If one lies there all the same, SQLite reads it, and so must everything here.</summary>
+    [Fact]
+    public void A_log_beside_a_closed_world_is_not_overlooked()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.Close();
+        File.Copy(World, files.At("closed"));
+        Assert.Equal(1, File.ReadAllBytes(World)[18]);
+        using (var store = WorldStore.Open(World)) store.SavePlayer("later", [1]);
+        File.Copy(World + "-wal", files.At("closed-wal"));
+        Ways.Restore(World, files.At("closed"));
+        using var made = WorldStore.Open(World + Exchange.New);
+        Assert.Equal([1], made.Player("later"));
+    }
+
+    // ---- other names for the same file
+
+    [Fact]
+    public void Through_a_link_the_log_of_the_real_world_counts()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string link = files.At("link.vcdbs"), real = World;
+        var ends = MakeWithTenSaves();
+        File.CreateSymbolicLink(link, real);
+        void Answers(System.Func<Commands, int> work, string words, Verdict then)
+        {
+            string old = Convert.ToHexString(File.ReadAllBytes(real));
+            var output = new StringWriter();
+            int code = work(new(TextReader.Null, output, true));
+            Assert.True(code == 0, output.ToString());
+            Assert.Contains(words, output.ToString());
+            Assert.Equal(then, WorldCheck.Check(real).Verdict);
+            Assert.NotNull(new FileInfo(link).LinkTarget);
+            Assert.DoesNotContain(Directory.GetFiles(files.Folder), file => file.Contains(".mikefix-"));
+        }
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        SmallWorldFiles.Flip(real + "-wal", ends[6] + 500);
+        Answers(commands => commands.WithoutRest(link), "The first 7 saves", Verdict.Sound);
+        using (var store = WorldStore.Open(World)) Assert.Equal([7], store.Read(RecordKind.Chunk, 77));
+
+        Answers(commands => commands.Restore(link, files.At("backup")), "in the place of", Verdict.Sound);
+        using (var store = WorldStore.Open(World)) store.SavePlayer("later", [1]);
+        Answers(commands => commands.ToNormal(link), " big.", Verdict.UnknownFormat);
+        using var normal = SmallWorldFiles.Connect(real);
+        Assert.Equal(1L, SmallWorldFiles.Run(normal, "select count(*) from playerdata where playeruid='later'"));
+    }
+
+    [Fact]
+    public void Through_a_link_records_are_rescued_with_what_is_in_the_logs()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        files.Make("world.vcdbs");
+        // What is needed is only in the log of the backup.
+        byte[] content = SmallWorldFiles.Bytes(55, 9000);
+        using (var store = WorldStore.Open(World)) store.Save(RecordKind.Chunk, [(0, content)]);
+        foreach (var end in new[] { "", "-wal" }) File.Copy(World + end, files.At("backup" + end));
+        using (var store = WorldStore.Open(World)) store.Close();
+        using (var store = WorldStore.Open(World)) store.SavePlayer("later", [1]);
+        SmallWorldFiles.Flip(World, File.ReadAllBytes(World).AsSpan().IndexOf(content.AsSpan(5000, 50)));
+        File.CreateSymbolicLink(files.At("link"), World);
+        File.CreateSymbolicLink(files.At("backup link"), files.At("backup"));
+        Assert.Equal(["mf_chunk 0"], Ways.Rescue(files.At("link"), files.At("backup link")));
+        using var made = WorldStore.Open(World + Exchange.New);
+        Assert.Equal(content, made.Read(RecordKind.Chunk, 0));
+        Assert.Equal([1], made.Player("later"));
+    }
+
+    [Fact]
+    public void Under_no_name_is_a_world_its_own_backup()
+    {
+        files.Make("world.vcdbs");
+        Refused(() => Ways.Restore(World, Path.GetRelativePath(Environment.CurrentDirectory, World)), "itself");
+        Refused(() => Ways.Restore(Path.GetRelativePath(Environment.CurrentDirectory, World), World), "itself");
+        if (OperatingSystem.IsWindows()) return;
+        File.CreateSymbolicLink(files.At("link"), World);
+        Refused(() => Ways.Restore(files.At("link"), World), "itself");
+        string folder = files.Folder + "-link";
+        Directory.CreateSymbolicLink(folder, files.Folder);
+        try { Refused(() => Ways.Restore(World, Path.Combine(folder, "world.vcdbs")), "itself"); }
+        finally { Directory.Delete(folder); }
+    }
+
+    /// <summary>An old world that was kept can have its last saves only in its log.</summary>
+    [Fact]
+    public void The_time_of_a_backup_is_that_of_its_last_save()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.SavePlayer("later", [1]);
+        foreach (var end in new[] { "", "-wal" }) File.Copy(World + end, files.At("backup" + end));
+        File.SetLastWriteTime(files.At("backup"), new(2026, 1, 2, 3, 4, 0));
+        File.SetLastWriteTime(files.At("backup-wal"), new(2026, 5, 6, 7, 8, 0));
+        var output = new StringWriter();
+        new Commands(TextReader.Null, output, true).Restore(World, files.At("backup"));
+        Assert.Contains("2026-05-06 07:08", output.ToString());
+    }
+
     sealed class NoLog : LoggerBase
     {
         protected override void LogImpl(EnumLogType logType, string format, params object[] args) { }

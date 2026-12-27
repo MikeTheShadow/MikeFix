@@ -55,6 +55,8 @@ internal static class BackupFolders
 {
     const string Owner = "world.txt", Marker = "MikeFix-backups.txt", Known = "folders.txt";
 
+    static StringComparer Paths => OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     /// <summary>Finds or makes the folder for a world.</summary>
     /// <exception cref="IOException">Also if a chosen folder was used before and is empty now: then its disk isn't there</exception>
     public static string Open(string standard, string chosen, string world, byte[] number)
@@ -62,15 +64,15 @@ internal static class BackupFolders
         string root = standard;
         if (chosen.Trim() is { Length: > 0 } other)
         {
-            root = Path.GetFullPath(other, standard);
+            root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(other, standard));
             string known = Path.Combine(standard, Known), marker = Path.Combine(root, Marker);
             if (!File.Exists(marker))
             {
-                if (Lines(known).Contains(root)) throw new IOException($"{root} is not what it was: {Marker} is missing in it. Is its disk connected? If you have emptied the folder yourself, take its line out of {known}");
+                if (Lines(known).Contains(root, Paths)) throw new IOException($"{root} is not what it was: {Marker} is missing in it. Is its disk connected? If you have emptied the folder yourself, take its line out of {known}");
                 Directory.CreateDirectory(root);
                 Write(marker, "Backups of small worlds by MikeFix. Without this file, no backup is put here: it shows that the disk is connected.");
             }
-            if (!Lines(known).Contains(root))
+            if (!Lines(known).Contains(root, Paths))
             {
                 Directory.CreateDirectory(standard);
                 Write(known, string.Join('\n', Lines(known).Append(root)));
@@ -82,7 +84,7 @@ internal static class BackupFolders
             string folder = Path.Combine(root, i == 1 ? name : $"{name}-{i}"), owner = Path.Combine(folder, Owner);
             if (Lines(owner).FirstOrDefault() is { } theirs)
             {
-                if (theirs == world) return folder;
+                if (Paths.Equals(theirs, world)) return folder;
                 continue;
             }
             if (Directory.Exists(folder) && All(folder).Any()) continue;
@@ -106,14 +108,14 @@ internal static class BackupFolders
         world = SafeFiles.Real(world);
         string? number = NumberOf(world) is { } bytes ? Short(bytes) : null;
         var found = new List<List<Backup>>();
-        foreach (var root in Lines(Path.Combine(standard, Known)).Append(standard).Distinct())
+        foreach (var root in Lines(Path.Combine(standard, Known)).Append(standard).Distinct(Paths))
         {
             try
             {
                 foreach (var folder in Directory.Exists(root) ? Directory.GetDirectories(root) : [])
                 {
                     if (Lines(Path.Combine(folder, Owner)).FirstOrDefault() is not { } owner) continue;
-                    if (owner == world || number != null && Path.GetFileName(folder).Contains("-" + number, StringComparison.Ordinal)) found.Add([.. All(folder).OrderByDescending(backup => backup.Name.Number)]);
+                    if (Paths.Equals(owner, world) || number != null && Path.GetFileName(folder).Contains("-" + number, StringComparison.Ordinal)) found.Add([.. All(folder).OrderByDescending(backup => backup.Name.Number)]);
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -163,25 +165,35 @@ internal static class BackupFolders
 /// <param name="warn">Told when there is no backup, and why</param>
 internal sealed class Backups(WorldStore store, BackupSettings settings, string standard, Func<long> clock, Func<DateTime> now, Action<string> warn, Action<string> note)
 {
-    const long AfterStart = 60_000, Pause = 2_000, LongestWait = 30_000, RoomToLeave = 512L << 20;
+    const long AfterStart = 60_000, Pause = 2_000, LongestWait = 30_000, RoomToLeave = 512L << 20, TooLong = 3_600_000;
 
-    long due = clock() + AfterStart, wanted = -1, saved = -1, own;
-    bool compared, othersWrite;
+    long due = clock() + AfterStart, wanted = -1, saved = -1, own, started;
+    bool compared, othersWrite, toldTooLong;
     volatile bool stopped;
     Task running = Task.CompletedTask;
 
     /// <summary>How much is free on the disk of this folder.</summary>
-    public Func<string, long> Room = folder => new DriveInfo(folder).AvailableFreeSpace;
+    public Func<string, long> Room = folder => SafeFiles.FreeSpace(folder) ?? long.MaxValue;
 
     /// <summary>Starts a backup if it's time, something has changed, and the game isn't in the middle of saving.</summary>
     public void Tick()
     {
         long time = clock();
-        if (stopped || !running.IsCompleted || time < due || store.Steps == saved) return;
+        if (stopped) return;
+        if (!running.IsCompleted)
+        {
+            if (time - started < TooLong || toldTooLong) return;
+            toldTooLong = true;
+            warn("The backup has been at work for an hour now. Until it is done, there are no others. Does the disk for the backups still answer?");
+            return;
+        }
+        if (time < due || store.Steps == saved) return;
         if (wanted < 0) wanted = time;
         if (store.State != Trouble.None || store.Unsaved > 0) return;
         if (time - store.LastSave < Pause && time - wanted < LongestWait) return;
         wanted = -1;
+        started = time;
+        toldTooLong = false;
         running = Task.Run(Run);
     }
 
@@ -202,7 +214,8 @@ internal sealed class Backups(WorldStore store, BackupSettings settings, string 
             var all = BackupFolders.All(folder).Select(backup => backup.Name).ToList();
             var last = all.MaxBy(name => name.Number);
 
-            if (!compared && last != null && BackupFolders.TotalOf(Path.Combine(folder, last.File)) == store.Total)
+            // Only a sound one saves the work of making another.
+            if (!compared && last != null && Path.Combine(folder, last.File) is var newest && BackupFolders.TotalOf(newest) == store.Total && WorldCheck.Check(newest, () => stopped).Verdict == Verdict.Sound)
             {
                 compared = true;
                 saved = steps;
@@ -223,7 +236,11 @@ internal sealed class Backups(WorldStore store, BackupSettings settings, string 
             saved = steps;
             note($"Backup {made.File} is made and checked");
             if (othersWrite) return;
-            foreach (var old in BackupRules.ToDelete([.. all, made], settings.KeepNewest, settings.KeepDays)) Delete(Path.Combine(folder, old.File));
+            foreach (var old in BackupRules.ToDelete([.. all, made], settings.KeepNewest, settings.KeepDays))
+            {
+                try { Delete(Path.Combine(folder, old.File)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { warn($"Could not delete the old backup {old.File} in {folder}: {e.Message}"); }
+            }
         }
         catch (Exception e)
         {

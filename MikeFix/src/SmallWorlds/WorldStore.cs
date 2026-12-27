@@ -341,7 +341,7 @@ internal sealed class WorldStore : IDisposable
         catch (WorldDamagedException)
         {
             // Is it the world, or only the copy?
-            Check();
+            Check(stop);
             throw;
         }
     }
@@ -381,6 +381,8 @@ internal sealed class WorldStore : IDisposable
                 copy.Parameters.AddWithValue("$1", unfinished);
                 copy.ExecuteNonQuery();
             }
+            // Writing it all to a slow disk can take minutes, and can't be stopped.
+            if (stop?.Invoke() == true) throw new IOException("The copy was given up");
             SafeFiles.Flush(unfinished);
             var result = WorldCheck.Check(unfinished, stop);
             if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
@@ -398,7 +400,7 @@ internal sealed class WorldStore : IDisposable
     }
 
     /// <summary>Checks the world while it is in use. If something is damaged, nothing is folded from then on.</summary>
-    public Result Check()
+    public Result Check(Func<bool>? stop = null)
     {
         try
         {
@@ -407,7 +409,7 @@ internal sealed class WorldStore : IDisposable
                 Locked(() => true);
                 Result result;
                 // Not the log by itself: it grows while this reads.
-                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly)) result = WorldCheck.Check(own);
+                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly, stop: stop)) result = WorldCheck.Check(own);
                 if (result.Verdict is Verdict.Damaged or Verdict.UnknownFormat) Locked(() =>
                 {
                     Set(ref reading, Trouble.Damaged, result.Problems[0]);

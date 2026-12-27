@@ -164,7 +164,9 @@ public abstract class SmallWorldExchange : IDisposable
                 else Assert.True(now == fresh || now == old || same, where + ": neither the old nor the new world");
                 bool isNew = now == fresh || played != null && played.Contains("new one");
                 // What the player is told has to be true.
-                if (outcome != Exchange.Outcome.Nothing) Assert.True(outcome == (isNew ? Exchange.Outcome.Done : Exchange.Outcome.Cleared), $"{where}: told {outcome}, but {(isNew ? "the new" : "the old")} world is there");
+                if (outcome != Exchange.Outcome.Nothing) Assert.True(isNew == (outcome == Exchange.Outcome.Done), $"{where}: told {outcome}, but {(isNew ? "the new" : "the old")} world is there");
+                if (outcome == Exchange.Outcome.Cleared && complete) Assert.True(same && between == Between.Nobody, where + ": told that nothing has changed");
+                if (outcome == Exchange.Outcome.Stayed) Assert.True(between != Between.Nobody && File.Exists(World + ".before-test-1"), where + ": told that it was changed");
                 // From the complete note on, not one byte of the old files may be lost, whatever the game has done with the world since then.
                 if (complete)
                 {
@@ -628,5 +630,245 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
         var before = Directory.GetFiles(files.Folder).Order().ToArray();
         Assert.Equal(Exchange.Outcome.Nothing, Exchange.Continue(World));
         Assert.Equal(before, Directory.GetFiles(files.Folder).Order());
+    }
+}
+
+/// <summary>What others do in between the steps of an exchange.</summary>
+public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
+{
+    static readonly byte[] theirs = SmallWorldFiles.Bytes(77, 9000);
+
+    void Clear()
+    {
+        foreach (var file in Directory.GetFiles(files.Folder)) File.Delete(file);
+    }
+
+    /// <summary>The game starts, one player joins, and it ends as it should.</summary>
+    void Play()
+    {
+        using var store = WorldStore.Open(World);
+        store.SavePlayer("played", [7]);
+        store.Close();
+    }
+
+    [Fact]
+    public void Another_log_beside_the_stub_is_kept()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        CutWhen(() => IsStub && HasLog);
+        File.WriteAllBytes(World + "-wal", theirs);
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
+        Assert.True(IsSomewhere(theirs));
+        Assert.False(HasLog);
+    }
+
+    /// <summary>Each opens the file of the one before in the moment when that one deletes it.</summary>
+    [Fact]
+    public void However_many_come_at_once_only_one_is_at_work()
+    {
+        Make(Before.WithoutLog);
+        int inside = 0, most = 0, times = 0;
+        long end = Environment.TickCount64 + 2000;
+        var threads = Enumerable.Range(0, 24).Select(_ => new System.Threading.Thread(() =>
+        {
+            while (Environment.TickCount64 < end)
+            {
+                try
+                {
+                    using var alone = Exchange.Alone(World);
+                    int now = System.Threading.Interlocked.Increment(ref inside);
+                    if (now > 1) System.Threading.Interlocked.Exchange(ref most, now);
+                    System.Threading.Interlocked.Increment(ref times);
+                    System.Threading.Thread.Yield();
+                    System.Threading.Interlocked.Decrement(ref inside);
+                }
+                catch (IOException) { }
+            }
+        })).ToList();
+        foreach (var thread in threads) thread.Start();
+        foreach (var thread in threads) thread.Join();
+        Assert.True(times > 100, $"only {times} times");
+        Assert.True(most == 0, $"{most} at once");
+        Assert.False(File.Exists(World + ".mikefix-lock"));
+    }
+
+    /// <summary>The one before has deleted its file while it was being opened here, and the next one has made a new one.</summary>
+    [Fact]
+    public void A_lock_on_a_file_without_a_name_counts_for_nothing()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string name = files.At("lock");
+        using var first = new FileStream(name, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Assert.True(Exchange.HasName(first, name));
+        File.Delete(name);
+        Assert.False(Exchange.HasName(first, name));
+        using var second = new FileStream(name, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Assert.False(Exchange.HasName(first, name));
+        Assert.True(Exchange.HasName(second, name));
+    }
+
+    /// <summary>All is back but the log. In that moment someone plays: the old log would then lie beside a newer world.</summary>
+    [Fact]
+    public void A_log_is_never_put_beside_a_world_that_was_used_since()
+    {
+        for (int at = 0; ; at++)
+        {
+            Clear();
+            Make(Before.WithLog);
+            MakeNew();
+            CutWhen(() => IsStub && !HasLog);
+            File.Delete(NewFile);
+            Assert.Throws<Cut>(() => Exchange.Continue(World, () =>
+            {
+                if (!IsStub && HasLog) throw new Cut();
+            }));
+            File.Delete(World + "-wal");
+            int step = 0;
+            bool played = false;
+            try
+            {
+                Exchange.Continue(World, () =>
+                {
+                    if (step++ != at) return;
+                    try
+                    {
+                        Play();
+                        played = true;
+                    }
+                    catch (Exception e) when (e is SqliteException or IOException or WorldRefusedException or WorldDamagedException) { }
+                });
+            }
+            catch (IOException) { }
+            if (step <= at) break;
+            Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+            Assert.True(!played || Content(World)!.Contains("played"), $"played before step {at}");
+        }
+    }
+
+    /// <summary>The old world is back, and only the copies are left to delete. The power goes off, and then someone plays.</summary>
+    [Theory]
+    [InlineData(Before.WithLog)]
+    [InlineData(Before.DamagedLog)]
+    public void Once_the_old_world_is_back_only_copies_are_deleted(Before before)
+    {
+        int cuts = 0;
+        for (int at = 0; ; at++)
+        {
+            Clear();
+            Make(before);
+            MakeNew();
+            byte[] log = File.ReadAllBytes(World + "-wal");
+            CutWhen(() => IsStub && !HasLog);
+            File.Delete(NewFile);
+            int step = 0;
+            try
+            {
+                Exchange.Continue(World, () =>
+                {
+                    if (!IsStub && HasLog && File.ReadAllBytes(World + "-wal").AsSpan().SequenceEqual(log) && step++ == at) throw new Cut();
+                });
+                break;
+            }
+            catch (Cut) { }
+            cuts++;
+            if (before == Before.WithLog) Play();
+            else File.AppendAllText(World + "-wal", "changed");
+            string now = Convert.ToHexString(File.ReadAllBytes(World));
+            Exchange.Continue(World);
+            Assert.Equal(now, Convert.ToHexString(File.ReadAllBytes(World)));
+            // No log without its world, and nothing that would stand in the way of the next exchange.
+            Assert.All(Directory.GetFiles(files.Folder, "*-wal"), file => Assert.True(File.Exists(file[..^4]), $"cut {at}: {file}"));
+            MakeNew();
+            Exchange.Put(World, "before-test");
+        }
+        Assert.True(cuts > 3, $"only {cuts} cuts");
+    }
+
+    /// <summary>The only copy of the old world was damaged on the disk. It is put back with its log all the same, and both stay together.</summary>
+    [Fact]
+    public void A_damaged_old_world_comes_back_with_its_log()
+    {
+        for (int at = 0; ; at++)
+        {
+            Clear();
+            Make(Before.WithLog);
+            MakeNew();
+            CutWhen(() => IsStub && !HasLog);
+            File.Delete(NewFile);
+            for (long i = 4096 + 2000; i < new FileInfo(World + ".mikefix-old").Length; i += 4096) SmallWorldFiles.Flip(World + ".mikefix-old", i);
+            byte[] old = File.ReadAllBytes(World + ".mikefix-old"), log = File.ReadAllBytes(World + ".mikefix-old-wal");
+            int step = 0;
+            bool cut = false;
+            try
+            {
+                Exchange.Continue(World, () =>
+                {
+                    if (step++ == at) throw new Cut();
+                });
+            }
+            catch (Cut)
+            {
+                cut = true;
+                Exchange.Continue(World);
+            }
+            Assert.True(File.ReadAllBytes(World).AsSpan().SequenceEqual(old), $"cut {at}: another world");
+            Assert.True(HasLog && File.ReadAllBytes(World + "-wal").AsSpan().SequenceEqual(log), $"cut {at}: the log isn't there");
+            if (!cut) break;
+        }
+    }
+
+    /// <summary>There was no world, and the game makes one while the new one is on its way.</summary>
+    [Fact]
+    public void A_world_that_appears_meanwhile_is_kept()
+    {
+        for (int at = 0; ; at++)
+        {
+            Clear();
+            MakeNew();
+            int step = 0;
+            bool made = false;
+            try
+            {
+                Exchange.Put(World, "before-test", () =>
+                {
+                    if (step++ != at || File.Exists(World)) return;
+                    File.WriteAllBytes(World, theirs);
+                    made = true;
+                });
+            }
+            catch (IOException) { }
+            if (step <= at) break;
+            Assert.True(!made || IsSomewhere(theirs), $"made before step {at}");
+        }
+    }
+
+    [Fact]
+    public void It_says_where_the_old_world_is_and_that_a_changed_one_stays()
+    {
+        string Told()
+        {
+            var output = new StringWriter();
+            new MikeFix.SmallWorlds.Outside.Commands(TextReader.Null, output, false).Finish(World);
+            return output.ToString();
+        }
+        Make(Before.WithLog);
+        MakeNew();
+        CutWhen(() => IsReady);
+        Play();
+        string text = Told();
+        Assert.Contains("changed", text);
+        Assert.Contains(".before-test-1", text);
+
+        Clear();
+        Make(Before.WithLog);
+        MakeNew();
+        CutWhen(() => IsStub);
+        Assert.Contains(".before-test-1", Told());
+
+        Clear();
+        MakeNew();
+        CutWhen(() => IsStub);
+        Assert.DoesNotContain("old", Told());
     }
 }

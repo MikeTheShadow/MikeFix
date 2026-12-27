@@ -226,7 +226,7 @@ public class MikeFixConfig
     [Group(Group.UsesMoreCores)]
     public int SmallWorldBackupKeepDays = 3;
 
-    /// <summary>Best on another disk. Empty: the folder MikeFix in the game's own folder for backups.</summary>
+    /// <summary>Best on another disk, and another one for each server. Empty: the folder MikeFix in the game's own folder for backups.</summary>
     [Group(Group.UsesMoreCores)]
     public string SmallWorldBackupFolder = "";
 

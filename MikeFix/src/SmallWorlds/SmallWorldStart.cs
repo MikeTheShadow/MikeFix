@@ -72,7 +72,7 @@ internal static class SmallWorldStart
 
     /// <summary>Null if the player has switched it off.</summary>
     public static DiskRoom? RoomFor(MikeFixConfig config, string world, Action<string> tell) =>
-        config.SmallWorldWatchDisk ? new(world, () => new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace, tell) : null;
+        config.SmallWorldWatchDisk ? new(world, () => SafeFiles.FreeSpace(Path.GetDirectoryName(world)!), tell) : null;
 
     /// <summary>Null if the player hasn't switched backups on.</summary>
     public static Backups? BackupsFor(MikeFixConfig config, WorldStore store, string standard, Action<string> warn, Action<string> note) =>
