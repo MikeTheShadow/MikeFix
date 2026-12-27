@@ -99,7 +99,7 @@ public class LazyPageTests
     {
         public readonly List<Part> Parts = [];
         public readonly List<bool> Inside = []; // of each time it was built: in pieces or at once
-        public bool FailsInPieces, FailsAtOnce, FailsEarly;
+        public bool FailsInPieces, FailsAtOnce, FailsEarly, Slow = true;
         public readonly GuiHandbookItemStackPage Page;
 
         public Book() => Page = BrokenPageTests.Page("game:book", () =>
@@ -110,7 +110,7 @@ public class LazyPageTests
             void Add() { var part = new Part(); Parts.Add(part); parts.Add(part); }
             Add();
             if (fails && FailsEarly) throw new InvalidOperationException("broken recipe");
-            if (SlicedWork.Inside) Thread.Sleep(50);
+            if (Slow && SlicedWork.Inside) Thread.Sleep(50);
             headerDone(parts);
             Add();
             if (fails) throw new InvalidOperationException("broken recipe");
@@ -169,6 +169,58 @@ public class LazyPageTests
         Assert.Equal([true, true], book.Inside);
         Assert.Empty(game.Logged);
         Assert.All(book.Parts, part => Assert.Equal(0, part.Disposed));
+    });
+
+    static readonly List<Part> added = [];
+    static void AddPart(ref RichTextComponentBase[] __result) { var part = new Part(); added.Add(part); __result = [.. __result, part]; }
+
+    static void WithOtherMod(MethodBase method, System.Action test) => InTheGame(true, true, () =>
+    {
+        var theirs = new Harmony("someothermod.pages");
+        added.Clear();
+        theirs.Patch(method, postfix: new HarmonyMethod(typeof(LazyPageTests), method.Name == "GetPageText" ? nameof(AddPart) : nameof(Look)));
+        try
+        {
+            LazyPages.AskAgain();
+            test();
+        }
+        finally
+        {
+            theirs.UnpatchAll(theirs.Id);
+            LazyPages.AskAgain();
+            StepAside.Forget();
+        }
+    });
+    static void Look() { }
+
+    /// <summary>In pieces, its postfix would run for the first parts, and again for the whole page.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void What_another_mod_adds_to_a_page_is_there_once(bool slow) => WithOtherMod(
+        AccessTools.Method(typeof(GuiHandbookItemStackPage), "GetPageText", [typeof(ICoreClientAPI), typeof(ItemStack[]), typeof(ActionConsumable<string>)]), () =>
+    {
+        var book = new Book { Slow = slow };
+        var window = Handbook(book.Page);
+        Open(window);
+        Finish(window);
+        Assert.Equal([.. book.Parts, Assert.Single(added)], OnScreen(window));
+    });
+
+    /// <summary>In pieces, its patch would run on a thread that has no graphics.</summary>
+    [Theory]
+    [InlineData("LoadCairoTexture")]
+    [InlineData("LoadOrUpdateCairoTexture")]
+    [InlineData("UploadMesh")]
+    [InlineData("DeleteMesh")]
+    [InlineData("GLDeleteTexture")]
+    public void With_another_mod_in_the_uploads_a_page_is_built_at_once(string upload) => WithOtherMod(AccessTools.Method(typeof(Vintagestory.Client.NoObf.ClientPlatformWindows), upload), () =>
+    {
+        var book = new Book();
+        var window = Handbook(book.Page);
+        Open(window);
+        Assert.Equal([false], book.Inside);
+        Assert.Equal(book.Parts, OnScreen(window));
     });
 
     [Fact]

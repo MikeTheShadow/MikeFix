@@ -48,7 +48,8 @@ internal static class ShapeUnloadingPatch
     /// <summary>The same as the game's, but the shape only counts as loaded once it is complete.</summary>
     static bool LoadPrefix(UnloadableShape __instance, ClientMain game, AssetLocationAndSource srcandLoc, ref bool __result)
     {
-        if (!Active) return true;
+        // Also while AssetUnloader may be dropping the files.
+        if (!Active && !MF.Config.UnloadClientAssetsAfterLoad) return true;
         lock (__instance)
         {
             if (__instance.Loaded && __instance.Elements != null)

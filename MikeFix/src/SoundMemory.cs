@@ -97,13 +97,14 @@ internal static class SoundMemoryPatch
         var sample = sampleOf(sound);
         if (Volatile.Read(ref sample.Loaded) != Uploaded || !AssetUnloader.HasFile(sample.Asset)) return;
         released = true;
+        uses.GetOrCreateValue(sample);
         sample.Pcm = null;
     }
 
     /// <summary>Takes the sounds that don't have to be ready off the list of those the game is about to decode.</summary>
     static void LoadSoundsSlowPrefix(ClientMain game)
     {
-        if (!MF.Config.ReleaseUnusedSounds) return;
+        if (!MF.Config.ReleaseUnusedSounds || !Patches.WillStay(Name)) return;
         var ambient = AmbientSounds(game.Blocks);
         foreach (var (location, sound) in ScreenManager.soundAudioDataAsyncLoadTemp.ToArray())
         {
@@ -152,13 +153,26 @@ internal static class SoundMemoryPatch
         return count;
     }
 
-    public static void ReleaseUnused()
+    /// <summary>
+    /// Sounds stay in memory from one world to the next, but the settings may have changed. If a mod could now remove our patches, those released earlier have to count
+    /// as not loaded, so that the game itself decodes them again. No world is running yet, so nothing plays from them.
+    /// </summary>
+    public static void WorldStarts()
+    {
+        if (!released || Patches.WillStay(Name)) return;
+        foreach (var (data, _) in uses)
+        {
+            if (data is AudioMetaData { Pcm: null } sound) Interlocked.CompareExchange(ref sound.Loaded, 0, Uploaded);
+        }
+    }
+
+    public static void ReleaseUnused(long? now = null)
     {
         if (!MF.Config.ReleaseUnusedSounds || !Patches.WillStay(Name)) return; // without the patches nothing would decode them again
         AudioData[] sounds;
         // Music is added to this list on another thread. If that happens right now, the next round is soon enough.
         try { sounds = ScreenManager.soundAudioData.Values.ToArray(); }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException) { return; }
-        Release(sounds, Environment.TickCount64);
+        Release(sounds, now ?? Environment.TickCount64);
     }
 }

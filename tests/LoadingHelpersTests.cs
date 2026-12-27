@@ -1,12 +1,46 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using Vintagestory.API.Common;
 using Xunit;
 
 namespace MikeFix.Tests;
 
+[Collection("config")]
 public class LoadingHelpersTests
 {
+    static int filled;
+    static IEnumerable<CodeInstruction> Count(IEnumerable<CodeInstruction> code) =>
+        code.Prepend(new CodeInstruction(System.Reflection.Emit.OpCodes.Call, AccessTools.Method(typeof(LoadingHelpersTests), nameof(Counted))));
+    static void Counted() => filled++;
+
+    [Fact]
+    public void What_another_mod_changes_about_placeholders_takes_effect()
+    {
+        Harmony ours = new("mikefix-tests-loading"), theirs = new("someothermod.placeholders");
+        var before = MF.Config;
+        MF.Config = new MikeFixConfig();
+        try
+        {
+            LoadingHelpersPatch.Apply(ours);
+            theirs.Patch(AccessTools.Method(typeof(RegistryObject), nameof(RegistryObject.FillPlaceHolder), [typeof(string), typeof(string), typeof(string)]),
+                transpiler: new HarmonyMethod(typeof(LoadingHelpersTests), nameof(Count)));
+            LoadingHelpersPatch.AskAgain();
+            filled = 0;
+            Assert.Equal("a-oak", RegistryObject.FillPlaceHolder("a-{wood}", "wood", "oak"));
+            Assert.Equal(1, filled);
+        }
+        finally
+        {
+            theirs.UnpatchAll(theirs.Id);
+            ours.UnpatchAll(ours.Id);
+            LoadingHelpersPatch.AskAgain();
+            StepAside.Forget();
+            MF.Config = before;
+        }
+    }
+
     static Block[] Blocks()
     {
         var random = new Random(3);

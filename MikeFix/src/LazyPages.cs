@@ -52,6 +52,21 @@ internal static class LazyPages
     static readonly BuildPage build =
         AccessTools.MethodDelegate<BuildPage>(getPageText);
 
+    /// <summary>
+    /// A page in pieces is built inside the prefix of GetPageText, so what other mods added to that method would run twice. What they added to the uploads would also
+    /// run on the thread that builds the page, which has no graphics.
+    /// </summary>
+    static GameMethod code = Code();
+    static GameMethod Code() => new(nameof(MikeFixConfig.LoadHandbookLazily),
+    [
+        getPageText,
+        .. new[] { nameof(ClientPlatformWindows.LoadCairoTexture), nameof(ClientPlatformWindows.LoadOrUpdateCairoTexture), nameof(ClientPlatformWindows.UploadMesh),
+            nameof(ClientPlatformWindows.DeleteMesh), nameof(ClientPlatformWindows.GLDeleteTexture) }.Select(name => AccessTools.Method(typeof(ClientPlatformWindows), name)),
+    ]);
+
+    /// <summary>For the tests: otherwise the answer is up to a second old.</summary>
+    internal static void AskAgain() => code = Code();
+
     static GuiDialogHandbook? opening;
     static Job? job;
     static readonly PagesInPieces pieces = new();
@@ -186,7 +201,7 @@ internal static class LazyPages
     {
         if (opening is not { } dialog || SlicedWork.Inside || job != null) return true;
         var entries = history(dialog);
-        if (entries.Count == 0 || entries.Peek().Page != __instance || !pieces.Allowed(__instance)) return true;
+        if (entries.Count == 0 || entries.Peek().Page != __instance || !pieces.Allowed(__instance) || !code.IsUnchanged) return true;
 
         Job mine = null!;
         RichTextComponentBase[] Build() => build(__instance, capi, allStacks, openDetailPageFor);

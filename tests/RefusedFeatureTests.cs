@@ -133,6 +133,63 @@ public class RefusedFeatureTests : IDisposable
         Assert.True((bool)AccessTools.Method(typeof(LazyInventoryMeshesPatch), "TesselateItemsPrefix").Invoke(null, [5, 0])!);
     }
 
+    /// <summary>The menu and all worlds of a start share the sounds, but each world reads the settings again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Sounds_released_in_an_earlier_world_are_decoded_again_even_without_the_patches(bool limited)
+    {
+        Assert.Empty(Apply(SoundMemoryPatch.Name));
+        var sound = Sound();
+        SoundMemoryPatch.Drop(Playing(sound));
+        Assert.Null(sound.Pcm);
+
+        MF.Config.ScopeGlobalUnpatchAll = limited;
+        SoundMemoryPatch.WorldStarts();
+        Assert.Equal(limited ? 3 : 0, sound.Loaded); // the game decodes those with 0
+    }
+
+    [Fact]
+    public void All_sounds_are_decoded_early_if_a_mod_could_remove_the_patches_later()
+    {
+        MF.Config.ScopeGlobalUnpatchAll = false;
+        Assert.Empty(Apply(SoundMemoryPatch.Name));
+        AccessTools.Method(typeof(SoundMemoryPatch), "LoadSoundsSlowPrefix").Invoke(null, [null]); // would look at the blocks of the game
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Reloading_shapes_only_clears_pictures_that_are_made_late(bool limited)
+    {
+        MF.Config.ScopeGlobalUnpatchAll = limited;
+        var manager = (ShapeTesselatorManager)RuntimeHelpers.GetUninitializedObject(typeof(ShapeTesselatorManager));
+        GC.SuppressFinalize(manager);
+        manager.itemModelRefsInventory = [new MultiTextureMeshRef([], [])];
+        AccessTools.Method(typeof(LazyInventoryMeshesPatch), "ReloadPrefix").Invoke(null, [manager]);
+        Assert.Equal(limited, manager.itemModelRefsInventory[0] == null);
+    }
+
+    /// <summary>The files can go while the game reads a shape, and only our way of reading it tries again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Shapes_are_read_safely_whenever_their_files_are_dropped(bool dropped)
+    {
+        (MF.Config.UnloadShapesAfterLoad, MF.Config.LazyInventoryMeshes, MF.Config.UnloadClientAssetsAfterLoad) = (false, false, dropped);
+        var shape = new UnloadableShape { Loaded = true, Elements = [] };
+        Assert.Equal(!dropped, AccessTools.Method(typeof(ShapeUnloadingPatch), "LoadPrefix").Invoke(null, [shape, null, null, false]));
+    }
+
+    [Fact]
+    public void A_feature_that_has_lost_one_of_its_patches_does_not_count_as_on()
+    {
+        Assert.Empty(Apply(SoundMemoryPatch.Name));
+        Assert.True(Patches.IsOn(SoundMemoryPatch.Name));
+        harmony.Unpatch(AccessTools.Method(typeof(AudioMetaData), nameof(AudioMetaData.Load)), HarmonyPatchType.All, "*");
+        Assert.False(Patches.IsOn(SoundMemoryPatch.Name));
+    }
+
     [Fact]
     public void A_mod_that_removes_all_patches_leaves_ours()
     {
@@ -167,7 +224,7 @@ public class RefusedFeatureTests : IDisposable
     {
         var (unused, menu, where) = (Sound(), Sound(), new AssetLocation("mikefix-tests:sounds/a.ogg"));
         ScreenManager.soundAudioData[where] = unused;
-        try { SoundMemoryPatch.ReleaseUnused(); }
+        try { SoundMemoryPatch.ReleaseUnused(long.MaxValue / 2); } // also right after the computer was started
         finally { ScreenManager.soundAudioData.Remove(where); }
         SoundMemoryPatch.Drop(Playing(menu));
         return (unused.Pcm == null, menu.Pcm == null);
@@ -270,6 +327,7 @@ public class RefusedFeatureTests : IDisposable
                 throw new NotSupportedException();
             }));
             Assert.False(Patches.IsOn(name));
+            Assert.False(Patches.AnyApplied(harmony));
         }
     }
 

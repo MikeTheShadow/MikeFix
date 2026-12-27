@@ -63,6 +63,7 @@ public class MikeFixSystem : ModSystem
         }
 
         SessionRelease.Started();
+        if (api.Side == EnumAppSide.Client) SoundMemoryPatch.WorldStarts();
 
         bool dedicated = api is ICoreServerAPI { Server.IsDedicated: true };
         // The mod assembly is loaded once per process but StartPre runs per side and per session.

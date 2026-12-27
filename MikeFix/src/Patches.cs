@@ -86,14 +86,14 @@ internal static class Patches
         (LazyInventoryMeshesPatch.Name, ShapeUnloadingPatch.Name), // makes pictures when the game has already dropped the shapes and their files
     ];
 
-    /// <summary>The features that were applied and not taken back, each with the id of its patches.</summary>
-    static readonly ConcurrentDictionary<string, string> applied = new();
+    /// <summary>The features that were applied and not taken back, each with the id of its patches and the methods they are on.</summary>
+    static readonly ConcurrentDictionary<string, (string Id, MethodBase[] Methods)> applied = new();
 
     /// <summary>
-    /// Whether a feature's patches are in place. Code outside of the patches has to ask this before it drops or changes anything that they
+    /// Whether all patches of a feature are in place. Code outside of the patches has to ask this before it drops or changes anything that they
     /// bring back: the feature may not have fitted this version of the game, or another mod may have removed its patches since.
     /// </summary>
-    public static bool IsOn(string name) => applied.TryGetValue(name, out var id) && Harmony.GetAllPatchedMethods().ToList().Any(m => Harmony.GetPatchInfo(m)?.Owners.Contains(id) == true);
+    public static bool IsOn(string name) => applied.TryGetValue(name, out var its) && its.Methods.Length > 0 && its.Methods.All(m => Harmony.GetPatchInfo(m)?.Owners.Contains(its.Id) == true);
 
     /// <summary>
     /// The same for what only the patches bring back later, maybe hours from now. Until then, a mod that calls UnpatchAll() without an id would remove them,
@@ -149,7 +149,7 @@ internal static class Patches
             apply(own, log);
             var changed = ReplacedBy(own.Id).Where(m => !KnownCode.Knows(m)).Select(KnownCode.Name).ToList();
             if (changed.Count > 0) throw new NotSupportedException($"this version of the game has other code than it was made for in {string.Join(", ", changed)}");
-            applied[name] = own.Id;
+            applied[name] = (own.Id, [.. own.GetPatchedMethods()]);
             log.Notification("Patched: {0}", name);
             return true;
         }

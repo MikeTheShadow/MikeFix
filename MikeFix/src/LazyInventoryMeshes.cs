@@ -83,7 +83,7 @@ internal static class LazyInventoryMeshesPatch
     /// <summary>When reloading shapes in-game, clear cached item refs so they are rebuilt on demand.</summary>
     static void ReloadPrefix(ShapeTesselatorManager __instance)
     {
-        if (!MF.Config.LazyInventoryMeshes) return;
+        if (!Later) return;
         lock (creating) // the chunk thread may be asking for one: it must find both or neither
         {
             if (__instance.itemModelRefsInventory is { } items)
