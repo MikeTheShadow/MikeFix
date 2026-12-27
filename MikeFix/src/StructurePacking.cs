@@ -160,6 +160,8 @@ internal static class StructureContents
 /// </summary>
 internal sealed class StructurePacking(ICoreServerAPI api, ILogger logger)
 {
+    public const string Name = "unused structures";
+
     readonly ICoreServerAPI sapi = api;
     readonly ILogger log = logger;
     public const int RoundMs = 20_000;

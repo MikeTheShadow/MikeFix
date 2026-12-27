@@ -15,6 +15,7 @@ namespace MikeFix;
 /// </summary>
 internal static class LazyInventoryMeshesPatch
 {
+    public const string Name = "lazy inventory meshes";
     static readonly AccessTools.FieldRef<ShapeTesselatorManager, ClientMain> gameOf =
         AccessTools.FieldRefAccess<ShapeTesselatorManager, ClientMain>("game");
 

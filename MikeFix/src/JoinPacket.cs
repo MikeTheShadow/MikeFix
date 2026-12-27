@@ -110,6 +110,8 @@ internal sealed class JoinPacket(BoxedPacket box)
 /// <summary>Connects <see cref="JoinPacket"/> to the running server.</summary>
 internal static class JoinPacketPatch
 {
+    public const string Name = "compressed join packet";
+
     // Keyed on the engine's packet, so an entry goes away with the server that owns it.
     static readonly ConditionalWeakTable<BoxedPacket, JoinPacket> packets = new();
     static FieldInfo? packetField;
@@ -122,7 +124,6 @@ internal static class JoinPacketPatch
         harmony.Patch(send,
             prefix: new HarmonyMethod(typeof(JoinPacketPatch), nameof(SendPrefix)),
             finalizer: new HarmonyMethod(typeof(JoinPacketPatch), nameof(SendFinalizer)));
-        // Set last: without the patch a stored packet could not be sent, so Store must stay off.
         packetField = field;
     }
 
@@ -150,7 +151,8 @@ internal static class JoinPacketPatch
     {
         try
         {
-            if (For(sapi.World) is not { } packet) return;
+            // Without the patches nothing would unpack it, and nobody could join.
+            if (!Patches.IsOn(Name) || For(sapi.World) is not { } packet) return;
             var sw = Stopwatch.StartNew();
             while (!packet.Store())
             {

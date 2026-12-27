@@ -21,6 +21,7 @@ namespace MikeFix;
 /// </summary>
 internal static class ShapeUnloadingPatch
 {
+    public const string Name = "shape unloading";
     static readonly AccessTools.FieldRef<ShapeTesselatorManager, UnloadableShape> basicCubeOf = AccessTools.FieldRefAccess<ShapeTesselatorManager, UnloadableShape>("basicCubeShape");
     static readonly AccessTools.FieldRef<ShapeTesselator, ClientMain> tesselatorGameOf = AccessTools.FieldRefAccess<ShapeTesselator, ClientMain>("game");
 

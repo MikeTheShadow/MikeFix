@@ -101,7 +101,7 @@ public class MikeFixSystem : ModSystem
             {
                 JoinPacketPatch.StoreWhenBuilt(sapi, Mod.Logger, TimeSpan.FromSeconds(15));
             }
-            packing = StructurePacking.Start(sapi, Mod.Logger);
+            if (Patches.IsOn(StructurePacking.Name)) packing = StructurePacking.Start(sapi, Mod.Logger);
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => StepAside.Write(Mod.Logger), StepAside.EveryMs); // in singleplayer, the client writes them all
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => FreedMemory.ReturnInBackground(Mod.Logger), FreedMemory.EveryMs);
             // In singleplayer the client compacts once both sides are loaded.

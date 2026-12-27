@@ -115,6 +115,7 @@ internal sealed class StackIndex
 /// </summary>
 internal static class HandbookPatch
 {
+    public const string Name = "handbook recipes";
     static readonly ConditionalWeakTable<ItemStack[], StackIndex> indexes = new();
     static readonly ConditionalWeakTable<CookingRecipe, Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>> byRecipe = new();
     static readonly ConditionalWeakTable<Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>, CookingRecipe> owners = new();
@@ -146,6 +147,7 @@ internal static class HandbookPatch
     /// <summary>A Culinary Artillery has its own copy of the method. Safe to call every session.</summary>
     public static void ApplyToCulinaryArtillery(Harmony harmony, ICoreAPI api, ILogger log)
     {
+        if (!Patches.IsOn(Name)) return; // its pages go through the same code of the game
         try
         {
             var assembly = api.ModLoader.GetMod("aculinaryartillery")?.Systems.FirstOrDefault()?.GetType().Assembly;
