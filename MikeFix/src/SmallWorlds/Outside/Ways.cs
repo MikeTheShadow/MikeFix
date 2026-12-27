@@ -219,6 +219,20 @@ internal static class Ways
         static long PlayerSum(object number, object uid, object data) => WorldLayout.PlayerSum((long)number, uid as string, data as byte[]);
     });
 
+    /// <summary>The number that all copies of a world share, or null if it can't be read.</summary>
+    public static byte[]? NumberOf(string world)
+    {
+        try
+        {
+            using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
+            return Rows(connection, null, "select world from mf_state").FirstOrDefault()?[0] as byte[];
+        }
+        catch (SqliteException)
+        {
+            return null;
+        }
+    }
+
     // ---- for all of them
 
     /// <param name="times">How often the size of the source is needed on the disk</param>

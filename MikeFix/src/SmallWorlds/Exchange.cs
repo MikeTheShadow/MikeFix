@@ -48,8 +48,9 @@ internal static class Exchange
     /// <param name="world">The world. The new one lies beside it, with <see cref="New"/> behind its name</param>
     /// <param name="oldName">What is put behind the name of the old world. A number follows</param>
     /// <param name="before">Called before each step that changes a file</param>
+    /// <param name="made">How the world was when the new file was made from it. If it isn't like that any more, someone has played meanwhile</param>
     /// <returns>The lasting name of the old world</returns>
-    public static string Put(string world, string oldName, Action? before = null)
+    public static string Put(string world, string oldName, Action? before = null, State? made = null)
     {
         world = SafeFiles.Real(world);
         using var alone = Alone(world);
@@ -59,16 +60,17 @@ internal static class Exchange
         if (Size(world + "-journal") > 0) throw new IOException($"{world}-journal is there: a step was cut off. Open the world once with the game, which undoes it");
         if (File.Exists(world + Old) || File.Exists(world + Old + Log)) throw new IOException($"{world + Old} is there already, and nobody knows what it is. Give it another name");
         if (InUse(world)) throw InUseError(world);
+        if (made != null && StateOf(world) != made) throw new IOException($"{Path.GetFileName(world)} has changed in the meantime. Start again");
 
         var plan = new Plan(Begun, Sum(world + New), Free(world, oldName));
         try
         {
             before?.Invoke();
             Write(world, plan);
-            var state = State(world);
+            var state = StateOf(world);
             SetAside(world, before);
             // Whoever has opened it since then may have saved something.
-            if (InUse(world) || State(world) != state) throw InUseError(world);
+            if (InUse(world) || StateOf(world) != state) throw InUseError(world);
             before?.Invoke();
             Write(world, plan with { Phase = Ready });
         }
@@ -292,7 +294,16 @@ internal static class Exchange
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    static (long, DateTime, long, DateTime) State(string world) => (Size(world), File.GetLastWriteTimeUtc(world), Size(world + Log), File.GetLastWriteTimeUtc(world + Log));
+    /// <summary>Changes whenever something is written to the world or its log.</summary>
+    public sealed record State(long World, DateTime Written, long Log, DateTime LogWritten);
+
+    // Reading can leave an empty log behind, which says nothing.
+    public static State StateOf(string world)
+    {
+        world = SafeFiles.Real(world);
+        long log = Size(world + Log);
+        return new(Size(world), File.GetLastWriteTimeUtc(world), log, log > 0 ? File.GetLastWriteTimeUtc(world + Log) : default);
+    }
 
     static long Size(string file) => new FileInfo(file) is { Exists: true } info ? info.Length : 0;
 

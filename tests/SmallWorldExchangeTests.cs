@@ -223,6 +223,22 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
         Assert.False(File.Exists(World + Exchange.Note));
     }
 
+    /// <summary>While the player was thinking about the question, the game was started and closed again.</summary>
+    [Fact]
+    public void A_world_that_has_changed_since_the_new_one_was_made_stays()
+    {
+        Make(Before.WithLog);
+        var made = Exchange.StateOf(World);
+        MakeNew();
+        // Only looking is no change.
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        Assert.Equal(made, Exchange.StateOf(World));
+        using (var store = WorldStore.Open(World)) store.SavePlayer("still here", [1]);
+        Assert.Throws<IOException>(() => Exchange.Put(World, "before-test", made: made));
+        Assert.Contains("still here", Content(World)!);
+        Assert.False(File.Exists(World + Exchange.Note));
+    }
+
     /// <summary>The world is opened in the moment before its place is taken.</summary>
     [Fact]
     public void Who_opens_it_at_the_last_moment_keeps_it()

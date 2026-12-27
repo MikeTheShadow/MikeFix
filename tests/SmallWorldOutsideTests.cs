@@ -158,4 +158,115 @@ public sealed class SmallWorldOutsideTests : IDisposable
         Assert.Contains("--game", text);
         Assert.DoesNotContain("   at ", text);
     }
+
+    string WorldWithBackup()
+    {
+        string world = files.Make("world.vcdbs");
+        using var store = WorldStore.Open(world);
+        store.CopyTo(files.At("backup.vcdbs"));
+        store.Save(RecordKind.Chunk, [(77, [1])]);
+        return world;
+    }
+
+    static byte[]? Chunk77(string world)
+    {
+        using var store = WorldStore.Open(world);
+        return store.Read(RecordKind.Chunk, 77);
+    }
+
+    [Theory]
+    [InlineData("no\n")]
+    [InlineData("")]
+    [InlineData("\n")]
+    public void Without_a_yes_nothing_is_changed(string answer)
+    {
+        string world = WorldWithBackup();
+        var before = State();
+        var (code, text) = Run(answer, "restore", world, files.At("backup.vcdbs"));
+        Assert.True(code == 2, text);
+        Assert.Contains("Nothing was changed", text);
+        Assert.Equal(before, State());
+    }
+
+    [Fact]
+    public void With_a_yes_the_backup_is_there_and_the_old_world_is_kept()
+    {
+        string world = WorldWithBackup();
+        var (code, text) = Run("yes\n", "restore", world, files.At("backup.vcdbs"));
+        Assert.True(code == 0, text);
+        Assert.Null(Chunk77(world));
+        Assert.Contains("world.vcdbs.before-restore-1", text);
+        Assert.Equal([1], Chunk77(world + ".before-restore-1"));
+        // And back again.
+        (code, text) = Run(null, "restore", world, world + ".before-restore-1", "--yes");
+        Assert.True(code == 0, text);
+        Assert.Equal([1], Chunk77(world));
+    }
+
+    [Fact]
+    public void A_backup_of_another_world_is_called_that()
+    {
+        string world = WorldWithBackup();
+        using (var store = WorldStore.Open(files.Make("other.vcdbs"))) store.CopyTo(files.At("other-backup.vcdbs"));
+        Assert.Contains("ANOTHER world", Run("no\n", "restore", world, files.At("other-backup.vcdbs")).text);
+        Assert.DoesNotContain("ANOTHER world", Run("no\n", "restore", world, files.At("backup.vcdbs")).text);
+    }
+
+    [Fact]
+    public void Each_way_can_be_gone_from_the_outside()
+    {
+        string world = WorldWithBackup();
+        var (code, text) = Run("yes\n", "to-normal", world);
+        Assert.True(code == 0, text);
+        using (var normal = SmallWorldFiles.Connect(world)) Assert.Equal(41L, SmallWorldFiles.Run(normal, "select count(*) from chunk"));
+        Assert.Equal([1], Chunk77(world + ".small-1"));
+
+        world = files.At("second.vcdbs");
+        File.Copy(files.At("backup.vcdbs"), world);
+        using (var store = WorldStore.Open(world)) for (int i = 0; i < 3; i++) store.Save(RecordKind.Chunk, [(77, [(byte)i]), (80 + i, SmallWorldFiles.Bytes(i, 9000))]);
+        byte[] log = File.ReadAllBytes(world + "-wal");
+        SmallWorldFiles.Flip(world + "-wal", 32 + 24 + 500);
+        (code, text) = Run("yes\n", "without-rest", world);
+        Assert.True(code == 0, text);
+        Assert.Null(Chunk77(world));
+        Assert.Equal(log.Length, new FileInfo(world + ".with-damaged-log-1-wal").Length);
+
+        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        (code, text) = Run("yes\n", "rescue", world, files.At("backup.vcdbs"));
+        Assert.True(code == 0, text);
+        Assert.Contains("mf_chunk 0", text);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
+    [Fact]
+    public void What_was_cut_off_is_finished_before_anything_else()
+    {
+        string world = WorldWithBackup();
+        File.Copy(files.At("backup.vcdbs"), world + Exchange.New);
+        int step = 0;
+        Assert.Throws<InvalidOperationException>(() => Exchange.Put(world, "before-restore", () =>
+        {
+            if (File.ReadAllBytes(world).Length == 64 && step++ == 1) throw new InvalidOperationException();
+        }));
+        var before = State();
+        var (code, text) = Run(null, "check", world);
+        Assert.True(code == 1, text);
+        Assert.Contains("finish", text);
+        Assert.Equal(before, State());
+        (code, text) = Run(null, "finish", world);
+        Assert.True(code == 0, text);
+        Assert.Null(Chunk77(world));
+        Assert.Equal([1], Chunk77(world + ".before-restore-1"));
+        Assert.Equal(2, Run(null, "finish", world).code);
+    }
+
+    [Fact]
+    public void A_world_that_can_not_be_helped_is_not_an_error_of_the_program()
+    {
+        string world = WorldWithBackup();
+        var (code, text) = Run("yes\n", "without-rest", world);
+        Assert.True(code == 2, text);
+        Assert.Contains("nothing to leave out", text);
+        Assert.DoesNotContain("   at ", text);
+    }
 }
