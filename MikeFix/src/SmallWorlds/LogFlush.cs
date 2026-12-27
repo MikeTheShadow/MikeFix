@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
@@ -27,7 +26,8 @@ internal sealed class LogFlush : IDisposable
 
     static readonly Lazy<FileControl?> control = new(Find);
 
-    readonly nint file, before, table;
+    readonly nint file, before;
+    nint table;
     // The table only holds its address, which doesn't keep it.
     readonly Sync sync;
 
@@ -64,19 +64,22 @@ internal sealed class LogFlush : IDisposable
             nint file = Marshal.ReadIntPtr(answer), table = file == 0 ? 0 : Marshal.ReadIntPtr(file);
             if (table == 0) return null;
             int length = Marshal.ReadInt32(table) switch { 1 => 13, 2 => 17, 3 => 19, _ => 0 };
-            return length == 0 ? null : new LogFlush(file, table, length, around);
+            return length == 0 || Marshal.ReadIntPtr(table, SyncAt * nint.Size) == 0 ? null : new LogFlush(file, table, length, around);
         }
         finally { Marshal.FreeHGlobal(answer); }
     }
 
-    /// <summary>The library that is in use. Another copy of it would know nothing of this connection.</summary>
+    /// <summary>
+    /// From the library that the game's SQLite uses. Another mod may have brought one of its own, which knows nothing of this connection. So it isn't looked for
+    /// among all that is loaded, but in the way in which .NET finds it for the assembly that calls it.
+    /// </summary>
     static FileControl? Find()
     {
         try
         {
-            using var process = Process.GetCurrentProcess();
-            string? path = process.Modules.Cast<ProcessModule>().FirstOrDefault(module => module.ModuleName.Contains("e_sqlite3", StringComparison.OrdinalIgnoreCase) && !module.ModuleName.Contains("provider", StringComparison.OrdinalIgnoreCase))?.FileName;
-            return path != null && NativeLibrary.TryLoad(path, out nint library) && NativeLibrary.TryGetExport(library, "sqlite3_file_control", out nint function) ? Marshal.GetDelegateForFunctionPointer<FileControl>(function) : null;
+            var caller = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == "SQLitePCLRaw.provider.e_sqlite3");
+            return caller != null && NativeLibrary.TryLoad("e_sqlite3", caller, null, out nint library) && NativeLibrary.TryGetExport(library, "sqlite3_file_control", out nint function)
+                ? Marshal.GetDelegateForFunctionPointer<FileControl>(function) : null;
         }
         catch (Exception) { return null; }
     }
@@ -84,8 +87,10 @@ internal sealed class LogFlush : IDisposable
     /// <summary>Before the connection is closed.</summary>
     public void Dispose()
     {
+        if (table == 0) return;
         Marshal.WriteIntPtr(file, before);
         Marshal.FreeHGlobal(table);
+        table = 0;
         GC.KeepAlive(sync);
     }
 }
