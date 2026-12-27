@@ -88,6 +88,15 @@ public sealed class SmallWorldCheckTests : IDisposable
         Assert.Contains("total", Assert.Single(WorldCheck.Check(world).Problems));
     }
 
+    /// <summary>A page that never reached the disk holds what was there before: older, but complete and with the right checksum.</summary>
+    [Fact]
+    public void A_record_from_another_time_is_found()
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_mapregion set data=x'01', sum=" + WorldLayout.Sum("mf_mapregion", 0, [1]) + " where position=0");
+        Assert.Contains("total", Assert.Single(WorldCheck.Check(world).Problems));
+    }
+
     /// <summary>The game finds players through this index. One that is missing there would have to start anew.</summary>
     [Fact]
     public void A_player_missing_only_in_the_index_is_found()
