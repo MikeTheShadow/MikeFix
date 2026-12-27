@@ -500,7 +500,7 @@ internal sealed class WorldStore : IDisposable
         {
             return work();
         }
-        catch (Exception e) when (WorldCheck.IsDamage(e) || e is WorldDamagedException or InvalidCastException or FormatException)
+        catch (Exception e) when (!WorldCheck.IsUnavailable(e) && e is not OutOfMemoryException)
         {
             Set(ref reading, Trouble.Damaged, e.Message);
             if (e is WorldDamagedException) throw;

@@ -73,6 +73,24 @@ public sealed class SmallWorldFiles : IDisposable
         Run(world, "commit");
     }
 
+    /// <summary>Writes past the rules of a table, as a broken disk can.</summary>
+    public static void WriteImpossible(string world, string table, string sql)
+    {
+        string rules;
+        using (var connection = Connect(world))
+        {
+            rules = (string)Run(connection, "select sql from sqlite_master where name=$1", table)!;
+            Run(connection, "pragma writable_schema=on");
+            Run(connection, "update sqlite_master set sql=replace(sql, ' not null', '') where name=$1", table);
+        }
+        using (var connection = Connect(world))
+        {
+            Run(connection, sql);
+            Run(connection, "pragma writable_schema=on");
+            Run(connection, "update sqlite_master set sql=$2 where name=$1", table, rules);
+        }
+    }
+
     static void Put(SqliteConnection world, RecordKind kind, long position, byte[] data)
     {
         string table = WorldLayout.TableOf(kind);

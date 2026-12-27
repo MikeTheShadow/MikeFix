@@ -127,7 +127,8 @@ internal static class WorldCheck
             if (!IsSmallIn(connection, transaction)) return new(Verdict.UnknownFormat, ["This is not a world that was made smaller"]);
             return new Reading(connection, transaction, problems).All();
         }
-        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidCastException or FormatException or OverflowException)
+        // Rows in a broken page can be of any shape, and each shape is an exception of its own.
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
             // What SQLite can't read comes after what was found before.
             if (IsUnavailable(e)) return Failed(e);

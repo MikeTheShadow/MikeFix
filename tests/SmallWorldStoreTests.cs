@@ -139,6 +139,17 @@ public sealed class SmallWorldStoreTests : IDisposable
     }
 
     [Fact]
+    public void Rows_that_cannot_exist_are_an_error()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        SmallWorldFiles.WriteImpossible(world, "mf_chunk", "insert into mf_chunk(position, data) values(1, x'00')");
+        SmallWorldFiles.WriteImpossible(world, "mf_player", "update mf_player set sum=null where playerid=2");
+        Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.Chunk, 1));
+        Assert.Throws<WorldDamagedException>(() => store.Player("player2"));
+    }
+
+    [Fact]
     public void A_call_is_saved_completely_or_not_at_all()
     {
         using var store = WorldStore.CreateNew(files.At("world"));

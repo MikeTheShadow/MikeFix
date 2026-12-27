@@ -109,6 +109,21 @@ public sealed class SmallWorldCheckTests : IDisposable
         Assert.Equal(3, WorldCheck.Check(world).Problems.Count);
     }
 
+    /// <summary>A broken page can hold rows SQLite would never write. Found by cutting the power on a disk that lies.</summary>
+    [Theory]
+    [InlineData("mf_chunk", "insert into mf_chunk(position, data) values(1, x'00')")]
+    [InlineData("mf_chunk", "insert into mf_chunk values(1, x'00', 'text')")]
+    [InlineData("mf_chunk", "insert into mf_chunk values(1, 'text', 5)")]
+    [InlineData("mf_list", "insert into mf_list(key) values(99)")]
+    [InlineData("mf_player", "insert into mf_player(playerid) values(99)")]
+    [InlineData("mf_state", "update mf_state set total=null")]
+    public void Rows_that_cannot_exist_are_damage(string table, string sql)
+    {
+        string world = files.Make("world");
+        SmallWorldFiles.WriteImpossible(world, table, sql);
+        Assert.Equal(Verdict.Damaged, WorldCheck.Check(world).Verdict);
+    }
+
     /// <summary>Someone puts an older copy back, but the log of the newer world still lies beside it. SQLite would mix both.</summary>
     [Fact]
     public void A_log_of_another_copy_is_called_that_and_nothing_changes()
