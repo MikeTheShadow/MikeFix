@@ -14,5 +14,5 @@ rm -rf "$out"
 mkdir -p Releases
 zip_path="$PWD/Releases/mikefix_${version}.zip"
 rm -f "$zip_path"
-(cd "$out" && zip -q -X -r "$zip_path" MikeFix.dll modinfo.json assets)
+(cd "$out" && zip -q -X -r "$zip_path" MikeFix.dll modinfo.json modicon.png assets)
 unzip -l "$zip_path"
