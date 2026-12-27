@@ -18,6 +18,9 @@ internal static class WorldLayout
     public const int Format = 1;
     public const string LockMessage = "This world was made smaller by the mod MikeFix and can only be opened with it. Nothing was changed.";
 
+    /// <summary>Bytes in a row of the list.</summary>
+    public const int ListBytes = 32 * 32 / 8;
+
     static readonly string[] operations = ["insert", "update", "delete"];
 
     public static string TableOf(RecordKind kind) => kind switch
@@ -44,6 +47,8 @@ internal static class WorldLayout
         // The text isn't JSON, so json(lock) is an error whenever someone reads one of the views below.
         Run($"insert into mf_state values(1,{Format},{Format},0,0,0,'needs MikeFix')");
         Run("create table mf_list(key integer primary key, bits blob not null, sum integer not null)");
+        // Beside the game's own table of players, which has no room for a checksum.
+        Run("create table mf_player(playerid integer primary key, sum integer not null)");
         foreach (var kind in Enum.GetValues<RecordKind>())
         {
             string table = TableOf(kind), locked = table["mf_".Length..];
@@ -89,6 +94,19 @@ internal static class WorldLayout
         return (key, (int)(position & 31 | (position >> 27 & 31) << 5));
     }
 
+    /// <summary>The other way round.</summary>
+    public static (RecordKind kind, long position) FromList(long key, int bit)
+    {
+        long layer = key >> 44;
+        long position = bit & 31 | (key & 0x3FFFFF) << 5 | (long)(bit >> 5) << 27 | (key >> 22 & 0x3FFFFF) << 32;
+        return layer switch
+        {
+            MapChunkLayer => (RecordKind.MapChunk, position),
+            MapRegionLayer => (RecordKind.MapRegion, position),
+            _ => (RecordKind.Chunk, position | layer << 54)
+        };
+    }
+
     /// <summary>
     /// Belongs to the content and to its place, so a record that ends up elsewhere is noticed as well. Part of the format: never change it.
     /// </summary>
@@ -106,6 +124,8 @@ internal static class WorldLayout
         hash.GetHashAndReset(result);
         return BinaryPrimitives.ReadInt64BigEndian(result);
     }
+
+    public static long PlayerSum(long number, string? uid, byte[]? data) => Sum(uid == null ? "playerdata" : "playerdata/" + uid, number, data);
 
     static readonly Lazy<SortedDictionary<string, string>> expected = new(() =>
     {

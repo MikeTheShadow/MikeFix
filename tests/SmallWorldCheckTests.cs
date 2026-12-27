@@ -1,0 +1,238 @@
+using System;
+using System.IO;
+using System.Linq;
+using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+public sealed class SmallWorldCheckTests : IDisposable
+{
+    readonly SmallWorldFiles files = new();
+    public void Dispose() => files.Dispose();
+
+    /// <summary>Changes a world past all checks, as a broken disk would.</summary>
+    static void Change(string world, params string[] statements)
+    {
+        using var connection = SmallWorldFiles.Connect(world);
+        foreach (var sql in statements) SmallWorldFiles.Run(connection, sql);
+    }
+
+    [Fact]
+    public void A_fresh_world_is_sound()
+    {
+        var result = WorldCheck.Check(files.Make("world"));
+        Assert.Empty(result.Problems);
+        Assert.Equal(Verdict.Sound, result.Verdict);
+    }
+
+    [Theory]
+    [InlineData("with space")]
+    [InlineData("übung")]
+    [InlineData("a;b")]
+    [InlineData("a#b?c=d")]
+    [InlineData("50%41")]
+    [InlineData("it's")]
+    public void It_opens_from_any_folder(string name)
+    {
+        Directory.CreateDirectory(files.At(name));
+        string world = files.Make(name + "/world");
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+        PutForeignLogBeside(world);
+        Assert.Equal(Verdict.ForeignLog, WorldCheck.Check(world).Verdict);
+    }
+
+    [Theory]
+    [InlineData("mf_chunk", "update mf_chunk set data=zeroblob(length(data)) where position=(select max(position) from mf_chunk)")]
+    [InlineData("mf_chunk", "update mf_chunk set data=null where position=(select max(position) from mf_chunk)")]
+    [InlineData("mf_mapchunk", "update mf_mapchunk set data=x'00' where position=(select max(position) from mf_mapchunk)")]
+    [InlineData("mf_mapregion 2", "update mf_mapregion set sum=sum+1 where position=2")]
+    [InlineData("player2", "update playerdata set data=x'00' where playerid=2")]
+    [InlineData("player9", "update playerdata set playeruid='player9' where playerid=2")]
+    [InlineData("gamedata", "update gamedata set data=x'00'")]
+    [InlineData("mf_list", "update mf_list set sum=sum+1 where key=(select max(key) from mf_list)")]
+    [InlineData("total", "update mf_state set total=total+1")]
+    [InlineData("half written", "update mf_state set writer=1")]
+    public void Every_change_is_found_and_named(string name, string sql)
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_state set writer=1", sql, "update mf_state set writer=" + (name == "half written" ? 1 : 0));
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.Damaged, result.Verdict);
+        Assert.Contains(name, Assert.Single(result.Problems));
+    }
+
+    [Theory]
+    [InlineData("mf_chunk", "delete from mf_chunk where position=(select max(position) from mf_chunk)")]
+    [InlineData("mf_mapregion 1", "delete from mf_mapregion where position=1")]
+    [InlineData("player number 2", "delete from playerdata where playerid=2")]
+    [InlineData("player3", "delete from mf_player where playerid=3")]
+    [InlineData("gamedata", "delete from gamedata")]
+    [InlineData("mf_list", "delete from mf_list where key=(select max(key) from mf_list)")]
+    public void Everything_lost_is_found_and_named(string name, string sql)
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_state set writer=1", sql, "update mf_state set writer=0");
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.Damaged, result.Verdict);
+        Assert.Contains(result.Problems, problem => problem.Contains(name));
+    }
+
+    /// <summary>A player gone from every table still changes the total.</summary>
+    [Fact]
+    public void A_player_lost_everywhere_is_found()
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_state set writer=1", "delete from playerdata where playerid=2", "delete from mf_player where playerid=2", "update mf_state set writer=0");
+        Assert.Contains("total", Assert.Single(WorldCheck.Check(world).Problems));
+    }
+
+    /// <summary>The game finds players through this index. One that is missing there would have to start anew.</summary>
+    [Fact]
+    public void A_player_missing_only_in_the_index_is_found()
+    {
+        string world = files.Make("world");
+        // The index is made to leave out one player, and then gets its normal text back.
+        Change(world, "drop index index_playeruid", "create index index_playeruid on playerdata(playeruid) where playerid<>2", "pragma writable_schema=on",
+            "update sqlite_master set sql='CREATE INDEX index_playeruid on playerdata(playeruid)' where name='index_playeruid'");
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.Damaged, result.Verdict);
+        Assert.Contains(result.Problems, problem => problem.Contains("index_playeruid"));
+    }
+
+    [Fact]
+    public void All_damage_is_listed_not_only_the_first()
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_chunk set data=x'00' where position in (select position from mf_chunk order by position limit 2)", "update mf_mapregion set data=x'00' where position=0");
+        Assert.Equal(3, WorldCheck.Check(world).Problems.Count);
+    }
+
+    /// <summary>Someone puts an older copy back, but the log of the newer world still lies beside it. SQLite would mix both.</summary>
+    [Fact]
+    public void A_log_of_another_copy_is_called_that_and_nothing_changes()
+    {
+        string world = files.Make("world");
+        PutForeignLogBeside(world);
+        byte[] main = File.ReadAllBytes(world), log = File.ReadAllBytes(world + "-wal");
+        Assert.Equal(Verdict.ForeignLog, WorldCheck.Check(world).Verdict);
+        Assert.Equal(main, File.ReadAllBytes(world));
+        Assert.Equal(log, File.ReadAllBytes(world + "-wal"));
+    }
+
+    void PutForeignLogBeside(string world)
+    {
+        string other = files.At("other");
+        File.Copy(world, other, true);
+        using (var connection = SmallWorldFiles.Connect(other))
+        {
+            SmallWorldFiles.Run(connection, "update mf_mapregion set data=x'01', sum=$1 where position=0", WorldLayout.Sum("mf_mapregion", 0, [1]));
+            SmallWorldFiles.Run(connection, "update mf_state set total=total+$1", unchecked(WorldLayout.Sum("mf_mapregion", 0, [1]) - WorldLayout.Sum("mf_mapregion", 0, SmallWorldFiles.Bytes(300, 6000))));
+            File.Copy(other + "-wal", world + "-wal.new");
+        }
+        // The world itself moves on, so that the log no longer belongs to it.
+        Change(world, "update mf_mapregion set data=x'02', sum=" + WorldLayout.Sum("mf_mapregion", 2, [2]) + " where position=2",
+            "update mf_state set total=total+(" + unchecked(WorldLayout.Sum("mf_mapregion", 2, [2]) - WorldLayout.Sum("mf_mapregion", 2, SmallWorldFiles.Bytes(302, 6000))) + ")");
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+        File.Move(world + "-wal.new", world + "-wal", true);
+        File.Delete(world + "-shm");
+    }
+
+    [Fact]
+    public void A_newer_format_is_refused()
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_state set format=2, readable_from=2");
+        Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(world).Verdict);
+    }
+
+    [Fact]
+    public void A_world_of_the_game_is_not_small_and_not_damaged()
+    {
+        Change(files.At("plain"), "create table chunk(position integer primary key, data blob)");
+        Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(files.At("plain")).Verdict);
+        using var plain = WorldCheck.Open(files.At("plain"), SqliteOpenMode.ReadOnly);
+        Assert.False(WorldCheck.IsSmall(plain));
+        using var small = WorldCheck.Open(files.Make("small"), SqliteOpenMode.ReadOnly);
+        Assert.True(WorldCheck.IsSmall(small));
+    }
+
+    [Fact]
+    public void A_locked_or_missing_world_is_not_called_damaged()
+    {
+        string world = files.Make("world");
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "pragma locking_mode=exclusive");
+            SmallWorldFiles.Run(other, "update mf_state set writer=0");
+            Assert.Equal(Verdict.Unavailable, WorldCheck.Check(world).Verdict);
+        }
+        Assert.Equal(Verdict.Unavailable, WorldCheck.Check(files.At("missing")).Verdict);
+        Assert.False(File.Exists(files.At("missing")));
+    }
+
+    /// <summary>The power went off while SQLite was writing to the file itself. It has noted beside it how to undo that.</summary>
+    [Fact]
+    public void A_step_that_was_cut_off_is_undone_first()
+    {
+        string world = files.Make("world"), copy = files.At("copy");
+        using (var connection = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(connection, "pragma journal_mode=delete");
+            SmallWorldFiles.Run(connection, "pragma cache_size=1");
+            SmallWorldFiles.Run(connection, "begin");
+            SmallWorldFiles.Run(connection, "update mf_chunk set data=zeroblob(5000)");
+            File.Copy(world, copy);
+            File.Copy(world + "-journal", copy + "-journal");
+        }
+        Assert.NotEqual(File.ReadAllBytes(world), File.ReadAllBytes(copy));
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(copy).Verdict);
+    }
+
+    [Fact]
+    public void A_file_full_of_garbage_is_damaged()
+    {
+        string world = files.Make("world");
+        byte[] bytes = File.ReadAllBytes(world);
+        SmallWorldFiles.Bytes(1, bytes.Length - 4096).CopyTo(bytes, 4096);
+        File.WriteAllBytes(world, bytes);
+        Assert.Equal(Verdict.Damaged, WorldCheck.Check(world).Verdict);
+    }
+
+    /// <summary>Not one broken page may go unnoticed, wherever it is.</summary>
+    [Fact]
+    public void Damage_anywhere_in_the_file_is_found()
+    {
+        string world = files.Make("world");
+        byte[] good = File.ReadAllBytes(world);
+        var missed = Enumerable.Range(0, good.Length / 4096).AsParallel().Where(page =>
+        {
+            var bytes = (byte[])good.Clone();
+            // Flips a bit in every 64th byte: pages are never empty here, so some of them always matter.
+            for (int i = page * 4096; i < (page + 1) * 4096; i += 64) bytes[i] ^= 4;
+            string copy = files.At("copy" + page);
+            File.WriteAllBytes(copy, bytes);
+            return WorldCheck.Check(copy).Verdict == Verdict.Sound;
+        }).ToList();
+        Assert.Empty(missed);
+    }
+
+    [Fact]
+    public void Checking_never_folds_the_log()
+    {
+        string world = files.Make("world"), copy = files.At("copy");
+        using (var connection = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(connection, "pragma user_version=5");
+            File.Copy(world, copy);
+            File.Copy(world + "-wal", copy + "-wal");
+        }
+        byte[] main = File.ReadAllBytes(copy), log = File.ReadAllBytes(copy + "-wal");
+        Assert.NotEmpty(log);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(copy).Verdict);
+        using (var connection = WorldCheck.Open(copy, SqliteOpenMode.ReadWrite)) SmallWorldFiles.Run(connection, "select 1 from mf_state");
+        Assert.Equal(main, File.ReadAllBytes(copy));
+        Assert.Equal(log, File.ReadAllBytes(copy + "-wal"));
+    }
+}

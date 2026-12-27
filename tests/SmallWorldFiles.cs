@@ -34,4 +34,69 @@ public sealed class SmallWorldFiles : IDisposable
         for (int i = 0; i < values.Length; i++) command.Parameters.AddWithValue("$" + (i + 1), values[i] ?? DBNull.Value);
         return command.ExecuteScalar();
     }
+
+    /// <summary>
+    /// A small world written without the class that saves in the game, so that both have to agree on the format: chunks at 20 columns with two heights,
+    /// their map chunks, 3 regions, 3 players, game data.
+    /// </summary>
+    public string Make(string name)
+    {
+        using var world = Connect(At(name));
+        Run(world, "pragma journal_mode=wal");
+        Fill(world);
+        return At(name);
+    }
+
+    public static long Chunk(int column, int y) => column * 7L | (long)column << 27 | (long)y << 54;
+
+    public static void Fill(SqliteConnection world)
+    {
+        WorldLayout.Create(world);
+        Run(world, "begin");
+        Run(world, "update mf_state set writer=1");
+        for (int i = 0; i < 20; i++)
+        {
+            Put(world, RecordKind.Chunk, Chunk(i, 0), Bytes(i, 3000 + i));
+            Put(world, RecordKind.Chunk, Chunk(i, 511), Bytes(100 + i, 900));
+            Put(world, RecordKind.MapChunk, Chunk(i, 0), Bytes(200 + i, 500));
+        }
+        for (int i = 0; i < 3; i++) Put(world, RecordKind.MapRegion, i, Bytes(300 + i, 6000));
+        for (int i = 1; i <= 3; i++)
+        {
+            Run(world, "insert into playerdata values($1,$2,$3)", i, "player" + i, Bytes(400 + i, 700));
+            Add(world, "mf_player(playerid,sum)", WorldLayout.PlayerSum(i, "player" + i, Bytes(400 + i, 700)), i);
+        }
+        long game = WorldLayout.Sum("gamedata", 1, Bytes(500, 2000));
+        Run(world, "insert into gamedata values(1,$1)", Bytes(500, 2000));
+        Run(world, "update mf_state set writer=0, game=$1", game);
+        AddToTotal(world, game);
+        Run(world, "commit");
+    }
+
+    static void Put(SqliteConnection world, RecordKind kind, long position, byte[] data)
+    {
+        string table = WorldLayout.TableOf(kind);
+        Run(world, $"insert into {table} values($1,$2,$3)", position, data, WorldLayout.Sum(table, position, data));
+        AddToTotal(world, WorldLayout.Sum(table, position, data));
+        var (key, bit) = WorldLayout.InList(kind, position);
+        var bits = (byte[]?)Run(world, "select bits from mf_list where key=$1", key);
+        if (bits != null) AddToTotal(world, unchecked(-WorldLayout.Sum("mf_list", key, bits)));
+        bits ??= new byte[128];
+        bits[bit >> 3] |= (byte)(1 << (bit & 7));
+        Run(world, "delete from mf_list where key=$1", key);
+        Run(world, "insert into mf_list values($1,$2,$3)", key, bits, WorldLayout.Sum("mf_list", key, bits));
+        AddToTotal(world, WorldLayout.Sum("mf_list", key, bits));
+    }
+
+    static void Add(SqliteConnection world, string table, long sum, long id)
+    {
+        Run(world, $"insert into {table} values($1,$2)", id, sum);
+        AddToTotal(world, sum);
+    }
+
+    static void AddToTotal(SqliteConnection world, long sum)
+    {
+        long total = (long)Run(world, "select total from mf_state")!;
+        Run(world, "update mf_state set total=$1", unchecked(total + sum));
+    }
 }

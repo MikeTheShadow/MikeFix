@@ -111,6 +111,7 @@ public sealed class SmallWorldLayoutTests : IDisposable
             Assert.True(WorldLayout.Fits(kind, position));
             var place = WorldLayout.InList(kind, position);
             Assert.InRange(place.bit, 0, 1023);
+            Assert.Equal((kind, position), WorldLayout.FromList(place.key, place.bit));
             places.Add(place);
             count++;
         }
@@ -126,6 +127,18 @@ public sealed class SmallWorldLayoutTests : IDisposable
     }
 
     [Fact]
+    public void A_player_has_another_sum_under_another_name_or_number()
+    {
+        byte[] data = [1];
+        long sum = WorldLayout.PlayerSum(1, "a", data);
+        Assert.Equal(sum, WorldLayout.PlayerSum(1, "a", data));
+        Assert.NotEqual(sum, WorldLayout.PlayerSum(2, "a", data));
+        Assert.NotEqual(sum, WorldLayout.PlayerSum(1, "b", data));
+        Assert.NotEqual(sum, WorldLayout.PlayerSum(1, "a", null));
+        Assert.NotEqual(WorldLayout.PlayerSum(1, "", data), WorldLayout.PlayerSum(1, null, data));
+    }
+
+    [Fact]
     public void An_untouched_layout_is_as_expected() => Assert.Null(WorldLayout.Unexpected(world, null));
 
     [Theory]
@@ -134,6 +147,7 @@ public sealed class SmallWorldLayoutTests : IDisposable
     [InlineData("drop trigger mf_lock_gamedata_update", "mf_lock_gamedata_update")]
     [InlineData("drop index index_playeruid", "index_playeruid")]
     [InlineData("drop table mf_list", "mf_list")]
+    [InlineData("drop table mf_player", "mf_player")]
     public void A_changed_layout_is_noticed(string sql, string name)
     {
         Run(sql);

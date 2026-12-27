@@ -1,0 +1,270 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
+
+namespace MikeFix.SmallWorlds;
+
+internal enum Verdict
+{
+    Sound,
+    Damaged,
+    /// <summary>The world file is sound, but the log beside it belongs to another copy.</summary>
+    ForeignLog,
+    UnknownFormat,
+    /// <summary>It can't be read right now: in use, not allowed, missing, or the disk doesn't answer. That says nothing about the world.</summary>
+    Unavailable
+}
+
+internal sealed record Result(Verdict Verdict, IReadOnlyList<string> Problems);
+
+/// <summary>Reads a whole small world and compares it with its checksums, its list and its total. Never changes anything.</summary>
+internal static class WorldCheck
+{
+    const int MostProblems = 1000;
+
+    /// <summary>A connection that leaves the log alone when it is closed.</summary>
+    /// <param name="wait">How many seconds to wait if someone else is using the world</param>
+    public static SqliteConnection Open(string path, SqliteOpenMode mode, int wait = 5) => Open(path, path, mode, wait);
+
+    static SqliteConnection Open(string path, string source, SqliteOpenMode mode, int wait)
+    {
+        var text = new SqliteConnectionStringBuilder { DataSource = source, Mode = mode, Pooling = false, DefaultTimeout = wait };
+        var connection = new SqliteConnection(text.ConnectionString);
+        try
+        {
+            connection.Open();
+            NoFoldingOnClose(connection);
+            using var command = connection.CreateCommand();
+            command.CommandText = "pragma cell_size_check=on";
+            command.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    const int NoCheckpointOnClose = 1006;
+
+    /// <summary>
+    /// SQLite writes the log into the world when the last connection is closed, even a log that doesn't belong to it. This has to be off before anything
+    /// is known about the world.
+    /// </summary>
+    public static void NoFoldingOnClose(SqliteConnection connection)
+    {
+        if (raw.sqlite3_db_config(connection.Handle!, NoCheckpointOnClose, 1, out int on) != raw.SQLITE_OK || on != 1)
+        {
+            throw new IOException("SQLite does not leave the log alone when a world is closed");
+        }
+    }
+
+    public static bool IsSmall(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "select exists(select 1 from sqlite_master where name like 'mf\\_%' escape '\\')";
+        return Convert.ToInt64(command.ExecuteScalar()) != 0;
+    }
+
+    /// <summary>If SQLite says that the file itself is broken, or isn't a database.</summary>
+    public static bool IsDamage(Exception e) => e is SqliteException { SqliteErrorCode: raw.SQLITE_CORRUPT or raw.SQLITE_NOTADB };
+
+    public static bool IsUnavailable(Exception e) => e is IOException or UnauthorizedAccessException or SqliteException
+    {
+        SqliteErrorCode: raw.SQLITE_PERM or raw.SQLITE_BUSY or raw.SQLITE_LOCKED or raw.SQLITE_NOMEM or raw.SQLITE_READONLY or raw.SQLITE_IOERR or raw.SQLITE_FULL
+            or raw.SQLITE_CANTOPEN or raw.SQLITE_AUTH
+    };
+
+    public static Result Check(string path)
+    {
+        Result result;
+        try
+        {
+            // A journal is there if a step was cut off that changed the world file itself. SQLite undoes that step, and has to write for it.
+            var mode = Length(path + "-journal") > 0 ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly;
+            using var connection = Open(path, mode);
+            result = Check(connection);
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            result = Failed(e);
+        }
+        if (result.Verdict != Verdict.Damaged || Length(path + "-wal") == 0) return result;
+
+        try
+        {
+            // "immutable" makes SQLite read the world file as if there were no log.
+            string alone = new UriBuilder("file", "") { Path = Escaped(path), Query = "immutable=1" }.Uri.AbsoluteUri;
+            using var connection = Open(path, alone, SqliteOpenMode.ReadOnly, 5);
+            if (Check(connection).Verdict == Verdict.Sound) return result with { Verdict = Verdict.ForeignLog };
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { }
+        return result;
+    }
+
+    static string Escaped(string path)
+    {
+        string full = Path.GetFullPath(path).Replace('\\', '/');
+        return string.Join('/', Array.ConvertAll(full.Split('/'), Uri.EscapeDataString));
+    }
+
+    static long Length(string file) => new FileInfo(file) is { Exists: true } info ? info.Length : 0;
+
+    static Result Failed(Exception e) => new(IsUnavailable(e) ? Verdict.Unavailable : Verdict.Damaged, [e.Message]);
+
+    public static Result Check(SqliteConnection connection)
+    {
+        var problems = new List<string>();
+        try
+        {
+            using var transaction = connection.BeginTransaction(deferred: true);
+            if (!IsSmallIn(connection, transaction)) return new(Verdict.UnknownFormat, ["This is not a world that was made smaller"]);
+            return new Reading(connection, transaction, problems).All();
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidCastException or FormatException or OverflowException)
+        {
+            // What SQLite can't read comes after what was found before.
+            if (IsUnavailable(e)) return Failed(e);
+            problems.Add(e.Message);
+            return new(Verdict.Damaged, problems);
+        }
+    }
+
+    static bool IsSmallIn(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "select exists(select 1 from sqlite_master where name='mf_state')";
+        return Convert.ToInt64(command.ExecuteScalar()) != 0;
+    }
+
+    sealed class Reading(SqliteConnection connection, SqliteTransaction transaction, List<string> problems)
+    {
+        long total;
+
+        public Result All()
+        {
+            long expected = 0, game = 0;
+            int states = 0;
+            foreach (var state in Rows("select format, readable_from, writer, total, game from mf_state"))
+            {
+                if (state.GetInt64(1) > WorldLayout.Format) return new(Verdict.UnknownFormat, [$"The world has format {state.GetInt64(0)}, and this version of MikeFix only knows {WorldLayout.Format}"]);
+                if (state.GetInt64(2) != 0) Problem("mf_state is half written");
+                expected = state.GetInt64(3);
+                game = state.GetInt64(4);
+                states++;
+            }
+            if (states != 1) Problem($"mf_state has {states} rows");
+            if (WorldLayout.Unexpected(connection, transaction) is { } difference) return new(Verdict.Damaged, [.. problems, difference]);
+
+            foreach (var row in Rows("pragma integrity_check"))
+            {
+                if (row.GetString(0) != "ok") Problem(row.GetString(0));
+            }
+            GameData(game);
+            Players();
+            Records();
+            // With a problem before, the total can't be right either.
+            if (problems.Count == 0 && total != expected) Problem("The total is wrong: records are lost or come from different times");
+            return new(problems.Count == 0 ? Verdict.Sound : Verdict.Damaged, problems);
+        }
+
+        IEnumerable<SqliteDataReader> Rows(string sql)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = sql;
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) yield return reader;
+        }
+
+        void Problem(string text)
+        {
+            if (problems.Count < MostProblems) problems.Add(text);
+        }
+
+        void AddToTotal(long sum) => total = unchecked(total + sum);
+
+        static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetFieldValue<byte[]>(column);
+
+        void GameData(long sum)
+        {
+            AddToTotal(sum);
+            int rows = 0;
+            foreach (var row in Rows("select savegameid, data from gamedata"))
+            {
+                rows++;
+                if (row.GetInt64(0) != 1) Problem($"gamedata {row.GetInt64(0)} is unknown");
+                else if (WorldLayout.Sum("gamedata", 1, Blob(row, 1)) != sum) Problem("gamedata is damaged");
+            }
+            if (rows == 0 && sum != 0) Problem("gamedata is lost");
+        }
+
+        void Players()
+        {
+            var sums = new Dictionary<long, long>();
+            foreach (var row in Rows("select playerid, sum from mf_player"))
+            {
+                sums[row.GetInt64(0)] = row.GetInt64(1);
+                AddToTotal(row.GetInt64(1));
+            }
+            // Not through the index: that one has been compared with the table before.
+            foreach (var row in Rows("select playerid, playeruid, data from playerdata not indexed"))
+            {
+                long number = row.GetInt64(0);
+                string? uid = row.IsDBNull(1) ? null : row.GetString(1);
+                if (!sums.Remove(number, out long sum)) Problem($"player number {number} ({uid}) has no checksum");
+                else if (WorldLayout.PlayerSum(number, uid, Blob(row, 2)) != sum) Problem($"player number {number} ({uid}) is damaged");
+            }
+            foreach (long number in sums.Keys) Problem($"player number {number} is lost");
+        }
+
+        void Records()
+        {
+            // Whatever is left in here at the end is missing.
+            var list = new Dictionary<long, byte[]>();
+            foreach (var row in Rows("select key, bits, sum from mf_list"))
+            {
+                long key = row.GetInt64(0), sum = row.GetInt64(2);
+                byte[]? bits = Blob(row, 1);
+                AddToTotal(sum);
+                if (bits?.Length != WorldLayout.ListBytes || WorldLayout.Sum("mf_list", key, bits) != sum) Problem($"mf_list {key} is damaged");
+                if (bits?.Length == WorldLayout.ListBytes) list[key] = bits;
+            }
+            foreach (var kind in Enum.GetValues<RecordKind>())
+            {
+                string table = WorldLayout.TableOf(kind);
+                foreach (var row in Rows($"select position, data, sum from {table}"))
+                {
+                    long position = row.GetInt64(0), sum = row.GetInt64(2);
+                    byte[]? data = Blob(row, 1);
+                    AddToTotal(sum);
+                    bool sound = WorldLayout.Sum(table, position, data) == sum && WorldLayout.Fits(kind, position);
+                    if (!sound) Problem($"{table} {position} is damaged");
+                    bool listed = Take(list, kind, position);
+                    if (sound && listed != (data != null)) Problem(listed ? $"{table} {position} was deleted, but mf_list has it" : $"{table} {position} is not in mf_list");
+                }
+            }
+            foreach (var (key, bits) in list)
+            {
+                for (int bit = 0; bit < WorldLayout.ListBytes * 8; bit++)
+                {
+                    if ((bits[bit >> 3] & 1 << (bit & 7)) == 0) continue;
+                    var (kind, position) = WorldLayout.FromList(key, bit);
+                    Problem($"{WorldLayout.TableOf(kind)} {position} is lost");
+                }
+            }
+        }
+
+        static bool Take(Dictionary<long, byte[]> list, RecordKind kind, long position)
+        {
+            var (key, bit) = WorldLayout.InList(kind, position);
+            if (!list.TryGetValue(key, out var bits) || (bits[bit >> 3] & 1 << (bit & 7)) == 0) return false;
+            bits[bit >> 3] &= (byte)~(1 << (bit & 7));
+            return true;
+        }
+    }
+}
