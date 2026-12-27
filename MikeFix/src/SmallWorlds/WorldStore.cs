@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 
@@ -215,11 +216,12 @@ internal sealed class WorldStore : IDisposable
                 // The long part, on a connection of its own, so that saves go on.
                 using var own = WorldCheck.Open(Path, SqliteOpenMode.ReadWrite, 1);
                 SetSafe(own);
-                // The rest is done while the game waits, so it has to be short.
-                if (!Checkpoint(own, "passive", out long left) || left > MostLeft) return false;
+                if (!FoldBesideSaves(own)) return false;
             }
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
             {
+                try { Retry(); }
+                catch (WorldDamagedException) { }
                 return false;
             }
             return Locked(() => MayFold && Empty());
@@ -235,7 +237,61 @@ internal sealed class WorldStore : IDisposable
         }
     }
 
-    bool MayFold => waiting.Count == 0 && Current == Trouble.None;
+    bool MayFold => waiting.Count == 0 && !logUnsure && Current == Trouble.None;
+
+    /// <summary>
+    /// The first thing that folding does is to flush the log. If that fails while a save is being written, the system may forget the half that is there, and
+    /// flushing it for the save then succeeds nevertheless. Linux tells everybody who has the file open, but not every system does. So no save is written in
+    /// that moment. All that was saved before is flushed already, so it is a short one.
+    /// </summary>
+    bool FoldBesideSaves(SqliteConnection own)
+    {
+        using var begins = new ManualResetEventSlim();
+        Task<bool>? folding = null;
+        bool begun = Locked(() =>
+        {
+            if (!MayFold) return false;
+            folding = Task.Factory.StartNew(() =>
+            {
+                begins.Set();
+                try
+                {
+                    // The rest is done while the game waits, so it has to be short.
+                    return Checkpoint(own, "passive", out long left) && left <= MostLeft;
+                }
+                catch
+                {
+                    // At once, before anything else: if that moment was longer, a save may be about to end.
+                    logUnsure = true;
+                    throw;
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            begins.Wait();
+            Task.WaitAny([folding], FlushMs);
+            return true;
+        });
+        return begun && folding!.GetAwaiter().GetResult();
+    }
+
+    const int FlushMs = 50;
+
+    /// <summary>Folding could not flush the log, or not fold it. Until the log was written again, nothing counts as saved.</summary>
+    volatile bool logUnsure;
+
+    void WriteLogAgain()
+    {
+        logUnsure = false;
+        try
+        {
+            using var alone = connection.BeginTransaction(deferred: false);
+            WorldLog.WriteAgain(Path);
+        }
+        catch
+        {
+            logUnsure = true;
+            throw;
+        }
+    }
 
     /// <summary>The short rest: what was saved in the meantime.</summary>
     bool Empty()
@@ -310,8 +366,8 @@ internal sealed class WorldStore : IDisposable
             {
                 while (true)
                 {
-                    if (writing != Trouble.Stopped && waiting.Count > 0) WriteAll();
-                    if (waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || Empty()) break;
+                    if (writing != Trouble.Stopped && (logUnsure || waiting.Count > 0)) WriteAll();
+                    if (logUnsure || waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || Empty()) break;
                     if (time.Elapsed >= limit) break;
                     Thread.Sleep(100);
                 }
@@ -719,7 +775,7 @@ internal sealed class WorldStore : IDisposable
     /// <summary>Tries again to write what waits.</summary>
     public void Retry() => Locked(() =>
     {
-        if (waiting.Count > 0 && writing != Trouble.Stopped) WriteAll();
+        if ((logUnsure || waiting.Count > 0) && writing != Trouble.Stopped) WriteAll();
         return true;
     });
 
@@ -754,12 +810,16 @@ internal sealed class WorldStore : IDisposable
 
     void WriteAll()
     {
-        while (waiting.First is { } first)
+        while (logUnsure || waiting.Count > 0)
         {
             try
             {
+                if (logUnsure) WriteLogAgain();
+                if (waiting.First is not { } first) break;
                 Write(first.Value);
                 steps++;
+                // While this was written, folding may have failed to flush it.
+                if (logUnsure) WriteLogAgain();
                 waiting.RemoveFirst();
             }
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
