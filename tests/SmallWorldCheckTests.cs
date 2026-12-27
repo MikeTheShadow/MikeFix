@@ -40,7 +40,7 @@ public sealed class SmallWorldCheckTests : IDisposable
         string world = files.Make(name + "/world");
         Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
         PutForeignLogBeside(world);
-        Assert.Equal(Verdict.ForeignLog, WorldCheck.Check(world).Verdict);
+        Assert.Equal(Verdict.BadLog, WorldCheck.Check(world).Verdict);
     }
 
     [Theory]
@@ -116,7 +116,7 @@ public sealed class SmallWorldCheckTests : IDisposable
         string world = files.Make("world");
         PutForeignLogBeside(world);
         byte[] main = File.ReadAllBytes(world), log = File.ReadAllBytes(world + "-wal");
-        Assert.Equal(Verdict.ForeignLog, WorldCheck.Check(world).Verdict);
+        Assert.Equal(Verdict.BadLog, WorldCheck.Check(world).Verdict);
         Assert.Equal(main, File.ReadAllBytes(world));
         Assert.Equal(log, File.ReadAllBytes(world + "-wal"));
     }

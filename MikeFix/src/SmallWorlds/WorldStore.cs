@@ -1,0 +1,544 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
+
+namespace MikeFix.SmallWorlds;
+
+internal enum Trouble
+{
+    None,
+    /// <summary>Saves wait in memory, because the file can't be written right now.</summary>
+    Waiting,
+    /// <summary>They have waited for more than a minute. The server has to stop; saves still wait in their order and are tried until the end.</summary>
+    Lasting,
+    /// <summary>Something that was saved before is damaged. New saves still go into the log, but nothing older is changed any more.</summary>
+    Damaged,
+    /// <summary>Writing itself found damage. Nothing is written any more.</summary>
+    Stopped
+}
+
+internal sealed class WorldDamagedException(string message, Exception? inner = null) : Exception(message, inner);
+
+internal sealed class WorldRefusedException(Result result) : Exception(string.Join("\n", result.Problems.Take(20)))
+{
+    public Result Result => result;
+}
+
+/// <summary>
+/// Reads and saves the records of a small world. Every call that saves is one step: after a crash all of it is there or nothing, and everything from the
+/// calls before. "Nothing" is only ever answered for what was never saved or was deleted.
+/// </summary>
+internal sealed class WorldStore : IDisposable
+{
+    const long LongestWait = 60_000, PauseBetweenTries = 5_000;
+
+    readonly object gate = new();
+    readonly SqliteConnection connection;
+    readonly Func<long> clock;
+    readonly Dictionary<string, SqliteCommand> commands = [];
+
+    /// <summary>All players in the world, so that one who can't be found any more is not taken for a new one.</summary>
+    readonly HashSet<string> players = [];
+
+    /// <summary>Calls that aren't in the file yet, oldest first.</summary>
+    readonly LinkedList<Call> waiting = [];
+    readonly List<(Trouble, string)> news = [];
+    SqliteTransaction? transaction;
+    long waitingSince, lastTry;
+    Trouble writing, reading;
+    bool closed;
+
+    /// <summary>Called without any lock, after the state has changed, with the reason.</summary>
+    public event Action<Trouble, string>? Changed;
+
+    public string Path { get; }
+
+    public Trouble State
+    {
+        get { lock (gate) return Current; }
+    }
+
+    Trouble Current => writing == Trouble.Stopped ? writing : reading == Trouble.Damaged ? reading : writing;
+
+    WorldStore(string path, SqliteConnection connection, Func<long>? clock)
+    {
+        Path = path;
+        this.connection = connection;
+        this.clock = clock ?? (() => Environment.TickCount64);
+        // In this order: the file is changed for the log already with full flushing.
+        Pragma("synchronous", "full", "2");
+        Pragma("journal_mode", "wal", "wal");
+        Pragma("wal_autocheckpoint", "0", "0");
+        Pragma("fullfsync", "on", "1");
+        Pragma("checkpoint_fullfsync", "on", "1");
+        using var names = Command("select playeruid from playerdata where playeruid is not null").ExecuteReader();
+        while (names.Read()) players.Add(names.GetString(0));
+    }
+
+    /// <summary>A new, empty world. A file that is there already stays as it is.</summary>
+    public static WorldStore CreateNew(string path, Func<long>? clock = null)
+    {
+        if (File.Exists(path)) throw new IOException($"{path} exists already");
+        var connection = WorldCheck.Open(path, SqliteOpenMode.ReadWriteCreate, 1);
+        try
+        {
+            WorldLayout.Create(connection);
+            var store = new WorldStore(path, connection, clock);
+            SafeFiles.FlushFolderOf(path);
+            return store;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Checks all of the world, and opens it only if it is sound. Until then nothing is written.</summary>
+    public static WorldStore Open(string path, Func<long>? clock = null)
+    {
+        SqliteConnection? connection = null;
+        try
+        {
+            connection = WorldCheck.Open(path, SqliteOpenMode.ReadWrite, 1);
+            var result = WorldCheck.Check(connection);
+            // Looks at the log separately, too.
+            if (result.Verdict == Verdict.Damaged) result = WorldCheck.Check(path) is { Verdict: not Verdict.Sound } closer ? closer : result;
+            if (result.Verdict != Verdict.Sound) throw new WorldRefusedException(result);
+            // SQLite opens a file that may not be changed without a word, and would only fail at the first save.
+            if (raw.sqlite3_db_readonly(connection.Handle!, "main") != 0) throw new UnauthorizedAccessException($"{path} is read-only");
+            return new WorldStore(path, connection, clock);
+        }
+        catch (Exception e)
+        {
+            connection?.Dispose();
+            if (WorldCheck.IsUnavailable(e)) throw new WorldRefusedException(new(Verdict.Unavailable, [e.Message]));
+            throw;
+        }
+    }
+
+    /// <summary>Lets go of the files without folding the log. What still waits is lost.</summary>
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            closed = true;
+            foreach (var command in commands.Values) command.Dispose();
+            commands.Clear();
+            connection.Dispose();
+        }
+    }
+
+    void Pragma(string name, string value, string expected)
+    {
+        using (var set = connection.CreateCommand())
+        {
+            set.CommandText = $"pragma {name}={value}";
+            set.ExecuteNonQuery();
+        }
+        using var get = connection.CreateCommand();
+        get.CommandText = $"pragma {name}";
+        string? found = get.ExecuteScalar()?.ToString();
+        if (found != expected) throw new IOException($"SQLite keeps {name} at {found} instead of {expected}");
+    }
+
+    /// <summary>Statements are used again and again. Only one runs at a time, and its reader is closed before the next.</summary>
+    SqliteCommand Command(string sql, params object?[] values)
+    {
+        if (!commands.TryGetValue(sql, out var command))
+        {
+            command = connection.CreateCommand();
+            command.CommandText = sql;
+            commands[sql] = command;
+        }
+        command.Transaction = transaction;
+        command.Parameters.Clear();
+        for (int i = 0; i < values.Length; i++) command.Parameters.AddWithValue("$" + (i + 1), values[i] ?? DBNull.Value);
+        return command;
+    }
+
+    /// <summary>Runs with the lock, and tells about changes of the state afterwards.</summary>
+    T Locked<T>(Func<T> work)
+    {
+        (Trouble, string)[] told;
+        try
+        {
+            lock (gate)
+            {
+                ObjectDisposedException.ThrowIf(closed, this);
+                return work();
+            }
+        }
+        finally
+        {
+            lock (gate)
+            {
+                told = [.. news];
+                news.Clear();
+            }
+            foreach (var (trouble, why) in told) Changed?.Invoke(trouble, why);
+        }
+    }
+
+    void Set(ref Trouble part, Trouble value, string why)
+    {
+        var before = Current;
+        part = value;
+        if (Current != before) news.Add((Current, why));
+    }
+
+    // ---- reading
+
+    /// <summary>Null only if it was never saved, or deleted.</summary>
+    public byte[]? Read(RecordKind kind, long position) => Locked(() =>
+    {
+        foreach (var call in NewestFirst())
+        {
+            if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return data;
+        }
+        return Reading(() =>
+        {
+            string table = WorldLayout.TableOf(kind);
+            using (var row = Command($"select data, sum from {table} where position=$1", position).ExecuteReader())
+            {
+                if (row.Read())
+                {
+                    var data = Blob(row, 0);
+                    if (WorldLayout.Sum(table, position, data) != row.GetInt64(1)) throw new WorldDamagedException($"{table} {position} is damaged");
+                    if (data != null) return data;
+                }
+            }
+            return Listed(kind, position) ? throw new WorldDamagedException($"{table} {position} is lost") : null;
+        });
+    });
+
+    public bool Exists(RecordKind kind, long position) => Locked(() =>
+    {
+        foreach (var call in NewestFirst())
+        {
+            if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return data != null;
+        }
+        return Reading(() =>
+        {
+            string table = WorldLayout.TableOf(kind);
+            bool there = Command($"select 1 from {table} where position=$1 and data is not null", position).ExecuteScalar() != null;
+            if (!there && Listed(kind, position)) throw new WorldDamagedException($"{table} {position} is lost");
+            return there;
+        });
+    });
+
+    /// <summary>All positions that hold a record.</summary>
+    public IReadOnlyCollection<long> Positions(RecordKind kind) => Locked(() =>
+    {
+        var found = Reading(() =>
+        {
+            var positions = new HashSet<long>();
+            using var row = Command("select key, bits, sum from mf_list").ExecuteReader();
+            while (row.Read())
+            {
+                long key = row.GetInt64(0);
+                byte[] bits = CheckedBits(key, Blob(row, 1), row.GetInt64(2));
+                for (int bit = 0; bit < WorldLayout.ListBytes * 8; bit++)
+                {
+                    if ((bits[bit >> 3] & 1 << (bit & 7)) == 0) continue;
+                    var (other, position) = WorldLayout.FromList(key, bit);
+                    if (other != kind) break;
+                    positions.Add(position);
+                }
+            }
+            return positions;
+        });
+        foreach (var call in waiting)
+        {
+            if (call is not Records records || records.Kind != kind) continue;
+            foreach (var (position, data) in records.Rows)
+            {
+                if (data != null) found.Add(position);
+                else found.Remove(position);
+            }
+        }
+        return found;
+    });
+
+    /// <summary>Null only for a player who has never been here, or was deleted.</summary>
+    public byte[]? Player(string uid) => Locked(() =>
+    {
+        foreach (var call in NewestFirst())
+        {
+            if (call is PlayerCall player && player.Uid == uid) return player.Data;
+        }
+        return Reading(() =>
+        {
+            using var row = Command("select playerid, data, (select sum from mf_player m where m.playerid=p.playerid) from playerdata p where playeruid=$1 order by playerid limit 1", uid).ExecuteReader();
+            if (!row.Read()) return players.Contains(uid) ? throw new WorldDamagedException($"player {uid} is lost") : null;
+            var data = Blob(row, 1);
+            if (row.IsDBNull(2) || WorldLayout.PlayerSum(row.GetInt64(0), uid, data) != row.GetInt64(2)) throw new WorldDamagedException($"player {uid} is damaged");
+            return data;
+        });
+    });
+
+    public byte[]? GameData() => Locked(() =>
+    {
+        foreach (var call in NewestFirst())
+        {
+            if (call is GameCall game) return game.Data;
+        }
+        return Reading(() =>
+        {
+            long sum = Convert.ToInt64(Command("select game from mf_state").ExecuteScalar() ?? throw new WorldDamagedException("mf_state is lost"));
+            using var row = Command("select data from gamedata where savegameid=1").ExecuteReader();
+            if (!row.Read()) return sum == 0 ? null : throw new WorldDamagedException("gamedata is lost");
+            var data = Blob(row, 0);
+            return WorldLayout.Sum("gamedata", 1, data) == sum ? data : throw new WorldDamagedException("gamedata is damaged");
+        });
+    });
+
+    IEnumerable<Call> NewestFirst()
+    {
+        for (var node = waiting.Last; node != null; node = node.Previous) yield return node.Value;
+    }
+
+    /// <summary>Any answer but the right one has to be an error, never "nothing".</summary>
+    T Reading<T>(Func<T> work)
+    {
+        try
+        {
+            return work();
+        }
+        catch (Exception e) when (WorldCheck.IsDamage(e) || e is WorldDamagedException or InvalidCastException or FormatException)
+        {
+            Set(ref reading, Trouble.Damaged, e.Message);
+            if (e is WorldDamagedException) throw;
+            throw new WorldDamagedException(e.Message, e);
+        }
+    }
+
+    static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetFieldValue<byte[]>(column);
+
+    bool Listed(RecordKind kind, long position)
+    {
+        if (!WorldLayout.Fits(kind, position)) return false;
+        var (key, bit) = WorldLayout.InList(kind, position);
+        return Bits(key) is { } bits && (bits[bit >> 3] & 1 << (bit & 7)) != 0;
+    }
+
+    byte[]? Bits(long key) => Bits(key, out _);
+
+    byte[]? Bits(long key, out long sum)
+    {
+        sum = 0;
+        using var row = Command("select bits, sum from mf_list where key=$1", key).ExecuteReader();
+        if (!row.Read()) return null;
+        sum = row.GetInt64(1);
+        return CheckedBits(key, Blob(row, 0), sum);
+    }
+
+    static byte[] CheckedBits(long key, byte[]? bits, long sum) =>
+        bits?.Length == WorldLayout.ListBytes && WorldLayout.Sum("mf_list", key, bits) == sum ? bits : throw new WorldDamagedException($"mf_list {key} is damaged");
+
+    // ---- saving
+
+    /// <summary>One call of the game that saves. It gets into the file completely or not at all.</summary>
+    abstract record Call;
+
+    sealed record Records(RecordKind Kind, Dictionary<long, byte[]?> Rows) : Call;
+
+    sealed record PlayerCall(string Uid, byte[]? Data) : Call;
+
+    sealed record GameCall(byte[] Data) : Call;
+
+    /// <param name="rows">Positions with their new content. Null deletes the record</param>
+    public void Save(RecordKind kind, IReadOnlyList<(long position, byte[]? data)> rows)
+    {
+        var last = new Dictionary<long, byte[]?>(rows.Count);
+        foreach (var (position, data) in rows)
+        {
+            if (!WorldLayout.Fits(kind, position)) throw new ArgumentException($"{WorldLayout.TableOf(kind)} can't hold the position {position}", nameof(rows));
+            last[position] = data;
+        }
+        if (last.Count > 0) Save(new Records(kind, last));
+    }
+
+    /// <param name="data">Null deletes the player</param>
+    public void SavePlayer(string uid, byte[]? data)
+    {
+        ArgumentNullException.ThrowIfNull(uid);
+        Save(new PlayerCall(uid, data));
+    }
+
+    public void SaveGameData(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        Save(new GameCall(data));
+    }
+
+    /// <summary>Tries again to write what waits.</summary>
+    public void Retry() => Locked(() =>
+    {
+        if (waiting.Count > 0 && writing != Trouble.Stopped) WriteAll();
+        return true;
+    });
+
+    void Save(Call call) => Locked(() =>
+    {
+        if (writing == Trouble.Stopped) throw new WorldDamagedException("The world is damaged, and nothing is saved any more");
+        var node = waiting.AddLast(call);
+        // Behind others that wait, not every call tries again: each try can take a second.
+        if (waiting.Count == 1 || clock() - lastTry >= PauseBetweenTries) WriteAll();
+        if (waiting.Count > 0) node.Value = Copy(call);
+        return true;
+    });
+
+    /// <summary>What waits needs its own copy: the game may use its arrays for something else.</summary>
+    static Call Copy(Call call) => call switch
+    {
+        Records records => records with { Rows = records.Rows.ToDictionary(row => row.Key, row => (byte[]?)row.Value?.Clone()) },
+        PlayerCall player => player with { Data = (byte[]?)player.Data?.Clone() },
+        GameCall game => new GameCall((byte[])game.Data.Clone()),
+        _ => call
+    };
+
+    void WriteAll()
+    {
+        while (waiting.First is { } first)
+        {
+            try
+            {
+                Write(first.Value);
+                waiting.RemoveFirst();
+            }
+            catch (Exception e) when (WorldCheck.IsUnavailable(e))
+            {
+                lastTry = clock();
+                if (writing == Trouble.None)
+                {
+                    waitingSince = lastTry;
+                    Set(ref writing, Trouble.Waiting, e.Message);
+                }
+                else if (lastTry - waitingSince > LongestWait) Set(ref writing, Trouble.Lasting, e.Message);
+                return;
+            }
+            catch (Exception e)
+            {
+                // Not only damage: after any error nobody thought of, the safest is to leave the file as it is.
+                Set(ref writing, Trouble.Stopped, e.Message);
+                throw e as WorldDamagedException ?? new WorldDamagedException(e.Message, e);
+            }
+        }
+        Set(ref writing, Trouble.None, "Everything is saved again");
+    }
+
+    void Write(Call call)
+    {
+        // Takes the right to write at once, so that nothing read below can be out of date.
+        using var step = connection.BeginTransaction(deferred: false);
+        transaction = step;
+        try
+        {
+            long total = Convert.ToInt64(Command("select total from mf_state").ExecuteScalar() ?? throw new WorldDamagedException("mf_state is lost"));
+            switch (call)
+            {
+                case Records records: Write(records, ref total); break;
+                case PlayerCall player: Write(player, ref total); break;
+                case GameCall game: Write(game, ref total); break;
+            }
+            Change("update mf_state set total=$1, writer=0", total);
+            step.Commit();
+        }
+        finally
+        {
+            transaction = null;
+        }
+        if (call is PlayerCall { Data: null } gone) players.Remove(gone.Uid);
+        else if (call is PlayerCall saved) players.Add(saved.Uid);
+    }
+
+    void Change(string sql, params object?[] values)
+    {
+        int rows = Command(sql, values).ExecuteNonQuery();
+        if (rows != 1) throw new WorldDamagedException($"{rows} rows instead of one: {sql}");
+    }
+
+    void Write(Records records, ref long total)
+    {
+        string table = WorldLayout.TableOf(records.Kind);
+        var lists = new Dictionary<long, (byte[] bits, long? sum)>();
+        foreach (var (position, data) in records.Rows)
+        {
+            var old = Command($"select sum from {table} where position=$1", position).ExecuteScalar();
+            var (key, bit) = WorldLayout.InList(records.Kind, position);
+            if (!lists.TryGetValue(key, out var list))
+            {
+                var bits = Bits(key, out long sum);
+                lists[key] = list = bits == null ? (new byte[WorldLayout.ListBytes], null) : (bits, sum);
+            }
+            // Deleting what isn't there leaves no trace.
+            if (old == null && data == null && (list.bits[bit >> 3] & 1 << (bit & 7)) == 0) continue;
+
+            long own = WorldLayout.Sum(table, position, data);
+            Change($"insert or replace into {table}(position, data, sum) values($1,$2,$3)", position, data, own);
+            total = unchecked(total + own - (old is long before ? before : 0));
+            if (data != null) list.bits[bit >> 3] |= (byte)(1 << (bit & 7));
+            else list.bits[bit >> 3] &= (byte)~(1 << (bit & 7));
+        }
+        foreach (var (key, (bits, old)) in lists)
+        {
+            long sum = WorldLayout.Sum("mf_list", key, bits);
+            if (sum == old || old == null && !bits.AsSpan().ContainsAnyExcept((byte)0)) continue;
+            Change("insert or replace into mf_list(key, bits, sum) values($1,$2,$3)", key, bits, sum);
+            total = unchecked(total + sum - (old ?? 0));
+        }
+    }
+
+    void Write(PlayerCall player, ref long total)
+    {
+        Change("update mf_state set writer=1");
+        var rows = new List<(long number, long sum)>();
+        using (var row = Command("select playerid, (select sum from mf_player m where m.playerid=p.playerid) from playerdata p where playeruid=$1", player.Uid).ExecuteReader())
+        {
+            while (row.Read())
+            {
+                if (row.IsDBNull(1)) throw new WorldDamagedException($"player {player.Uid} has no checksum");
+                rows.Add((row.GetInt64(0), row.GetInt64(1)));
+            }
+        }
+        if (rows.Count == 0)
+        {
+            // Another number for someone who is here already would hide what is wrong.
+            if (players.Contains(player.Uid)) throw new WorldDamagedException($"player {player.Uid} is lost");
+            if (player.Data == null) return;
+            Change("insert into playerdata(playeruid, data) values($1,$2)", player.Uid, player.Data);
+            long number = Convert.ToInt64(Command("select last_insert_rowid()").ExecuteScalar());
+            long sum = WorldLayout.PlayerSum(number, player.Uid, player.Data);
+            Change("insert into mf_player(playerid, sum) values($1,$2)", number, sum);
+            total = unchecked(total + sum);
+            return;
+        }
+        foreach (var (number, old) in rows)
+        {
+            total = unchecked(total - old);
+            if (player.Data == null)
+            {
+                Change("delete from playerdata where playerid=$1", number);
+                Change("delete from mf_player where playerid=$1", number);
+                continue;
+            }
+            long sum = WorldLayout.PlayerSum(number, player.Uid, player.Data);
+            Change("update playerdata set data=$2 where playerid=$1", number, player.Data);
+            Change("update mf_player set sum=$2 where playerid=$1", number, sum);
+            total = unchecked(total + sum);
+        }
+    }
+
+    void Write(GameCall game, ref long total)
+    {
+        long old = Convert.ToInt64(Command("select game from mf_state").ExecuteScalar());
+        long sum = WorldLayout.Sum("gamedata", 1, game.Data);
+        Change("update mf_state set writer=1, game=$1", sum);
+        Change("insert or replace into gamedata(savegameid, data) values(1,$1)", game.Data);
+        total = unchecked(total + sum - old);
+    }
+}

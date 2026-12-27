@@ -10,8 +10,11 @@ internal enum Verdict
 {
     Sound,
     Damaged,
-    /// <summary>The world file is sound, but the log beside it belongs to another copy.</summary>
-    ForeignLog,
+    /// <summary>
+    /// The world file by itself is sound, but not together with the log beside it. That one belongs to another copy, or is damaged itself; then it still
+    /// holds what was saved last.
+    /// </summary>
+    BadLog,
     UnknownFormat,
     /// <summary>It can't be read right now: in use, not allowed, missing, or the disk doesn't answer. That says nothing about the world.</summary>
     Unavailable
@@ -99,7 +102,7 @@ internal static class WorldCheck
             // "immutable" makes SQLite read the world file as if there were no log.
             string alone = new UriBuilder("file", "") { Path = Escaped(path), Query = "immutable=1" }.Uri.AbsoluteUri;
             using var connection = Open(path, alone, SqliteOpenMode.ReadOnly, 5);
-            if (Check(connection).Verdict == Verdict.Sound) return result with { Verdict = Verdict.ForeignLog };
+            if (Check(connection).Verdict == Verdict.Sound) return result with { Verdict = Verdict.BadLog };
         }
         catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { }
         return result;
