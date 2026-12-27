@@ -110,4 +110,42 @@ public sealed class SmallWorldRoomTests : IDisposable
         for (int i = 0; i < 3; i++) room.Tick();
         Assert.False(room.GiveUp());
     }
+
+    /// <summary>The player was told that there is little room, and has made some.</summary>
+    [Fact]
+    public void Once_there_is_room_the_reserve_is_made()
+    {
+        free = 200 * MB;
+        using var room = Make();
+        room.Tick();
+        Assert.False(File.Exists(Reserve));
+        free = 20_000 * MB;
+        room.Tick();
+        Assert.True(File.Exists(Reserve));
+    }
+
+    /// <summary>Some disks keep the same block only once. Then giving up the reserve would free next to nothing.</summary>
+    [Fact]
+    public void No_part_of_the_reserve_is_there_twice()
+    {
+        // What a session that was killed has left behind can be anything, also only zeros.
+        File.WriteAllBytes(Reserve, new byte[2 * MB]);
+        using var room = Make();
+        room.Tick();
+        var blocks = File.ReadAllBytes(Reserve).Chunk(4096).Select(Convert.ToHexString).ToList();
+        Assert.Equal(512, blocks.Count);
+        Assert.Equal(512, blocks.Distinct().Count());
+    }
+
+    /// <summary>Some disks only notice at flushing that there is no room. But a flush can fail for other reasons, too.</summary>
+    [Theory]
+    [InlineData(13, 13, null, true)]
+    [InlineData(10, 778, null, true)]
+    [InlineData(10, 1034, 1000L, true)]
+    [InlineData(10, 1290, 1000L, true)]
+    [InlineData(10, 1034, 1L << 40, false)]
+    [InlineData(10, 1034, null, false)]
+    [InlineData(5, 5, 1000L, false)]
+    public void What_a_full_disk_looks_like(int code, int extended, long? free, bool full) =>
+        Assert.Equal(full, WorldStore.IsFull(new Microsoft.Data.Sqlite.SqliteException("", code, extended), () => free));
 }

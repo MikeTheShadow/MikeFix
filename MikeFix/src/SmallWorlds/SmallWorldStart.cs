@@ -148,7 +148,12 @@ internal static class SmallWorldStart
             {
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 var store = WorldStore.Open(path);
-                small = new SmallWorldConnection(store, log, tell, connection => backups?.Invoke(store, connection), room?.Invoke(path));
+                try { small = new SmallWorldConnection(store, log, tell, connection => backups?.Invoke(store, connection), room?.Invoke(path)); }
+                catch
+                {
+                    store.Dispose();
+                    throw;
+                }
                 place.SetValue(database, small);
                 log.Notification("Small world opened: all of it is sound, checked in {0} ms", time.ElapsedMilliseconds);
                 return null;

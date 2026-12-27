@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading;
 
 namespace MikeFix.SmallWorlds;
 
@@ -27,8 +28,11 @@ internal sealed class DiskRoom(string world, Func<long?> room, Action<string> te
         long? free = Free();
         lock (gate)
         {
-            if (!tried && !given && (free is null or >= TooLittle)) Make();
-            tried = true;
+            if (!tried && !given && (free is null or >= TooLittle))
+            {
+                tried = true;
+                Make();
+            }
         }
         if (free is not { } now) return;
         if (now >= Little * 5 / 4) told = false;
@@ -47,15 +51,13 @@ internal sealed class DiskRoom(string world, Func<long?> room, Action<string> te
     {
         try
         {
-            using var stream = new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 0);
-            if (stream.Length == size) return;
-            stream.SetLength(0);
-            // A disk that packs its files would keep no room for zeros.
+            // Also over one that was left behind: after a power cut, it can be empty inside.
+            using var stream = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.None, 0);
             var part = new byte[1 << 20];
-            RandomNumberGenerator.Fill(part);
             for (long left = size; left > 0; left -= part.Length)
             {
-                BitConverter.TryWriteBytes(part, left);
+                // Some disks pack their files, or keep the same block only once. Zeros, or the same again, would keep no room there.
+                RandomNumberGenerator.Fill(part);
                 stream.Write(part, 0, (int)Math.Min(left, part.Length));
             }
             SafeFiles.Flush(stream);
@@ -79,13 +81,21 @@ internal sealed class DiskRoom(string world, Func<long?> room, Action<string> te
 
     bool Remove()
     {
-        try
+        for (int tries = 0; ; tries++)
         {
-            if (!File.Exists(file)) return false;
-            File.Delete(file);
-            return true;
+            try
+            {
+                if (!File.Exists(file)) return false;
+                File.Delete(file);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // On Windows, a virus scanner may be reading it. The game waits meanwhile, so not for long.
+                if (!OperatingSystem.IsWindows() || tries == 10) return false;
+                Thread.Sleep(100);
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>At the end of the session: a world that is deleted later leaves nothing behind, and there is room for closing.</summary>

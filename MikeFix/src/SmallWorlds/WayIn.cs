@@ -32,7 +32,7 @@ internal static class WayIn
             string theirs = Path.GetDirectoryName(typeof(SqliteConnection).Assembly.Location)!, game = Path.Combine(AppContext.BaseDirectory, "Lib");
             // The world is open, so this one is loaded, wherever it was found.
             using var process = Process.GetCurrentProcess();
-            string? loaded = process.Modules.Cast<ProcessModule>().FirstOrDefault(module => module.ModuleName == Native)?.FileName;
+            string? loaded = process.Modules.Cast<ProcessModule>().FirstOrDefault(module => module.ModuleName.Equals(Native, StringComparison.OrdinalIgnoreCase))?.FileName;
             Copy(typeof(WayIn).Assembly.Location, Path.Combine(folder, Program));
             foreach (var name in managed.Append(Native))
             {
@@ -43,8 +43,7 @@ internal static class WayIn
             Write(Path.Combine(folder, Path.ChangeExtension(Program, ".runtimeconfig.json")),
                 """{ "runtimeOptions": { "tfm": "net10.0", "rollForward": "LatestMajor", "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" } } }""");
             string starter = Path.Combine(folder, Starter), known = Path.Combine(folder, Known);
-            Write(starter, Script(Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"))));
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(starter, File.GetUnixFileMode(starter) | UnixFileMode.UserExecute);
+            Write(starter, Script(Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"))), true);
             var worlds = File.Exists(known) ? File.ReadAllLines(known) : [];
             if (!worlds.Contains(world)) Write(known, string.Join('\n', worlds.Append(world)) + "\n");
             return starter;
@@ -57,21 +56,71 @@ internal static class WayIn
         }
     }
 
+    /// <summary>
+    /// It doesn't go into its own folder, because a player may give paths from where they are. The window stays open if something went wrong, but only without
+    /// arguments: a script of an admin must not wait.
+    /// </summary>
     /// <param name="dotnet">What runs the game now. If that is gone, any other will do</param>
-    public static string Script(string dotnet) => OperatingSystem.IsWindows()
-        ? $"@echo off\r\nchcp 65001 >nul\r\ncd /d \"%~dp0\"\r\nset \"dotnet={dotnet.Replace("%", "%%")}\"\r\nif not exist \"%dotnet%\" set \"dotnet=dotnet\"\r\n\"%dotnet%\" {Program} %*\r\npause\r\n"
-        : $"#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 2\ndotnet='{dotnet.Replace("'", "'\\''")}'\n[ -x \"$dotnet\" ] || dotnet=dotnet\nexec \"$dotnet\" {Program} \"$@\"\n";
+    public static string Script(string dotnet) => OperatingSystem.IsWindows() ? ForWindows(dotnet) : ForOthers(dotnet);
+
+    public static string ForWindows(string dotnet) => string.Join("\r\n",
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        "chcp 65001 >nul",
+        $"set \"dotnet={dotnet.Replace("%", "%%")}\"",
+        "if not exist \"%dotnet%\" set \"dotnet=%ProgramFiles%\\dotnet\\dotnet.exe\"",
+        "if not exist \"%dotnet%\" set \"dotnet=dotnet\"",
+        $"\"%dotnet%\" \"%~dp0{Program}\" %*",
+        "set \"code=%errorlevel%\"",
+        $"if \"%code%\"==\"9009\" echo {Missing}",
+        "if \"%~1\"==\"\" pause",
+        "exit /b %code%", "");
+
+    public static string ForOthers(string dotnet) => string.Join('\n',
+        "#!/bin/sh",
+        "here=$(dirname -- \"$0\")",
+        $"dotnet='{dotnet.Replace("'", "'\\''")}'",
+        "for other in \"$(command -v dotnet)\" /usr/local/share/dotnet/dotnet /usr/share/dotnet/dotnet /opt/homebrew/bin/dotnet \"$HOME/.dotnet/dotnet\"; do",
+        "  [ -x \"$dotnet\" ] && break",
+        "  dotnet=$other",
+        "done",
+        "if [ -x \"$dotnet\" ]; then",
+        $"  \"$dotnet\" \"${{here%/}}/{Program}\" \"$@\"",
+        "  code=$?",
+        "else",
+        $"  echo \"{Missing}\"",
+        "  code=2",
+        "fi",
+        "if [ $code -ne 0 ] && [ $# -eq 0 ] && [ -t 0 ]; then",
+        "  echo \"Press Enter to close this.\"",
+        "  read -r _",
+        "fi",
+        "exit $code", "");
+
+    const string Missing = ".NET 10 was not found. The game needs it as well. Get the runtime from https://dotnet.microsoft.com/download and start this again.";
 
     static void Copy(string from, string to) => Write(to, File.ReadAllBytes(from));
 
-    static void Write(string file, string text) => Write(file, Encoding.UTF8.GetBytes(text));
+    static void Write(string file, string text, bool program = false) => Write(file, Encoding.UTF8.GetBytes(text), program);
 
     /// <summary>Not again and again: the program may be running, and then Windows doesn't let its files be replaced.</summary>
-    static void Write(string file, byte[] content)
+    /// <param name="program">If it is to be started. On a server, an admin is often another user than the game</param>
+    static void Write(string file, byte[] content, bool program = false)
     {
         if (File.Exists(file) && File.ReadAllBytes(file).AsSpan().SequenceEqual(content)) return;
         File.WriteAllBytes(file + SafeFiles.Unfinished, content);
         SafeFiles.Flush(file + SafeFiles.Unfinished);
+        if (program && !OperatingSystem.IsWindows())
+        {
+            var mode = File.GetUnixFileMode(file + SafeFiles.Unfinished);
+            foreach (var (read, start) in new[] { (UnixFileMode.UserRead, UnixFileMode.UserExecute), (UnixFileMode.GroupRead, UnixFileMode.GroupExecute), (UnixFileMode.OtherRead, UnixFileMode.OtherExecute) })
+            {
+                if (mode.HasFlag(read)) mode |= start;
+            }
+            // Some disks know no such rights. Then it can still be started with sh.
+            try { File.SetUnixFileMode(file + SafeFiles.Unfinished, mode); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
         SafeFiles.Replace(file + SafeFiles.Unfinished, file);
     }
 }

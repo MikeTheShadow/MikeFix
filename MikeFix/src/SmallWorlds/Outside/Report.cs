@@ -40,10 +40,10 @@ internal sealed record Report(string World, Result Whole, Result? Alone)
     }
 
     /// <summary>How many backups there are, and the newest one that is sound now.</summary>
-    /// <param name="standard">Where they are if the player hasn't chosen a folder</param>
-    public static IEnumerable<string> Backups(string world, string standard)
+    /// <param name="standards">Where they are if the player hasn't chosen a folder</param>
+    public static IEnumerable<string> Backups(string world, params string[] standards)
     {
-        var all = BackupFolders.Of(world, standard);
+        var all = BackupFolders.Of(world, standards);
         if (all.Count == 0) yield break;
         yield return $"{all.Count} {(all.Count == 1 ? "backup" : "backups")} by MikeFix";
         int damaged = 0;

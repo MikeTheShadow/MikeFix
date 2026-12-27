@@ -573,7 +573,10 @@ internal static class Exchange
         }
     }
 
-    /// <summary>So that the program doesn't do this twice at the same time.</summary>
+    /// <summary>
+    /// Held by whoever works on a world: this program, or the game as long as the world is open. A server that hangs would otherwise write its old state over
+    /// what the one started after it has saved. If a program is killed, the system lets go of it.
+    /// </summary>
     public static IDisposable Alone(string world)
     {
         world = SafeFiles.Real(world);
@@ -588,7 +591,7 @@ internal static class Exchange
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                throw new IOException($"The program is already at work on {Path.GetFileName(world)}, or can't write beside it: {e.Message}", e);
+                throw new IOException($"{Path.GetFileName(world)} is in use by the game, a server or another start of this program, or nothing can be written beside it: {e.Message}", e);
             }
             // The one before may have deleted it since it was opened here. Then the next one would get a new file, and both would be at work.
             if (HasName(file, name)) return new Lone(file, name);
@@ -613,6 +616,7 @@ internal static class Exchange
     {
         public void Dispose()
         {
+            if (file.SafeFileHandle.IsClosed) return;
             // Before the lock is gone. Whoever has opened it already finds out that it has no name any more.
             if (!OperatingSystem.IsWindows() && HasName(file, name)) File.Delete(name);
             file.Dispose();

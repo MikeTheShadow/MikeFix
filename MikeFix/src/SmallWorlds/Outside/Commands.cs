@@ -5,8 +5,13 @@ using System.Linq;
 namespace MikeFix.SmallWorlds.Outside;
 
 /// <summary>What a player can ask for. Each says what it is going to do, and does it only after a yes.</summary>
-internal sealed class Commands(TextReader input, TextWriter output, bool yes)
+/// <param name="program">The folder of the program, if it is known. In the data folder, the backups are beside it</param>
+internal sealed class Commands(TextReader input, TextWriter output, bool yes, string? program = null)
 {
+    /// <summary>Beside the world, as in the data folder, and beside the program: a server can have its world anywhere.</summary>
+    public string[] Standards(string world) =>
+        [Report.StandardBackups(world), .. program == null ? (string[])[] : [Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(program))) ?? "", "Backups", "MikeFix")]];
+
     public const int Good = 0, NotSound = 1, CouldNot = 2;
 
     public int Check(string world) => Check(world, out _);
@@ -17,7 +22,7 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         if (File.Exists(SafeFiles.Real(world) + Exchange.Note)) return Say($"Another world was being put in the place of {Path.GetFileName(world)}, and that was cut off. Use finish", NotSound);
         var report = Report.Of(world);
         foreach (var line in report.Lines()) output.WriteLine(line);
-        foreach (var line in Report.Backups(world, Report.StandardBackups(world))) output.WriteLine(line);
+        foreach (var line in Report.Backups(world, Standards(world))) output.WriteLine(line);
         verdict = report.Whole.Verdict;
         return verdict switch
         {
@@ -60,7 +65,10 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         else
         {
             output.WriteLine($"{log} holds what was saved last. {(loss.Kept == 0 ? "None of it" : $"The first {loss.Kept} saves of it")} can be used; the rest, {Report.Readable(loss.Bytes)}, is left out.");
-            output.WriteLine($"The world is then as it was at some time before {File.GetLastWriteTime(world + "-wal"):yyyy-MM-dd HH:mm}. If you have a newer backup, that is the better choice.");
+            // Of the world file: when the log was folded last. So that is what is there without the log.
+            var from = File.GetLastWriteTime(world);
+            string when = loss.Kept == 0 ? $"at {from:yyyy-MM-dd HH:mm}" : $"at some time between {from:yyyy-MM-dd HH:mm} and {File.GetLastWriteTime(world + "-wal"):yyyy-MM-dd HH:mm}";
+            output.WriteLine($"The world is then as it was {when}. A backup made after {(loss.Kept == 0 ? $"{from:yyyy-MM-dd HH:mm}" : "that")} is the better choice.");
         }
     });
 
@@ -105,7 +113,12 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         finally
         {
             // If anything is still there, it wasn't used.
-            if (!File.Exists(world + Exchange.Note)) Exchange.RemovePrepared(world);
+            try
+            {
+                if (!File.Exists(world + Exchange.Note)) Exchange.RemovePrepared(world);
+            }
+            // The next start takes it away.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

@@ -25,7 +25,10 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     readonly DiskRoom? room;
     Timer? upkeep;
     int busy;
-    volatile bool toldNoBackup;
+    volatile bool toldNoBackup, closing;
+
+    /// <summary>What is free on the disk of a folder.</summary>
+    internal System.Func<string, long?> Free = SafeFiles.FreeSpace;
 
     /// <param name="tell">Tells all players something, after so many milliseconds</param>
     /// <param name="backups">What makes backups while the world is open, if anything does</param>
@@ -56,10 +59,10 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         if (Interlocked.Exchange(ref busy, 1) != 0) return;
         try
         {
-            room?.Tick();
-            store.Retry();
-            if (store.LogSize > WorldStore.FoldAbove) store.Fold();
-            backups?.Tick();
+            if (!closing) room?.Tick();
+            if (!closing) store.Retry();
+            if (!closing && store.LogSize > WorldStore.FoldAbove) store.Fold();
+            if (!closing) backups?.Tick();
         }
         catch (ObjectDisposedException) { }
         catch (Exception e)
@@ -76,6 +79,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     /// <summary>The end of the session: the last saves, and one complete file.</summary>
     public void Dispose()
     {
+        closing = true;
         upkeep?.Dispose();
         backups?.Stop();
         // Room for the last saves.
@@ -84,6 +88,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         string keep = whole || store.LogSize == 0 ? "" : $" Keep {Path.GetFileName(store.Path)}-wal beside it: it holds the newest part.";
         if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them.{1}", store.Unsaved, keep);
         else if (whole) log.Notification("The small world is saved and closed");
+        else if (store.State == SmallWorlds.Trouble.Stopped) log.Fatal("The world file is damaged, and what was changed after that was found is not saved.{0}", keep);
         else log.Warning("The small world is saved, but its log could not be folded ({0}).{1}", store.State, keep);
     }
 
@@ -175,7 +180,11 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     {
         try
         {
-            store.CopyTo(Path.Combine(GamePaths.Backups, backupFilename));
+            string file = Path.Combine(GamePaths.Backups, backupFilename);
+            // It would fill the disk otherwise, and then the server has to stop.
+            long need = new FileInfo(store.Path).Length + store.LogSize + Backups.RoomToLeave;
+            if (Free(Path.GetDirectoryName(file)!) is { } free && free < need) throw new IOException($"there is not enough room for it: {need >> 20} MB are needed, {free >> 20} MB are free");
+            store.CopyTo(file, () => closing);
         }
         catch (Exception e)
         {

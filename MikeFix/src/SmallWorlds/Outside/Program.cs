@@ -57,17 +57,24 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Do(List<string> words, bool yes)
     {
-        var commands = new Commands(Console.In, Console.Out, yes);
-        if (words.Count == 0) return new Menu(Console.In, Console.Out, AppContext.BaseDirectory).Show();
-        return words[0] switch
+        var commands = new Commands(Console.In, Console.Out, yes, AppContext.BaseDirectory);
+        try
         {
-            "check" => commands.Check(words[1]),
-            "restore" => commands.Restore(words[1], words[2]),
-            "without-rest" => commands.WithoutRest(words[1]),
-            "rescue" => commands.Rescue(words[1], words[2]),
-            "to-normal" => commands.ToNormal(words[1]),
-            _ => commands.Finish(words[1])
-        };
+            if (words.Count == 0) return new Menu(Console.In, Console.Out, AppContext.BaseDirectory).Show();
+            return words[0] switch
+            {
+                "check" => commands.Check(words[1]),
+                "restore" => commands.Restore(words[1], words[2]),
+                "without-rest" => commands.WithoutRest(words[1]),
+                "rescue" => commands.Rescue(words[1], words[2]),
+                "to-normal" => commands.ToNormal(words[1]),
+                _ => commands.Finish(words[1])
+            };
+        }
+        catch (Exception e) when (e is Microsoft.Data.Sqlite.SqliteException or WorldDamagedException)
+        {
+            return Say("That didn't work: " + e.Message, 2);
+        }
     }
 
     static int Say(string text, int code)

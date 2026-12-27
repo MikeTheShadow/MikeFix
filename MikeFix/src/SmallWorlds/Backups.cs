@@ -103,12 +103,13 @@ internal static class BackupFolders
     /// All backups of a world, also of its copies elsewhere, the newest first. Works as well if the world can't be read any more. In one folder their numbers
     /// say which is newer; only between folders it is the time.
     /// </summary>
-    public static IReadOnlyList<Backup> Of(string world, string standard)
+    /// <param name="standards">Where they are if no folder was chosen. The chosen ones are written down there</param>
+    public static IReadOnlyList<Backup> Of(string world, params string[] standards)
     {
         world = SafeFiles.Real(world);
         string? number = NumberOf(world) is { } bytes ? Short(bytes) : null;
         var found = new List<List<Backup>>();
-        foreach (var root in Lines(Path.Combine(standard, Known)).Append(standard).Distinct(Paths))
+        foreach (var root in standards.SelectMany(standard => Lines(Path.Combine(standard, Known)).Append(standard)).Distinct(Paths))
         {
             try
             {
@@ -165,7 +166,8 @@ internal static class BackupFolders
 /// <param name="warn">Told when there is no backup, and why</param>
 internal sealed class Backups(WorldStore store, BackupSettings settings, string standard, Func<long> clock, Func<DateTime> now, Action<string> warn, Action<string> note)
 {
-    const long AfterStart = 60_000, Pause = 2_000, LongestWait = 30_000, RoomToLeave = 512L << 20, TooLong = 3_600_000;
+    public const long RoomToLeave = 512L << 20;
+    const long AfterStart = 60_000, Pause = 2_000, LongestWait = 30_000, TooLong = 3_600_000;
 
     long due = clock() + AfterStart, wanted = -1, saved = -1, own, started;
     bool compared, othersWrite, toldTooLong;

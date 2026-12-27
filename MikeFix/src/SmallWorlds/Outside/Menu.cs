@@ -11,9 +11,9 @@ namespace MikeFix.SmallWorlds.Outside;
 /// <param name="program">The folder of the program. In the data folder, the worlds are beside it</param>
 internal sealed class Menu(TextReader input, TextWriter output, string program)
 {
-    readonly Commands commands = new(input, output, false);
+    readonly Commands commands = new(input, output, false, program);
 
-    string Data => Path.GetDirectoryName(Path.GetFullPath(program).TrimEnd(Path.DirectorySeparatorChar)) ?? "";
+    string Data => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(program))) ?? "";
 
     public int Show()
     {
@@ -63,13 +63,20 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
         var restore = ("put a backup, or an old world that was kept, in its place", (Action)(() => WithCopy(world, copy => commands.Restore(world, copy))));
         var normal = ("make it a normal world again, which opens without MikeFix", (Action)(() => commands.ToNormal(world)));
         commands.Check(world, out var verdict);
+        if (verdict == Verdict.Unavailable && File.Exists(world))
+        {
+            output.WriteLine("That says nothing about the world itself. Close the game or the server, and look at who may read and change the file.");
+            output.WriteLine("If the disk is broken: each backup is a complete world, and can be copied to another disk.");
+        }
         return verdict switch
         {
             Verdict.Sound => [normal, restore],
             Verdict.DamagedLog or Verdict.BadLog => [("leave out the part of the log that can't be used", () => commands.WithoutRest(world)), restore],
             Verdict.Damaged => [("replace only the damaged records, from a backup that still has them", () => WithCopy(world, copy => commands.Rescue(world, copy))), restore],
-            // Another format, in use, or no world at all.
-            _ => File.Exists(world) ? [restore] : []
+            // A backup would only take something away from a world that may well be sound.
+            Verdict.Unavailable when File.Exists(world) => [("look again", () => { })],
+            // From a later version of MikeFix, or no world at all.
+            _ => []
         };
     }
 
@@ -89,7 +96,7 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
     List<(string text, string file)> Copies(string world)
     {
         world = SafeFiles.Real(world);
-        var copies = BackupFolders.Of(world, Path.Combine(Data, "Backups", "MikeFix")).Concat(BackupFolders.Of(world, Report.StandardBackups(world))).DistinctBy(backup => backup.File)
+        var copies = BackupFolders.Of(world, commands.Standards(world))
             .Select(backup => ($"backup from {backup.Name.Written:yyyy-MM-dd HH:mm}, {Report.Readable(Report.Size(backup.File))}", backup.File)).ToList();
         string name = Path.GetFileName(world);
         foreach (var file in Directory.GetFiles(Path.GetDirectoryName(world)!, name + ".*").Where(file => Regex.IsMatch(Path.GetFileName(file)[name.Length..], @"^\.[a-z-]+-\d+$")).OrderByDescending(File.GetLastWriteTimeUtc))
@@ -105,13 +112,15 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
         string known = Path.Combine(program, WayIn.Known), saves = Path.Combine(Data, "Saves");
         var all = Directory.Exists(saves) ? Directory.GetFiles(saves, "*.vcdbs").Order(StringComparer.OrdinalIgnoreCase).ToList() : [];
         if (File.Exists(known)) all.AddRange(File.ReadAllLines(known).Where(line => line.Length > 0));
-        return [.. all.Distinct().Where(world => File.Exists(world + Exchange.Note) || File.Exists(world) && !IsNormal(world))];
+        return [.. all.Distinct().Where(world => File.Exists(SafeFiles.Real(world) + Exchange.Note) || File.Exists(world) && !IsNormal(world))];
     }
 
+    /// <summary>The log of a normal world can make a small one look normal. The game asks in the same way.</summary>
     static bool IsNormal(string world)
     {
         try
         {
+            if (WorldCheck.IsSmallWithoutLog(world)) return false;
             using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
             return !WorldCheck.IsSmall(connection);
         }
@@ -135,12 +144,20 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
 
     string? Pick(List<string> all, string answer) => Pick<string>(all, answer) ?? Path_(answer);
 
-    /// <summary>Dragged into the window, a path often comes in quotes.</summary>
-    static string? Path_(string answer) => answer.Trim('"', '\'') is var file && File.Exists(file) ? Path.GetFullPath(file) : null;
+    /// <summary>Dragged into the window, a path often comes in quotes, or with a backslash before each space. While something is cut off, there may be no world.</summary>
+    static string? Path_(string answer)
+    {
+        string file = answer.Trim('"', '\'');
+        foreach (var each in OperatingSystem.IsWindows() ? [file] : new[] { file, Regex.Replace(file, @"\\(.)", "$1") })
+        {
+            if (File.Exists(each) || File.Exists(SafeFiles.Real(each) + Exchange.Note)) return Path.GetFullPath(each);
+        }
+        return null;
+    }
 
     void Safely(Action work)
     {
         try { work(); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { output.WriteLine($"That didn't work: {e.Message}"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException or WorldDamagedException) { output.WriteLine($"That didn't work: {e.Message}"); }
     }
 }

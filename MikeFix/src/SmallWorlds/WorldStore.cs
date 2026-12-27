@@ -66,6 +66,8 @@ internal sealed class WorldStore : IDisposable
 
     public string Path { get; }
 
+    readonly IDisposable alone;
+
     public Trouble State
     {
         get { lock (gate) return Current; }
@@ -73,9 +75,10 @@ internal sealed class WorldStore : IDisposable
 
     Trouble Current => writing == Trouble.Stopped ? writing : reading == Trouble.Damaged ? reading : disk == Trouble.Full ? disk : writing;
 
-    WorldStore(string path, SqliteConnection connection, Func<long>? clock)
+    WorldStore(string path, IDisposable alone, SqliteConnection connection, Func<long>? clock)
     {
         Path = path;
+        this.alone = alone;
         this.connection = connection;
         this.clock = clock ?? (() => Environment.TickCount64);
         // First of all: the next step already changes the file.
@@ -97,15 +100,18 @@ internal sealed class WorldStore : IDisposable
             // SQLite would apply what is left of another world to the new one.
             if (File.Exists(file)) throw new IOException($"{file} exists already");
         }
-        var connection = WorldCheck.Open(path, SqliteOpenMode.ReadWriteCreate, 1);
+        var alone = Exchange.Alone(path);
+        SqliteConnection? connection = null;
         try
         {
+            connection = WorldCheck.Open(path, SqliteOpenMode.ReadWriteCreate, 1);
             WorldLayout.Create(connection);
-            return new WorldStore(path, connection, clock);
+            return new WorldStore(path, alone, connection, clock);
         }
         catch
         {
-            connection.Dispose();
+            connection?.Dispose();
+            alone.Dispose();
             throw;
         }
     }
@@ -114,9 +120,11 @@ internal sealed class WorldStore : IDisposable
     public static WorldStore Open(string path, Func<long>? clock = null)
     {
         SqliteConnection? connection = null;
+        IDisposable? alone = null;
         try
         {
             path = SafeFiles.Real(path);
+            alone = Exchange.Alone(path);
             connection = WorldCheck.Open(path, SqliteOpenMode.ReadWrite, 1);
             var result = WorldCheck.Check(connection);
             // Looks at the log separately, too.
@@ -125,12 +133,13 @@ internal sealed class WorldStore : IDisposable
             if (result.Verdict != Verdict.Sound) throw new WorldRefusedException(result);
             // SQLite opens a file that may not be changed without a word, and would only fail at the first save.
             if (raw.sqlite3_db_readonly(connection.Handle!, "main") != 0) throw new UnauthorizedAccessException($"{path} is read-only");
-            using (var alone = connection.BeginTransaction(deferred: false)) WorldLog.WriteAgain(path);
-            return new WorldStore(path, connection, clock);
+            using (var writing = connection.BeginTransaction(deferred: false)) WorldLog.WriteAgain(path);
+            return new WorldStore(path, alone, connection, clock);
         }
         catch (Exception e)
         {
             connection?.Dispose();
+            alone?.Dispose();
             if (WorldCheck.IsUnavailable(e)) throw new WorldRefusedException(new(Verdict.Unavailable, [e.Message]));
             throw;
         }
@@ -146,6 +155,7 @@ internal sealed class WorldStore : IDisposable
             foreach (var command in commands.Values) command.Dispose();
             commands.Clear();
             connection.Dispose();
+            alone.Dispose();
         }
     }
 
@@ -362,7 +372,8 @@ internal sealed class WorldStore : IDisposable
         lock (folding)
         {
             if (!Locked(() => MayFold)) throw new IOException("The world can't be copied right now: saves are waiting, or it is damaged");
-            CopyChecked(Path, target, stop);
+            // When there is trouble, the room it takes may be needed for the last saves.
+            CopyChecked(Path, target, () => stop?.Invoke() == true || Current != Trouble.None);
         }
     }
 
@@ -496,7 +507,8 @@ internal sealed class WorldStore : IDisposable
             (Trouble trouble, string why) next;
             lock (gate)
             {
-                if (telling || !news.TryDequeue(out next)) return;
+                // Without anybody who listens, it is kept for later.
+                if (telling || Changed == null || !news.TryDequeue(out next)) return;
                 telling = true;
             }
             try { Changed?.Invoke(next.trouble, next.why); }
@@ -753,12 +765,7 @@ internal sealed class WorldStore : IDisposable
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
             {
                 lastTry = clock();
-                if (MakeRoom != null && disk != Trouble.Full && IsFull(e))
-                {
-                    bool more = MakeRoom();
-                    Set(ref disk, Trouble.Full, e.Message);
-                    if (more) continue;
-                }
+                if (IsFull(e, () => SafeFiles.FreeSpace(System.IO.Path.GetDirectoryName(Path)!)) && WasFull(e.Message)) continue;
                 if (writing == Trouble.None)
                 {
                     waitingSince = lastTry;
@@ -777,8 +784,23 @@ internal sealed class WorldStore : IDisposable
         Set(ref writing, Trouble.None, "Everything is saved again");
     }
 
-    /// <summary>A limit for one user looks like a write that failed. If it was something else, stopping is right as well.</summary>
-    static bool IsFull(Exception e) => e is SqliteException { SqliteErrorCode: raw.SQLITE_FULL } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_WRITE or raw.SQLITE_IOERR_SHMSIZE };
+    /// <returns>If there is room now, so that trying again makes sense</returns>
+    internal bool WasFull(string why)
+    {
+        if (MakeRoom == null || madeRoom) return false;
+        madeRoom = MakeRoom();
+        Set(ref disk, Trouble.Full, why);
+        return madeRoom;
+    }
+
+    bool madeRoom;
+
+    /// <summary>
+    /// A limit for one user looks like a write that failed. If it was something else, stopping is right as well. Some disks only notice at flushing that they
+    /// are full; but that can also fail for a moment, so then it depends on what is free.
+    /// </summary>
+    internal static bool IsFull(Exception e, Func<long?> free) => e is SqliteException { SqliteErrorCode: raw.SQLITE_FULL } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_WRITE or raw.SQLITE_IOERR_SHMSIZE }
+        || e is SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_FSYNC or raw.SQLITE_IOERR_DIR_FSYNC } && free() is < 64L << 20;
 
     void Write(Call call)
     {

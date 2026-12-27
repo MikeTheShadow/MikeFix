@@ -156,6 +156,8 @@ internal static class SafeFiles
     /// <summary>What is free on the disk of this folder. Null if the system can't say, as for some folders in a network.</summary>
     public static long? FreeSpace(string folder)
     {
+        // There, .NET only knows drives with a letter, not a disk that is shown as a folder, and no folders in a network.
+        if (OperatingSystem.IsWindows()) return GetDiskFreeSpaceExW(folder, out ulong free, out _, out _) ? (long)Math.Min(free, long.MaxValue) : null;
         try { return new DriveInfo(folder).AvailableFreeSpace; }
         catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { return null; }
     }
@@ -187,5 +189,6 @@ internal static class SafeFiles
     [DllImport("libc", SetLastError = true)] static extern int fcntl(int handle, int command);
     [DllImport("libc")] static extern int close(int handle);
     [DllImport("kernel32", SetLastError = true)] static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle file);
+    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetDiskFreeSpaceExW(string folder, out ulong free, out ulong size, out ulong freeForAll);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, int flags);
 }

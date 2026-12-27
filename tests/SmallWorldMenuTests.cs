@@ -234,4 +234,140 @@ public sealed class SmallWorldMenuTests : IDisposable
         Assert.Null(WayIn.Make(program, world, warnings.Add));
         Assert.Contains(program, Assert.Single(warnings));
     }
+
+    // ---- what can lead to the wrong choice
+
+    /// <summary>The world is sound. A backup would only take something away.</summary>
+    [Fact]
+    public void For_a_world_that_needs_a_newer_version_nothing_is_offered()
+    {
+        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_state set format=99, writer=0");
+        string text = Show("1", "", "");
+        Assert.Contains("format 99", text);
+        Assert.DoesNotContain("backup, or", text);
+    }
+
+    [Fact]
+    public void A_world_that_does_not_exist_any_more_or_can_not_be_read_gets_no_backup()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        File.SetUnixFileMode(world, UnixFileMode.None);
+        string text = Show("1", "", "");
+        Assert.Contains("look again", text);
+        Assert.DoesNotContain("backup, or", text);
+    }
+
+    /// <summary>With the log of a normal world beside it, it looks like one. The game refuses it, so there has to be help here.</summary>
+    [Fact]
+    public void A_small_world_behind_the_log_of_a_normal_one_is_listed()
+    {
+        string normal = files.At("normal");
+        using (var game = WorldCheck.Open(normal, Microsoft.Data.Sqlite.SqliteOpenMode.ReadWriteCreate))
+        {
+            foreach (var sql in new[] { "pragma journal_mode=wal", "create table chunk(position integer primary key, data blob)", "insert into chunk values(1, randomblob(200000))" }) SmallWorldFiles.Run(game, sql);
+        }
+        File.Copy(normal + "-wal", world + "-wal");
+        string text = Show("1", "1", "yes", "", "");
+        Assert.Contains("1  my world", text);
+        Assert.DoesNotContain("is a normal world", text);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+        Assert.Contains("1  my world", text);
+    }
+
+    /// <summary>The world file is from two o'clock, the log from seven, and its damage right at the beginning. A backup from six is much better.</summary>
+    [Fact]
+    public void It_says_from_when_the_world_is_without_the_rest_of_the_log()
+    {
+        using (var store = WorldStore.Open(world)) for (int i = 0; i < 5; i++) store.Save(RecordKind.Chunk, [(i, SmallWorldFiles.Bytes(i, 9000))]);
+        SmallWorldFiles.Flip(world + "-wal", 32 + 24 + 100);
+        File.SetLastWriteTime(world, new(2026, 5, 6, 14, 0, 0));
+        File.SetLastWriteTime(world + "-wal", new(2026, 5, 6, 19, 0, 0));
+        string text = Show("1", "1", "no", "", "");
+        Assert.Contains("as it was at 2026-05-06 14:00", text);
+        Assert.Contains("made after 2026-05-06 14:00", text);
+    }
+
+    /// <summary>A server can have its world anywhere, and its backups are in the data folder all the same.</summary>
+    [Fact]
+    public void Backups_are_found_wherever_the_world_is()
+    {
+        Backup(new(2026, 12, 25, 8, 0, 0));
+        string elsewhere = Path.Combine(Directory.CreateDirectory(files.At("srv/worlds/one")).FullName, "server.vcdbs");
+        File.Move(world, elsewhere);
+        string text = Show(elsewhere, "", "");
+        Assert.Contains("1 backup by MikeFix", text);
+    }
+
+    [Fact]
+    public void What_was_cut_off_is_found_without_the_world_and_through_a_link()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using (var store = WorldStore.Open(world)) store.CopyTo(world + Exchange.New);
+        int step = 0;
+        Assert.Throws<InvalidOperationException>(() => Exchange.Put(world, "before-restore", () =>
+        {
+            if (step++ == 6) throw new InvalidOperationException();
+        }));
+        string elsewhere = Directory.CreateDirectory(files.At("else where")).FullName;
+        foreach (var file in Directory.GetFiles(saves)) File.Move(file, Path.Combine(elsewhere, Path.GetFileName(file)));
+        string real = Path.Combine(elsewhere, "my world.vcdbs");
+        File.CreateSymbolicLink(world, real);
+        File.Delete(real);
+        Assert.Contains("1  my world", Show(""));
+        // As a terminal writes it when a file is dragged into it.
+        string text = Show(real.Replace(" ", "\\ "), "1", "", "");
+        Assert.Contains("cut off", text);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(real).Verdict);
+    }
+
+    // ---- the starter
+
+    (int code, string text) Start(string starter, string folder, string? input, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("/bin/sh") { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add(starter);
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        start.Environment.Clear();
+        start.Environment["HOME"] = files.At("nobody");
+        start.Environment["PATH"] = "/usr/bin:/bin";
+        using var process = Process.Start(start)!;
+        Task<string> output = process.StandardOutput.ReadToEndAsync(), errors = process.StandardError.ReadToEndAsync();
+        process.StandardInput.Write(input);
+        process.StandardInput.Close();
+        Assert.True(process.WaitForExit(30_000));
+        return (process.ExitCode, output.Result + errors.Result);
+    }
+
+    [Fact]
+    public void The_starter_takes_paths_from_where_the_player_is_and_gives_the_answer_on()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        WayIn.Make(program, world, warnings.Add);
+        Assert.Equal(0, Start("../MikeFix/worlds.sh", saves, "", "check", "my world.vcdbs").code);
+        Damage();
+        var (code, text) = Start("../MikeFix/worlds.sh", saves, "", "check", "my world.vcdbs");
+        Assert.True(code == 1, text);
+    }
+
+    [Fact]
+    public void Without_dotnet_the_starter_says_so()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string starter = files.At("starter's.sh");
+        File.WriteAllText(starter, WayIn.Script("/nowhere/it's/dotnet").Replace("/usr/share/dotnet", "/nowhere").Replace("command -v dotnet", "true"));
+        var (code, text) = Start(starter, "/", "");
+        Assert.Equal(2, code);
+        Assert.Contains(".NET 10", text);
+    }
+
+    [Fact]
+    public void Whoever_may_read_the_starter_may_start_it()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string starter = WayIn.Make(program, world, warnings.Add)!;
+        var mode = File.GetUnixFileMode(starter);
+        Assert.Equal(mode.HasFlag(UnixFileMode.GroupRead), mode.HasFlag(UnixFileMode.GroupExecute));
+        Assert.Equal(mode.HasFlag(UnixFileMode.OtherRead), mode.HasFlag(UnixFileMode.OtherExecute));
+        Assert.True(mode.HasFlag(UnixFileMode.UserExecute));
+    }
 }

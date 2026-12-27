@@ -280,7 +280,7 @@ public sealed class SmallWorldFoldingTests : IDisposable
             Assert.True(store.Fold());
             Assert.Throws<IOException>(() => store.CopyTo(Path.Combine(link, "world")));
             store.SavePlayer("a", Bytes(2));
-            Assert.Equal(["world", "world-shm", "world-wal"], Directory.GetFiles(folder).Select(Path.GetFileName).Order());
+            Assert.Equal(["world", "world-shm", "world-wal", "world.mikefix-lock"], Directory.GetFiles(folder).Select(Path.GetFileName).Order());
         }
         using (var store = WorldStore.Open(world)) Assert.Equal(Bytes(2), store.Player("a"));
     }

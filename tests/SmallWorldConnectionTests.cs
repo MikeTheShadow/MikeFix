@@ -481,4 +481,123 @@ public sealed class SmallWorldConnectionTests : IDisposable
         using var database = Opened("link");
         Assert.Contains("real was made", SmallWorldStart.TakeOver(database, "9.99.9", log, (_, _) => { }, out _));
     }
+
+    void Damage(string world, long position)
+    {
+        using var other = SmallWorldFiles.Connect(world);
+        SmallWorldFiles.Run(other, $"update mf_chunk set data=x'00' where position={position}");
+    }
+
+    /// <summary>A server that hangs, and the host starts another one: each would write its own old state over what the other has saved.</summary>
+    [Fact]
+    public void Only_one_has_a_world_open()
+    {
+        string world = files.Make("small");
+        using (var first = WorldStore.Open(world))
+        {
+            var refused = Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world));
+            Assert.Equal(Verdict.Unavailable, refused.Result.Verdict);
+            Assert.Contains("in use", refused.Result.Problems[0]);
+            first.SavePlayer("still here", [1]);
+        }
+        using (var next = WorldStore.Open(world))
+        {
+            Assert.Equal([1], next.Player("still here"));
+            Assert.True(next.Close());
+        }
+        Assert.Equal([world], Directory.GetFiles(files.Folder));
+    }
+
+    [Fact]
+    public void After_damage_nobody_is_told_that_all_is_saved()
+    {
+        string world = files.Make("small");
+        using (var small = new SmallWorldConnection(WorldStore.Open(world), log, (_, _) => { }))
+        {
+            using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_player set sum=5 where playerid=1");
+            Assert.ThrowsAny<Exception>(() => small.SetPlayerData("player1", [1]));
+        }
+        Assert.DoesNotContain(log.All, line => line.Contains("is saved"));
+        Assert.Contains(log.All, line => line.StartsWith("Fatal") && line.Contains("not saved"));
+    }
+
+    /// <summary>Something can go wrong before the server listens. It has to hear of it all the same, because it stops then.</summary>
+    [Fact]
+    public void What_happens_before_anybody_listens_is_told_later()
+    {
+        string world = files.Make("small");
+        using var store = WorldStore.Open(world);
+        Damage(world, 0);
+        Assert.ThrowsAny<Exception>(() => store.Read(RecordKind.Chunk, 0));
+        var heard = new List<Trouble>();
+        store.Changed += (trouble, _) => heard.Add(trouble);
+        store.Retry();
+        Assert.Equal([Trouble.Damaged], heard);
+    }
+
+    /// <summary>The room it takes is needed for the last saves then.</summary>
+    [Fact]
+    public void A_copy_is_given_up_when_there_is_trouble()
+    {
+        string world = files.Make("small");
+        using var store = WorldStore.Open(world);
+        store.Save(RecordKind.Chunk, [.. Enumerable.Range(0, 200).Select(i => (5000L + i, (byte[]?)Bytes(i, 20_000)))]);
+        bool asked = false;
+        var e = Assert.ThrowsAny<Exception>(() => store.CopyTo(files.At("copy"), () =>
+        {
+            if (asked) return false;
+            asked = true;
+            Damage(world, 0);
+            Assert.ThrowsAny<Exception>(() => store.Read(RecordKind.Chunk, 0));
+            return false;
+        }));
+        Assert.True(asked);
+        Assert.IsAssignableFrom<IOException>(e);
+        Assert.Empty(Directory.GetFiles(files.Folder, "copy*"));
+    }
+
+    [Fact]
+    public void Closing_gives_up_a_copy_that_a_player_has_asked_for()
+    {
+        string world = files.Make("small");
+        var small = new SmallWorldConnection(WorldStore.Open(world), log, (_, _) => { });
+        for (int i = 0; i < 40; i++) small.SetChunks([.. Enumerable.Range(0, 20).Select(k => new DbChunk(new ChunkPos(i, k, 5, 0), Bytes(i, 100_000)))]);
+        string copy = files.At("asked for.vcdbs");
+        var making = System.Threading.Tasks.Task.Run(() => small.CreateBackup(copy));
+        Assert.True(System.Threading.SpinWait.SpinUntil(() => new FileInfo(copy + ".unfinished") is { Exists: true, Length: > 1 << 20 }, 10_000));
+        small.Dispose();
+        making.Wait();
+        Assert.False(File.Exists(copy));
+        Assert.Contains(log.All, line => line.Contains("NOT made"));
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
+    /// <summary>A copy that fills the disk would stop the server.</summary>
+    [Fact]
+    public void No_copy_is_begun_without_room_for_it()
+    {
+        using var small = Small("small");
+        small.SetPlayerData("someone", Bytes(1));
+        small.Free = _ => 100 << 20;
+        small.CreateBackup(files.At("asked for.vcdbs"));
+        Assert.False(File.Exists(files.At("asked for.vcdbs")));
+        Assert.Contains(log.All, line => line.Contains("NOT made") && line.Contains("room"));
+        small.Free = _ => null;
+        small.CreateBackup(files.At("asked for.vcdbs"));
+        Assert.True(File.Exists(files.At("asked for.vcdbs")));
+    }
+
+    /// <summary>A virus scanner can hold the reserve for a moment.</summary>
+    [Fact]
+    public void Room_that_could_not_be_made_is_asked_for_again()
+    {
+        string world = files.Make("small");
+        long time = 1_000_000;
+        using var store = WorldStore.Open(world, () => time);
+        int asked = 0;
+        store.MakeRoom = () => ++asked == 3;
+        for (int i = 0; i < 6; i++) store.WasFull("full");
+        Assert.Equal(3, asked);
+        Assert.Equal(Trouble.Full, store.State);
+    }
 }
