@@ -175,3 +175,11 @@ Tests (need the game in `/opt/vintagestory` or `$VINTAGE_STORY`):
     dotnet test tests
 
 `tools/play-log` is a small test mod of its own that writes down frame rate, memory and stutter while playing.
+
+## License
+
+Copyright (C) 2026 MikeTheShadow. MikeFix is free software under the [GNU General Public License, version 3](LICENSE), with an
+[exception](LICENSE-EXCEPTION.txt) that allows combining it with Vintage Story. You can use, change and share it, but if you release
+a mod with this code in it, that mod has to be under the same license, with its source code available. There is no warranty.
+
+Artwork from Vintage Story, such as in the mod icon, belongs to its owners and isn't covered by this license.

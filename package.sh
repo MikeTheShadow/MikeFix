@@ -15,4 +15,5 @@ mkdir -p Releases
 zip_path="$PWD/Releases/mikefix_${version}.zip"
 rm -f "$zip_path"
 (cd "$out" && zip -q -X -r "$zip_path" MikeFix.dll modinfo.json modicon.png assets)
+zip -q -X "$zip_path" LICENSE LICENSE-EXCEPTION.txt
 unzip -l "$zip_path"
