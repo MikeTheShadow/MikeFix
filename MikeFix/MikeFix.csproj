@@ -6,6 +6,10 @@
         <OutputPath>bin\$(Configuration)\Mods\mod</OutputPath>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
+        <!-- For the game it is a library like any other. By itself it is the program for worlds that don't open any more: dotnet MikeFix.dll -->
+        <OutputType>Exe</OutputType>
+        <UseAppHost>false</UseAppHost>
+        <RollForward>LatestMajor</RollForward>
         <RootNamespace>MikeFix</RootNamespace>
         <VINTAGE_STORY Condition="'$(VINTAGE_STORY)' == ''">/opt/vintagestory</VINTAGE_STORY>
     </PropertyGroup>

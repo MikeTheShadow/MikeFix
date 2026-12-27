@@ -47,8 +47,10 @@ internal static class WorldLayout
         }
 
         // Strict, because a number would silently lose its last digits otherwise, and a text could take the place of a number.
-        Run($"create table mf_state(id integer primary key check(id=1), format integer not null, writer integer not null check(writer in (0,1)), total integer not null, game integer not null, lock text not null check(lock='{Lock}')) strict");
-        Run($"insert into mf_state values(1,{Format},0,0,0,'{Lock}')");
+        Run($"create table mf_state(id integer primary key check(id=1), format integer not null, writer integer not null check(writer in (0,1)), total integer not null, game integer not null, world blob not null check(length(world)=16), lock text not null check(lock='{Lock}')) strict");
+        // Copies of a world share this number. The total has a checksum of it from the start.
+        byte[] world = RandomNumberGenerator.GetBytes(16);
+        Run($"insert into mf_state values(1,{Format},0,{Sum("mf_state", 1, world)},0,x'{Convert.ToHexString(world)}','{Lock}')");
         // Without this row the views would be empty instead of locked.
         Run("create trigger mf_lock_state_delete before delete on mf_state begin select raise(abort,'mf_state always has one row'); end");
         Run("create trigger mf_lock_state_insert before insert on mf_state begin select raise(abort,'mf_state always has one row'); end");

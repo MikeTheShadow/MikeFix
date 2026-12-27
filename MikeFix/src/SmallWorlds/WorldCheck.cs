@@ -113,14 +113,21 @@ internal static class WorldCheck
             return Failed(e);
         }
 
+        return CheckWithoutLog(path).Verdict == Verdict.Sound ? result with { Verdict = Verdict.BadLog } : result;
+    }
+
+    /// <summary>Checks the world file as if there were no log beside it.</summary>
+    public static Result CheckWithoutLog(string path)
+    {
         try
         {
-            // "immutable" makes SQLite read the world file as if there were no log.
-            using var connection = OpenSource(WithoutLog(Path.GetFullPath(path)), SqliteOpenMode.ReadOnly, 5);
-            if (Check(connection).Verdict == Verdict.Sound) return result with { Verdict = Verdict.BadLog };
+            using var connection = OpenSource(WithoutLog(SafeFiles.Real(path)), SqliteOpenMode.ReadOnly, 5);
+            return Check(connection);
         }
-        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { }
-        return result;
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return Failed(e);
+        }
     }
 
     /// <summary>For a world file that is sound together with its log, as SQLite reads it.</summary>
@@ -178,12 +185,13 @@ internal static class WorldCheck
                 if (state.GetInt64(0) > WorldLayout.Format) return new(Verdict.UnknownFormat, [$"The world has format {state.GetInt64(0)}, and this version of MikeFix only knows {WorldLayout.Format}"]);
                 if (state.GetInt64(0) != WorldLayout.Format) Problem($"mf_state has the format {state.GetInt64(0)}");
             }
-            foreach (var state in Rows("select writer is 0, total, game, lock from mf_state"))
+            foreach (var state in Rows("select writer is 0, total, game, lock, world from mf_state"))
             {
                 if (state.GetInt64(0) != 1) Problem("mf_state is half written");
                 expected = state.GetInt64(1);
                 game = state.GetInt64(2);
                 if (state.GetString(3) != WorldLayout.Lock) Problem("mf_state is not locked");
+                AddToTotal(WorldLayout.Sum("mf_state", 1, Blob(state, 4)));
                 states++;
             }
             if (states != 1) Problem($"mf_state has {states} rows");

@@ -331,7 +331,7 @@ public sealed class SmallWorldStoreTests : IDisposable
         using (var connection = SmallWorldFiles.Connect(world))
         {
             WorldLayout.Create(connection);
-            long total = 0;
+            long total = (long)SmallWorldFiles.Run(connection, "select total from mf_state")!;
             SmallWorldFiles.Run(connection, "update mf_state set writer=1");
             foreach (var (number, uid) in new[] { (0, "zero"), (4, "twice"), (7, "twice") })
             {
@@ -425,10 +425,12 @@ public sealed class SmallWorldStoreTests : IDisposable
     {
         string world = files.At("world");
         using var store = WorldStore.CreateNew(world);
+        long empty;
+        using (var other = SmallWorldFiles.Connect(world)) empty = (long)SmallWorldFiles.Run(other, "select total from mf_state")!;
         store.SavePlayer("a", Bytes(1));
         using (var other = SmallWorldFiles.Connect(world))
         {
-            SmallWorldFiles.Run(other, "begin immediate; update mf_state set writer=1; delete from playerdata; delete from mf_player; update mf_state set writer=0, total=0; commit");
+            SmallWorldFiles.Run(other, $"begin immediate; update mf_state set writer=1; delete from playerdata; delete from mf_player; update mf_state set writer=0, total={empty}; commit");
         }
         store.SavePlayer("a", null);
         Assert.Equal(Trouble.None, store.State);

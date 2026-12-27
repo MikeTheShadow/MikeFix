@@ -52,8 +52,8 @@ public sealed class SmallWorldLayoutTests : IDisposable
     [InlineData("delete from mf_state")]
     [InlineData("update mf_state set lock='1'")]
     [InlineData("update mf_state set writer=2")]
-    [InlineData("update mf_state set total=total+0.5")]
-    [InlineData("insert or replace into mf_state values(2,1,0,0,0,'needs MikeFix')")]
+    [InlineData("update mf_state set total=0.5")]
+    [InlineData("insert or replace into mf_state values(2,1,0,0,0,zeroblob(16),'needs MikeFix')")]
     [InlineData("insert into mf_list values(1,x'00',1)")]
     public void The_lock_itself_cannot_be_opened_by_mistake(string sql) => Assert.Throws<SqliteException>(() => Run(sql));
 
@@ -171,5 +171,31 @@ public sealed class SmallWorldLayoutTests : IDisposable
     {
         Run(sql);
         Assert.Contains(name, WorldLayout.Unexpected(world, null));
+    }
+
+    /// <summary>Copies of a world share it, other worlds don't, whatever they are called.</summary>
+    [Fact]
+    public void Each_world_has_a_number_of_its_own()
+    {
+        using var files = new SmallWorldFiles();
+        byte[] Number(string world)
+        {
+            using var connection = SmallWorldFiles.Connect(world);
+            return (byte[])SmallWorldFiles.Run(connection, "select world from mf_state")!;
+        }
+        string one = files.Make("one"), other = files.Make("other");
+        Assert.Equal(16, Number(one).Length);
+        Assert.NotEqual(Number(one), Number(other));
+        using (var store = WorldStore.Open(one)) store.CopyTo(files.At("copy"));
+        Assert.Equal(Number(one), Number(files.At("copy")));
+    }
+
+    [Fact]
+    public void Damage_to_the_number_of_a_world_is_found()
+    {
+        using var files = new SmallWorldFiles();
+        string world = files.Make("world");
+        using (var connection = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(connection, "update mf_state set world=zeroblob(16)");
+        Assert.Equal(Verdict.Damaged, WorldCheck.Check(world).Verdict);
     }
 }
