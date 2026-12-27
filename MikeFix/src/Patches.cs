@@ -95,6 +95,12 @@ internal static class Patches
     /// </summary>
     public static bool IsOn(string name) => applied.TryGetValue(name, out var id) && Harmony.GetAllPatchedMethods().ToList().Any(m => Harmony.GetPatchInfo(m)?.Owners.Contains(id) == true);
 
+    /// <summary>
+    /// The same for what only the patches bring back later, maybe hours from now. Until then, a mod that calls UnpatchAll() without an id would remove them,
+    /// unless <see cref="ScopedUnpatchAll"/> limits it.
+    /// </summary>
+    public static bool WillStay(string name) => ScopedUnpatchAll.IsOn && IsOn(name);
+
     /// <summary>For tests.</summary>
     internal static void ForgetAll() => applied.Clear();
 

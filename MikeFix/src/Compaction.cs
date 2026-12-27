@@ -56,9 +56,9 @@ internal static class AssetUnloader
     public static void Run(ICoreClientAPI capi, ILogger log)
     {
         // The game reads shapes and models while this drops their files, and only the patches of that feature read them again if need be.
-        if (!Patches.IsOn(ShapeUnloadingPatch.Name))
+        if (!Patches.WillStay(ShapeUnloadingPatch.Name))
         {
-            log.Notification("Kept the client assets, because {0} is off", ShapeUnloadingPatch.Name);
+            log.Notification("Kept the client assets, because {0} is off", Patches.IsOn(ShapeUnloadingPatch.Name) ? "ScopeGlobalUnpatchAll" : ShapeUnloadingPatch.Name);
             return;
         }
         var categories = new HashSet<string>(MF.Config.ClientAssetCategoriesToUnload ?? []);

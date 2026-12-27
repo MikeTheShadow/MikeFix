@@ -35,6 +35,7 @@ public class RefusedFeatureTests : IDisposable
     {
         MF.Config = new MikeFixConfig();
         RemoveOurs("mikefix"); // what other tests have left
+        ScopedUnpatchAll.Apply(new Harmony(harmony.Id + "-scope")); // not one of the features tested here
     }
 
     public void Dispose()
@@ -110,6 +111,36 @@ public class RefusedFeatureTests : IDisposable
         Assert.NotNull(packet.buffer);
     }
 
+    // What only the patches bring back has to stay if a mod could remove them later.
+
+    [Fact]
+    public void The_join_packet_stays_as_it_is_if_a_mod_could_remove_the_patches_later()
+    {
+        MF.Config.ScopeGlobalUnpatchAll = false;
+        Assert.Empty(Apply(JoinPacketPatch.Name));
+        var (api, packet) = Server();
+        JoinPacketPatch.StoreWhenBuilt(api, log, TimeSpan.Zero);
+        Assert.NotNull(packet.buffer);
+    }
+
+    [Fact]
+    public void Nothing_of_the_client_is_dropped_if_a_mod_could_remove_the_patches_later()
+    {
+        MF.Config.ScopeGlobalUnpatchAll = false;
+        Assert.Empty(Apply(SoundMemoryPatch.Name, ShapeUnloadingPatch.Name, LazyInventoryMeshesPatch.Name));
+        Assert.Equal((false, false), DropSounds());
+        Assert.False(DropsFiles());
+        Assert.True((bool)AccessTools.Method(typeof(LazyInventoryMeshesPatch), "TesselateItemsPrefix").Invoke(null, [5, 0])!);
+    }
+
+    [Fact]
+    public void A_mod_that_removes_all_patches_leaves_ours()
+    {
+        Assert.Empty(Apply(JoinPacketPatch.Name));
+        new Harmony("mikefix-tests-careless").UnpatchAll();
+        Assert.True(Patches.WillStay(JoinPacketPatch.Name));
+    }
+
     // Sounds
 
     static AudioMetaData Sound() => new(new Asset(new AssetLocation("sounds/a.ogg")) { FilePath = "a.ogg" }) { Loaded = 3, Pcm = new byte[10], Channels = 2 };
@@ -129,12 +160,17 @@ public class RefusedFeatureTests : IDisposable
     {
         if (!fits) Change(AccessTools.Method(typeof(LoadedSoundNative), "createSoundSource"));
         Assert.Equal(fits ? [] : [SoundMemoryPatch.Name], Apply(SoundMemoryPatch.Name));
+        Assert.Equal((fits, fits), DropSounds());
+    }
+
+    static (bool Unused, bool Menu) DropSounds()
+    {
         var (unused, menu, where) = (Sound(), Sound(), new AssetLocation("mikefix-tests:sounds/a.ogg"));
         ScreenManager.soundAudioData[where] = unused;
         try { SoundMemoryPatch.ReleaseUnused(); }
         finally { ScreenManager.soundAudioData.Remove(where); }
         SoundMemoryPatch.Drop(Playing(menu));
-        Assert.Equal((fits, fits), (unused.Pcm == null, menu.Pcm == null));
+        return (unused.Pcm == null, menu.Pcm == null);
     }
 
     // Shapes
@@ -146,11 +182,16 @@ public class RefusedFeatureTests : IDisposable
     {
         if (!fits) Change(AccessTools.Method(typeof(UnloadableShape), nameof(UnloadableShape.Load)));
         Assert.Equal(fits ? [] : [ShapeUnloadingPatch.Name], Apply(ShapeUnloadingPatch.Name));
+        Assert.Equal(fits, DropsFiles());
+    }
+
+    bool DropsFiles()
+    {
         MF.Config.ClientAssetCategoriesToUnload = ["shapes"];
         var asset = new Asset([1, 2], new AssetLocation("shapes/block/a.json"), null) { FilePath = "a.json" };
         var api = Proxy<ICoreClientAPI>(("get_Assets", Proxy<IAssetManager>(("get_AllAssets", new Dictionary<AssetLocation, IAsset> { [asset.Location] = asset }))));
         AssetUnloader.Run(api, log);
-        Assert.Equal(fits, asset.Data == null);
+        return asset.Data == null;
     }
 
     [Theory]

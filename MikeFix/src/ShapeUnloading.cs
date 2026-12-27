@@ -130,7 +130,7 @@ internal static class ShapeUnloadingPatch
     static void LoadedPostfix(ClientMain ___game)
     {
         var manager = ___game.TesselatorManager;
-        if (!MF.Config.UnloadShapesAfterLoad || ClientSettings.OptimizeRamMode == 2 || manager.shapes == null) return;
+        if (!MF.Config.UnloadShapesAfterLoad || !ScopedUnpatchAll.IsOn || ClientSettings.OptimizeRamMode == 2 || manager.shapes == null) return;
         int unloaded = Unload(manager.shapes, basicCubeOf(manager), HasFile);
         ___game.Logger.Notification("[mikefix] Unloaded {0:N0} of {1:N0} block and item shapes; the game reads them again when needed", unloaded, manager.shapes.Count);
     }

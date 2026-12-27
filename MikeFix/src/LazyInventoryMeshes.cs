@@ -46,16 +46,19 @@ internal static class LazyInventoryMeshesPatch
 
     static HarmonyMethod Mine(string name) => new(typeof(LazyInventoryMeshesPatch), name);
 
+    /// <summary>Not if a mod could remove the patches meanwhile: then nothing would make the pictures that are still missing.</summary>
+    static bool Later => MF.Config.LazyInventoryMeshes && ScopedUnpatchAll.IsOn;
+
     static bool TesselateItemsPrefix(int maxCount, ref int __result)
     {
-        if (!MF.Config.LazyInventoryMeshes) return true;
+        if (!Later) return true;
         __result = maxCount;
         return false;
     }
 
     static bool TesselateBlocksForInventoryAsyncPrefix(ShapeTesselatorManager __instance, IList<Block> blocks)
     {
-        if (!MF.Config.LazyInventoryMeshes) return true;
+        if (!Later) return true;
         try
         {
             MarkColorMapUsage(__instance, gameOf(__instance), blocks);
@@ -70,7 +73,7 @@ internal static class LazyInventoryMeshesPatch
 
     static bool TesselateBlocksForInventoryPrefix(ShapeTesselatorManager __instance, IList<Block> blocks, int maxCount, ref int __result)
     {
-        if (!MF.Config.LazyInventoryMeshes) return true;
+        if (!Later) return true;
         MarkColorMapUsage(__instance, gameOf(__instance), blocks);
         blockTesselationHalfCompleted(__instance);
         __result = maxCount;

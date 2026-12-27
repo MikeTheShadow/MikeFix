@@ -152,7 +152,12 @@ internal static class JoinPacketPatch
         try
         {
             // Without the patches nothing would unpack it, and nobody could join.
-            if (!Patches.IsOn(Name) || For(sapi.World) is not { } packet) return;
+            if (!Patches.WillStay(Name))
+            {
+                if (Patches.IsOn(Name)) log.Notification("Not compressing the join packet: that is only safe with ScopeGlobalUnpatchAll");
+                return;
+            }
+            if (For(sapi.World) is not { } packet) return;
             var sw = Stopwatch.StartNew();
             while (!packet.Store())
             {

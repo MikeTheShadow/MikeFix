@@ -93,7 +93,7 @@ internal static class SoundMemoryPatch
     /// <summary>For a sound that nobody plays any more. Should it be wanted again, it is decoded again.</summary>
     public static void Drop(LoadedSoundNative sound)
     {
-        if (!Patches.IsOn(Name)) return; // nothing would decode it again
+        if (!Patches.WillStay(Name)) return; // nothing would decode it again
         var sample = sampleOf(sound);
         if (Volatile.Read(ref sample.Loaded) != Uploaded || !AssetUnloader.HasFile(sample.Asset)) return;
         released = true;
@@ -154,7 +154,7 @@ internal static class SoundMemoryPatch
 
     public static void ReleaseUnused()
     {
-        if (!MF.Config.ReleaseUnusedSounds || !Patches.IsOn(Name)) return; // without the patches nothing would decode them again
+        if (!MF.Config.ReleaseUnusedSounds || !Patches.WillStay(Name)) return; // without the patches nothing would decode them again
         AudioData[] sounds;
         // Music is added to this list on another thread. If that happens right now, the next round is soon enough.
         try { sounds = ScreenManager.soundAudioData.Values.ToArray(); }
