@@ -63,6 +63,11 @@ Finishes sooner because more cores are busy for a moment, mostly while a world l
 | `ShareInBackground` | Does the sharing described above in the background once the world is entered, not while it loads. A dedicated server does it before it opens. | Client/host |
 | `PrepareCraftingIndex` | Makes that table, and compiles the search, on another core when the world has loaded. Otherwise the first change of a crafting grid waits for it, about 0.15 s with 135,000 recipes. Needs `IndexCraftingRecipes`. | Both |
 | `PackRegionsOnAllCores` | Every autosave packs all loaded map regions while the server stands still, 8 to 13 MB in the measured pack. Does it on all cores. Same save. | Server/host |
+| `SmallWorldBackups` | **Off by default.** While a small world is open, makes a copy of it every so often in the background, checks the copy, and only then deletes what isn't needed any more. Nothing is made if nothing has changed, and closing the world doesn't wait for it. Worlds in the game's own format are not touched. | Singleplayer/host/server |
+| `SmallWorldBackupEveryMinutes` | Minutes between two of these backups: 60. | Singleplayer/host/server |
+| `SmallWorldBackupKeepNewest` | How many of the newest ones stay: 2. The newest always stays. | Singleplayer/host/server |
+| `SmallWorldBackupKeepDays` | Besides those, the last one of each day stays, for this many days that have any: 3. | Singleplayer/host/server |
+| `SmallWorldBackupFolder` | Where they go, best on another disk. Empty: `Backups/MikeFix` in the data folder. If the disk isn't connected later, no backup is made and you are told. | Singleplayer/host/server |
 
 ### `LessWork`
 

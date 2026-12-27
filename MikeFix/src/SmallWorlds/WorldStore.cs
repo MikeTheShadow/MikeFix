@@ -49,7 +49,7 @@ internal sealed class WorldStore : IDisposable
     readonly LinkedList<Call> waiting = [];
     readonly Queue<(Trouble, string)> news = [];
     SqliteTransaction? transaction;
-    long waitingSince, lastTry;
+    long waitingSince, lastTry, lastSave, steps;
     Trouble writing, reading;
     bool closed, telling;
 
@@ -73,6 +73,7 @@ internal sealed class WorldStore : IDisposable
         // First of all: the next step already changes the file.
         SetSafe(connection);
         Pragma(connection, "journal_mode", "wal", "wal");
+        Number = (byte[])Command("select world from mf_state").ExecuteScalar()!;
         using var names = Command("select playeruid from playerdata where playeruid is not null").ExecuteReader();
         while (names.Read()) players.Add(names.GetString(0));
         // The log has its name now, and nothing is saved before that name is on the disk. SQLite flushes the folder too, but doesn't say if that failed.
@@ -149,6 +150,18 @@ internal sealed class WorldStore : IDisposable
     readonly object folding = new();
 
     public long LogSize => new FileInfo(Path + "-wal") is { Exists: true } log ? log.Length : 0;
+
+    /// <summary>How often something was saved since the world was opened.</summary>
+    public long Steps { get { lock (gate) return steps; } }
+
+    /// <summary>When something was saved last, on the clock of this store.</summary>
+    public long LastSave { get { lock (gate) return lastSave; } }
+
+    /// <summary>The number that all copies of this world share.</summary>
+    public byte[] Number { get; }
+
+    /// <summary>Two copies of a world with the same total have the same content.</summary>
+    public long Total => Locked(() => Convert.ToInt64(Command("select total from mf_state").ExecuteScalar()));
 
     /// <summary>Calls that aren't in the file. After closing: that never got into it.</summary>
     public int Unsaved
@@ -310,11 +323,12 @@ internal sealed class WorldStore : IDisposable
     /// <summary>
     /// A complete copy in one file, while the game goes on. It is read back and checked before it takes the place of an older one.
     /// </summary>
-    public void CopyTo(string file)
+    /// <param name="stop">If the copy should be given up. Then it fails, and nothing is left of it</param>
+    public void CopyTo(string file, Func<bool>? stop = null)
     {
         try
         {
-            CopyAlone(file);
+            CopyAlone(file, stop);
         }
         catch (WorldDamagedException)
         {
@@ -324,7 +338,7 @@ internal sealed class WorldStore : IDisposable
         }
     }
 
-    void CopyAlone(string file)
+    void CopyAlone(string file, Func<bool>? stop)
     {
         string target = SafeFiles.Real(file);
         foreach (var end in new[] { "-wal", "-shm", "-journal" })
@@ -340,18 +354,18 @@ internal sealed class WorldStore : IDisposable
         lock (folding)
         {
             if (!Locked(() => MayFold)) throw new IOException("The world can't be copied right now: saves are waiting, or it is damaged");
-            CopyChecked(Path, target);
+            CopyChecked(Path, target, stop);
         }
     }
 
     /// <summary>Copies a world with its log into one file, reads that back, and gives it its name only if it is sound.</summary>
-    public static void CopyChecked(string from, string target)
+    public static void CopyChecked(string from, string target, Func<bool>? stop = null)
     {
         string unfinished = target + SafeFiles.Unfinished;
         Remove(unfinished);
         try
         {
-            using (var own = WorldCheck.Open(from, SqliteOpenMode.ReadOnly, 5))
+            using (var own = WorldCheck.Open(from, SqliteOpenMode.ReadOnly, 5, stop))
             using (var copy = own.CreateCommand())
             {
                 copy.CommandTimeout = 0;
@@ -360,7 +374,7 @@ internal sealed class WorldStore : IDisposable
                 copy.ExecuteNonQuery();
             }
             SafeFiles.Flush(unfinished);
-            var result = WorldCheck.Check(unfinished);
+            var result = WorldCheck.Check(unfinished, stop);
             if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
             if (result.Verdict != Verdict.Sound) throw new WorldDamagedException("The copy is not sound: " + string.Join("; ", result.Problems.Take(5)));
             SafeFiles.Replace(unfinished, target);
@@ -689,6 +703,7 @@ internal sealed class WorldStore : IDisposable
 
     void Save(Call call) => Locked(() =>
     {
+        lastSave = clock();
         if (writing == Trouble.Stopped) throw new WorldDamagedException("The world is damaged, and nothing is saved any more");
         var node = waiting.AddLast(call);
         // Behind others that wait, not every call tries again: each try can take a second.
@@ -722,6 +737,7 @@ internal sealed class WorldStore : IDisposable
             try
             {
                 Write(first.Value);
+                steps++;
                 waiting.RemoveFirst();
             }
             catch (Exception e) when (WorldCheck.IsUnavailable(e))

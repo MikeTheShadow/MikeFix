@@ -322,6 +322,67 @@ public sealed class SmallWorldConnectionTests : IDisposable
     }
 
     [Fact]
+    public void Backups_are_only_made_if_the_player_wants_them()
+    {
+        using var store = WorldStore.Open(files.Make("world"));
+        Assert.Null(SmallWorldStart.BackupsFor(new MikeFixConfig(), store, files.At("Backups"), _ => { }, _ => { }));
+        Assert.NotNull(SmallWorldStart.BackupsFor(new MikeFixConfig { SmallWorldBackups = true }, store, files.At("Backups"), _ => { }, _ => { }));
+        Assert.Equal(new BackupSettings(60, 2, 3, ""), SmallWorldStart.BackupSettingsOf(new MikeFixConfig()));
+        // Written as null in the file by somebody.
+        Assert.Equal("", SmallWorldStart.BackupSettingsOf(new MikeFixConfig { SmallWorldBackupFolder = null! }).Folder);
+    }
+
+    [Fact]
+    public void The_upkeep_makes_backups_and_closing_ends_that()
+    {
+        long time = 1_000_000;
+        var made = new List<string>();
+        var store = WorldStore.Open(files.Make("world"), () => time);
+        var backups = new Backups(store, new(60, 2, 3, ""), files.At("Backups"), () => time, () => new DateTime(2026, 12, 27), text => made.Add("failed: " + text), made.Add) { Room = _ => long.MaxValue };
+        var small = new SmallWorldConnection(store, log, (_, _) => { }, _ => backups);
+        small.SetPlayerData("player1", Bytes(1));
+        time += 120_000;
+        small.Upkeep();
+        backups.Wait();
+        Assert.Contains("is made and checked", Assert.Single(made));
+        small.SetPlayerData("player1", Bytes(2));
+        time += 7_200_000;
+        small.Dispose();
+        backups.Tick();
+        backups.Wait();
+        Assert.Single(made);
+    }
+
+    /// <summary>Whoever has switched them on relies on them. Once is enough, though, until one works again.</summary>
+    [Fact]
+    public void Players_are_told_once_that_there_is_no_backup()
+    {
+        long time = 1_000_000, room = 0;
+        var told = new List<string>();
+        var store = WorldStore.Open(files.Make("world"), () => time);
+        Backups? backups = null;
+        using var small = new SmallWorldConnection(store, log, (text, _) => told.Add(text), connection =>
+            backups = new Backups(store, new(1, 2, 3, ""), files.At("Backups"), () => time, () => new DateTime(2026, 12, 27), connection.BackupFailed, connection.BackupMade) { Room = _ => room });
+        void Next(byte value)
+        {
+            small.SetPlayerData("player1", [value]);
+            time += 120_000;
+            small.Upkeep();
+            backups!.Wait();
+        }
+        Next(1);
+        Next(2);
+        Assert.Contains("room", Assert.Single(told));
+        Assert.Equal(2, log.All.Count(line => line.Contains("There is no new backup")));
+        room = long.MaxValue;
+        Next(3);
+        Assert.Single(told);
+        room = 0;
+        Next(4);
+        Assert.Equal(2, told.Count);
+    }
+
+    [Fact]
     public void Closing_with_unsaved_calls_says_to_keep_the_log()
     {
         string world = files.Make("world");

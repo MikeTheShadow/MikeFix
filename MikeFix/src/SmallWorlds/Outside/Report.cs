@@ -39,6 +39,32 @@ internal sealed record Report(string World, Result Whole, Result? Alone)
         foreach (var line in Problems(Alone)) yield return line;
     }
 
+    /// <summary>How many backups there are, and the newest one that is sound now.</summary>
+    /// <param name="standard">Where they are if the player hasn't chosen a folder</param>
+    public static IEnumerable<string> Backups(string world, string standard)
+    {
+        var all = BackupFolders.Of(world, standard);
+        if (all.Count == 0) yield break;
+        yield return $"{all.Count} {(all.Count == 1 ? "backup" : "backups")} by MikeFix";
+        int damaged = 0;
+        foreach (var backup in all)
+        {
+            if (WorldCheck.Check(backup.File).Verdict != Verdict.Sound)
+            {
+                damaged++;
+                continue;
+            }
+            yield return $"  The newest that is sound is from {backup.Name.Written:yyyy-MM-dd HH:mm}:";
+            yield return $"  {backup.File}";
+            if (damaged > 0) yield return $"  {damaged} newer {(damaged == 1 ? "one is" : "ones are")} damaged";
+            yield break;
+        }
+        yield return "  None of them is sound";
+    }
+
+    /// <summary>Saves and Backups are beside each other in the data folder.</summary>
+    public static string StandardBackups(string world) => Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(SafeFiles.Real(world))) ?? "", "Backups", "MikeFix");
+
     static string Word(Result result) => result.Verdict switch
     {
         Verdict.Sound => "sound. Everything in it is there and can be read",

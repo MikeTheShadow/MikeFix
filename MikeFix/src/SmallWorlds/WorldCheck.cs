@@ -32,7 +32,13 @@ internal static class WorldCheck
 
     /// <summary>A connection that leaves the log alone when it is closed.</summary>
     /// <param name="wait">How many seconds to wait if someone else is using the world</param>
-    public static SqliteConnection Open(string path, SqliteOpenMode mode, int wait = 5) => OpenSource(Path.GetFullPath(path), mode, wait);
+    /// <param name="stop">Asked all the time. Whatever runs on this connection fails once it says yes</param>
+    public static SqliteConnection Open(string path, SqliteOpenMode mode, int wait = 5, Func<bool>? stop = null)
+    {
+        var connection = OpenSource(Path.GetFullPath(path), mode, wait);
+        if (stop != null) raw.sqlite3_progress_handler(connection.Handle!, 1000, _ => stop() ? 1 : 0, null);
+        return connection;
+    }
 
     static SqliteConnection OpenSource(string source, SqliteOpenMode mode, int wait)
     {
@@ -93,7 +99,7 @@ internal static class WorldCheck
             or raw.SQLITE_CANTOPEN or raw.SQLITE_AUTH
     };
 
-    public static Result Check(string path)
+    public static Result Check(string path, Func<bool>? stop = null)
     {
         Result result;
         try
@@ -101,7 +107,7 @@ internal static class WorldCheck
             path = SafeFiles.Real(path);
             // A journal is there if a step was cut off that changed the world file itself. SQLite undoes that step, and has to write for it.
             var mode = Length(path + "-journal") > 0 ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly;
-            using (var connection = Open(path, mode))
+            using (var connection = Open(path, mode, stop: stop))
             {
                 result = Check(connection);
                 if (result.Verdict == Verdict.Sound) return CheckLog(path, connection);

@@ -14,13 +14,25 @@ namespace MikeFix.SmallWorlds;
 /// <summary>
 /// What the game talks to instead of its own connection, once a small world is open. Every answer is the one the game's own connection would give.
 /// </summary>
-/// <param name="tell">Tells all players something, after so many milliseconds</param>
-internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action<string, int> tell) : IGameDbConnection
+internal sealed class SmallWorldConnection : IGameDbConnection
 {
     const int UpkeepEveryMs = 2000, AfterTheGame = 1000;
 
+    readonly WorldStore store;
+    readonly ILogger log;
+    readonly Action<string, int> tell;
+    readonly Backups? backups;
     Timer? upkeep;
     int busy;
+    volatile bool toldNoBackup;
+
+    /// <param name="tell">Tells all players something, after so many milliseconds</param>
+    /// <param name="backups">What makes backups while the world is open, if anything does</param>
+    public SmallWorldConnection(WorldStore store, ILogger log, Action<string, int> tell, System.Func<SmallWorldConnection, Backups?>? backups = null)
+    {
+        (this.store, this.log, this.tell) = (store, log, tell);
+        this.backups = backups?.Invoke(this);
+    }
 
     public bool IsReadOnly => false;
 
@@ -42,6 +54,7 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
         {
             store.Retry();
             if (store.LogSize > WorldStore.FoldAbove) store.Fold();
+            backups?.Tick();
         }
         catch (ObjectDisposedException) { }
         catch (Exception e)
@@ -59,6 +72,7 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
     public void Dispose()
     {
         upkeep?.Dispose();
+        backups?.Stop();
         bool whole = store.Close();
         string keep = whole || store.LogSize == 0 ? "" : $" Keep {Path.GetFileName(store.Path)}-wal beside it: it holds the newest part.";
         if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them.{1}", store.Unsaved, keep);
@@ -169,6 +183,21 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
     {
         Quietly(() => log.Error("The backup was NOT made: {0}", why));
         Quietly(() => tell("The backup was NOT made: " + why, AfterTheGame));
+    }
+
+    /// <summary>Players hear of it once, until a backup has worked again.</summary>
+    public void BackupFailed(string why)
+    {
+        Quietly(() => log.Error("{0}", why));
+        if (toldNoBackup) return;
+        toldNoBackup = true;
+        Quietly(() => tell(why, 0));
+    }
+
+    public void BackupMade(string text)
+    {
+        toldNoBackup = false;
+        Quietly(() => log.Notification("{0}", text));
     }
 
     /// <summary>The server may be half gone already, and an exception on a background thread ends the program.</summary>

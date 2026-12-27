@@ -16,7 +16,7 @@ public abstract class SmallWorldExchange : IDisposable
 
     protected sealed class Cut : Exception;
 
-    public enum Before { WithoutLog, WithLog, AllInTheLog, DamagedLog, Damaged }
+    public enum Before { WithoutLog, WithLog, AllInTheLog, DamagedLog, Damaged, Normal, BackToNormal }
     public enum Between { Nobody, TheGame, SomeonePlays }
 
     protected string World => files.At("my world.vcdbs");
@@ -30,10 +30,17 @@ public abstract class SmallWorldExchange : IDisposable
         try
         {
             using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly);
-            foreach (var sql in new[] { "select * from mf_state", "select * from mf_chunk order by 1", "select * from mf_mapchunk order by 1", "select * from mf_mapregion order by 1", "select * from mf_list order by 1", "select * from playerdata order by 1", "select * from gamedata" })
+            var tables = new List<string>();
+            using (var names = connection.CreateCommand())
+            {
+                names.CommandText = "select name from sqlite_master where type='table' and name <> 'sqlite_sequence' order by 1";
+                using var name = names.ExecuteReader();
+                while (name.Read()) tables.Add(name.GetString(0));
+            }
+            foreach (var table in tables)
             {
                 using var command = connection.CreateCommand();
-                command.CommandText = sql;
+                command.CommandText = $"select * from {table} order by 1";
                 using var row = command.ExecuteReader();
                 while (row.Read()) lines.Add(string.Join("|", Enumerable.Range(0, row.FieldCount).Select(i => row.GetValue(i) is byte[] bytes ? Convert.ToHexString(bytes) : row.GetValue(i))));
             }
@@ -55,6 +62,15 @@ public abstract class SmallWorldExchange : IDisposable
             store.SaveGameData(SmallWorldFiles.Bytes(10, 800));
             return World;
         }
+        if (before == Before.Normal)
+        {
+            // As the game leaves it when it is killed.
+            using var game = WorldCheck.Open(World, SqliteOpenMode.ReadWriteCreate);
+            foreach (var sql in new[] { "PRAGMA journal_mode=WAL", "PRAGMA synchronous=Normal", "CREATE TABLE chunk (position integer PRIMARY KEY, data BLOB)", "CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)",
+                "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)", "insert into gamedata values(1, randomblob(900))", "PRAGMA wal_checkpoint(truncate)",
+                "insert into chunk with recursive n(i) as (select 1 union all select i+1 from n where i<40) select i, randomblob(5000) from n" }) SmallWorldFiles.Run(game, sql);
+            return World;
+        }
         files.Make("my world.vcdbs");
         if (before == Before.WithoutLog) return World;
         using (var store = WorldStore.Open(World))
@@ -70,8 +86,15 @@ public abstract class SmallWorldExchange : IDisposable
         return World;
     }
 
-    protected void MakeNew()
+    protected void MakeNew(Before before = Before.WithLog)
     {
+        if (before == Before.BackToNormal)
+        {
+            MikeFix.SmallWorlds.Outside.Ways.ToNormal(World);
+            using var normal = SmallWorldFiles.Connect(NewFile);
+            SmallWorldFiles.Run(normal, "insert into playerdata(playeruid, data) values('only in the new one', x'01')");
+            return;
+        }
         string other = files.Make("other");
         using (var store = WorldStore.Open(other)) store.SavePlayer("only in the new one", [1, 2, 3]);
         using (var store = WorldStore.Open(other)) store.CopyTo(NewFile);
@@ -79,12 +102,14 @@ public abstract class SmallWorldExchange : IDisposable
     }
 
     /// <summary>What the game does with a world file before any mod is loaded, and when it is closed.</summary>
-    static void OpenAsTheGame(string world)
+    protected static void OpenAsTheGame(string world)
     {
         if (!File.Exists(world)) throw new InvalidOperationException("The game would make a new world");
         try
         {
             using var game = SmallWorldFiles.Connect(world);
+            // Locked: it would wait for a while and then give up.
+            if (SQLitePCL.raw.sqlite3_exec(game.Handle!, "PRAGMA journal_mode=WAL") == SQLitePCL.raw.SQLITE_BUSY) return;
             foreach (var sql in new[] { "PRAGMA journal_mode=WAL;PRAGMA synchronous=Normal;", "CREATE TABLE IF NOT EXISTS chunk (position integer PRIMARY KEY, data BLOB)", "select data from gamedata" })
             {
                 try { SmallWorldFiles.Run(game, sql); }
@@ -111,19 +136,21 @@ public abstract class SmallWorldExchange : IDisposable
             {
                 foreach (var file in Directory.GetFiles(files.Folder)) File.Delete(file);
                 Make(before);
-                MakeNew();
+                MakeNew(before);
                 byte[] file0 = File.ReadAllBytes(World), log0 = File.Exists(World + "-wal") ? File.ReadAllBytes(World + "-wal") : [];
                 string? old = Content(World), fresh = Content(NewFile), played = null;
                 string newSum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(NewFile)));
 
                 cutFirst = Stopped(first, step => Exchange.Put(World, "before-test", step));
                 if (!cutFirst) break;
+                bool complete = File.Exists(World + Exchange.Note) && !File.ReadAllText(World + Exchange.Note).Contains("\nbegun\n");
                 Meanwhile();
-                bool cutSecond = Stopped(second, step => Exchange.Continue(World, step));
+                Exchange.Outcome outcome = default;
+                bool cutSecond = Stopped(second, step => outcome = Exchange.Continue(World, step));
                 if (cutSecond)
                 {
                     Meanwhile();
-                    Exchange.Continue(World);
+                    outcome = Exchange.Continue(World);
                 }
                 cuts++;
                 string where = $"cut before step {first}, then {(cutSecond ? second : "never")}";
@@ -135,7 +162,17 @@ public abstract class SmallWorldExchange : IDisposable
                 Assert.True(now != null || same, where + ": the world can't be read");
                 if (played != null) Assert.True(now == played, where + ": what was played is gone");
                 else Assert.True(now == fresh || now == old || same, where + ": neither the old nor the new world");
-                if (now == fresh || played != null && played.Contains("new one"))
+                bool isNew = now == fresh || played != null && played.Contains("new one");
+                // What the player is told has to be true.
+                if (outcome != Exchange.Outcome.Nothing) Assert.True(outcome == (isNew ? Exchange.Outcome.Done : Exchange.Outcome.Cleared), $"{where}: told {outcome}, but {(isNew ? "the new" : "the old")} world is there");
+                // From the complete note on, not one byte of the old files may be lost, whatever the game has done with the world since then.
+                if (complete)
+                {
+                    var all = Directory.GetFiles(files.Folder).Select(File.ReadAllBytes).ToList();
+                    Assert.True(all.Any(bytes => bytes.AsSpan().SequenceEqual(file0)), where + ": the old file is gone");
+                    Assert.True(log0.Length == 0 || all.Any(bytes => bytes.AsSpan().SequenceEqual(log0)), where + ": the old log is gone");
+                }
+                if (isNew)
                 {
                     Assert.True(File.Exists(World + ".before-test-1"), where + ": the old world is gone");
                     if (old != null) Assert.True(Content(World + ".before-test-1") == old, where + ": the old world has changed");
@@ -170,13 +207,21 @@ public abstract class SmallWorldExchange : IDisposable
                 {
                     if (between == Between.Nobody) return;
                     OpenAsTheGame(World);
-                    if (between != Between.SomeonePlays || WorldCheck.Check(World).Verdict != Verdict.Sound) return;
-                    using (var store = WorldStore.Open(World))
+                    if (between != Between.SomeonePlays) return;
+                    // Killed the first time, closed the second.
+                    byte[] progress = [7, .. BitConverter.GetBytes(second), (byte)(played == null ? 0 : 1)];
+                    if (Content(World) is { } text && !text.Contains(WorldLayout.Lock))
                     {
-                        store.SavePlayer("played", [7, .. BitConverter.GetBytes(second), (byte)(played == null ? 0 : 1)]);
-                        // Killed the first time, closed the second.
+                        using var game = played == null ? WorldCheck.Open(World, SqliteOpenMode.ReadWrite) : SmallWorldFiles.Connect(World);
+                        SmallWorldFiles.Run(game, $"insert into playerdata(playeruid, data) values('played', x'{Convert.ToHexString(progress)}')");
+                    }
+                    else if (WorldCheck.Check(World).Verdict == Verdict.Sound)
+                    {
+                        using var store = WorldStore.Open(World);
+                        store.SavePlayer("played", progress);
                         if (played != null) store.Close();
                     }
+                    else return;
                     played = Content(World)!;
                 }
             }
@@ -186,9 +231,19 @@ public abstract class SmallWorldExchange : IDisposable
         Assert.True(cuts > 30, $"only {cuts} cuts");
         // Not cut off at all.
         Assert.Contains("only in the new one", Content(World)!);
-        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        Assert.Equal(before == Before.BackToNormal ? Verdict.UnknownFormat : Verdict.Sound, WorldCheck.Check(World).Verdict);
     }
 
+    /// <summary>Stops an exchange as soon as this is true.</summary>
+    protected void CutWhen(Func<bool> now) => Assert.Throws<Cut>(() => Exchange.Put(World, "before-test", () =>
+    {
+        if (now()) throw new Cut();
+    }));
+
+    protected bool IsReady => File.Exists(World + Exchange.Note) && !File.ReadAllText(World + Exchange.Note).Contains("\nbegun\n");
+    protected bool IsStub => new FileInfo(World) is { Exists: true, Length: 64 };
+    protected bool HasLog => new FileInfo(World + "-wal") is { Exists: true, Length: > 0 };
+    protected bool IsSomewhere(byte[] content) => Directory.GetFiles(files.Folder).Any(file => File.ReadAllBytes(file).AsSpan().SequenceEqual(content));
 }
 
 // A class for each, because the tests of one class run one after the other.
@@ -197,6 +252,9 @@ public sealed class SmallWorldExchangeWithLogTests() : SmallWorldExchangeCuts(Be
 public sealed class SmallWorldExchangeAllInTheLogTests() : SmallWorldExchangeCuts(Before.AllInTheLog);
 public sealed class SmallWorldExchangeDamagedLogTests() : SmallWorldExchangeCuts(Before.DamagedLog);
 public sealed class SmallWorldExchangeDamagedTests() : SmallWorldExchangeCuts(Before.Damaged);
+
+public sealed class SmallWorldExchangeNormalTests() : SmallWorldExchangeCuts(Before.Normal);
+public sealed class SmallWorldExchangeBackToNormalTests() : SmallWorldExchangeCuts(Before.BackToNormal);
 
 public abstract class SmallWorldExchangeCuts(SmallWorldExchange.Before before) : SmallWorldExchange
 {
@@ -207,38 +265,61 @@ public abstract class SmallWorldExchangeCuts(SmallWorldExchange.Before before) :
     public void Whatever_step_it_is_cut_off_at_nothing_is_lost(Between between) => CutEverywhere(before, between);
 }
 
-public sealed class SmallWorldExchangeTests : SmallWorldExchange
+public sealed class SmallWorldExchangePutBackTests : SmallWorldExchange
 {
-    [Fact]
-    public void A_world_that_is_open_stays()
+    /// <summary>Putting back is cut off as well, and a server that starts by itself folds the log into the stub.</summary>
+    [Theory]
+    [InlineData(Before.WithLog, true)]
+    [InlineData(Before.WithLog, false)]
+    [InlineData(Before.AllInTheLog, true)]
+    [InlineData(Before.AllInTheLog, false)]
+    [InlineData(Before.DamagedLog, true)]
+    [InlineData(Before.DamagedLog, false)]
+    [InlineData(Before.Normal, true)]
+    public void Putting_back_can_be_cut_off_at_any_step(Before before, bool deleted)
     {
-        Make(Before.WithLog);
-        MakeNew();
-        using (var store = WorldStore.Open(World))
+        foreach (bool withoutCut in new[] { false, true })
+        foreach (bool game in new[] { false, true })
+        for (int at = 0; ; at++)
         {
-            Assert.Throws<IOException>(() => Exchange.Put(World, "before-test"));
-            store.SavePlayer("still here", [1]);
+            foreach (var file in Directory.GetFiles(files.Folder)) File.Delete(file);
+            Make(before);
+            MakeNew();
+            string old = Content(World)!;
+            byte[] log = File.ReadAllBytes(World + "-wal");
+            CutWhen(() => IsStub && !HasLog);
+            if (deleted) File.Delete(NewFile);
+            else SmallWorldFiles.Flip(NewFile, 9000);
+            int step = 0;
+            // Then all is as if there had never been an exchange, and what the game does with a damaged log is its own business.
+            bool allBack = false;
+            Exchange.Outcome outcome = default;
+            try
+            {
+                outcome = Exchange.Continue(World, () =>
+                {
+                    if (step++ != at) return;
+                    allBack = HasLog && File.ReadAllBytes(World + "-wal").AsSpan().SequenceEqual(log) && !IsStub && Directory.GetFiles(files.Folder, "*.mikefix-old*").Length == 0;
+                    if (game) OpenAsTheGame(World);
+                    if (!withoutCut) throw new Cut();
+                });
+                if (step <= at) break;
+            }
+            catch (Cut)
+            {
+                outcome = Exchange.Continue(World);
+            }
+            string where = $"step {at}, game {game}, without a cut {withoutCut}";
+            Assert.True(old == Content(World), where + ": the old world isn't back");
+            Assert.True(outcome is Exchange.Outcome.PutBack or Exchange.Outcome.Nothing, $"{where}: told {outcome}");
+            Assert.True(before != Before.DamagedLog || allBack || IsSomewhere(log), where + ": the old log is gone");
+            Assert.Empty(Directory.GetFiles(files.Folder, "*.mikefix-*"));
         }
-        Assert.Contains("still here", Content(World)!);
-        Assert.False(File.Exists(World + Exchange.Note));
     }
+}
 
-    /// <summary>While the player was thinking about the question, the game was started and closed again.</summary>
-    [Fact]
-    public void A_world_that_has_changed_since_the_new_one_was_made_stays()
-    {
-        Make(Before.WithLog);
-        var made = Exchange.StateOf(World);
-        MakeNew();
-        // Only looking is no change.
-        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
-        Assert.Equal(made, Exchange.StateOf(World));
-        using (var store = WorldStore.Open(World)) store.SavePlayer("still here", [1]);
-        Assert.Throws<IOException>(() => Exchange.Put(World, "before-test", made: made));
-        Assert.Contains("still here", Content(World)!);
-        Assert.False(File.Exists(World + Exchange.Note));
-    }
-
+public sealed class SmallWorldExchangeLastMomentTests : SmallWorldExchange
+{
     /// <summary>The world is opened in the moment before its place is taken.</summary>
     [Fact]
     public void Who_opens_it_at_the_last_moment_keeps_it()
@@ -273,6 +354,45 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
                 Assert.True(Content(World)!.Contains("still here"), $"opened before step {at}");
             }
         }
+    }
+}
+
+public sealed class SmallWorldExchangeTests : SmallWorldExchange
+{
+    [Fact]
+    public void A_world_that_is_open_stays()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        using (var store = WorldStore.Open(World))
+        {
+            Assert.ThrowsAny<IOException>(() => Exchange.Put(World, "before-test"));
+            store.SavePlayer("still here", [1]);
+        }
+        Assert.Contains("still here", Content(World)!);
+        Assert.False(File.Exists(World + Exchange.Note));
+    }
+
+    /// <summary>While the player was thinking about the question, the game was started and closed again.</summary>
+    [Fact]
+    public void A_world_that_has_changed_since_the_new_one_was_made_stays()
+    {
+        Make(Before.WithLog);
+        var made = Exchange.StateOf(World);
+        MakeNew();
+        // Neither the time nor the size of a file says for sure that it is the same: some disks only know every other second.
+        var written = File.GetLastWriteTimeUtc(World + "-wal");
+        SmallWorldFiles.Flip(World + "-wal", 5000);
+        File.SetLastWriteTimeUtc(World + "-wal", written);
+        Assert.NotEqual(made, Exchange.StateOf(World));
+        SmallWorldFiles.Flip(World + "-wal", 5000);
+        // Only looking is no change.
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        Assert.Equal(made, Exchange.StateOf(World));
+        using (var store = WorldStore.Open(World)) store.SavePlayer("still here", [1]);
+        Assert.ThrowsAny<IOException>(() => Exchange.Put(World, "before-test", made: made));
+        Assert.Contains("still here", Content(World)!);
+        Assert.False(File.Exists(World + Exchange.Note));
     }
 
     [Fact]
@@ -349,6 +469,131 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
         Assert.Contains(Directory.GetFiles(files.Folder), file => new FileInfo(file).Length < 100 && File.ReadAllText(file) == "something of the player");
     }
 
+    /// <summary>With both new and old lost there is nothing to put back. But a backup can still be restored: it doesn't fail forever.</summary>
+    [Fact]
+    public void With_nothing_to_put_there_it_says_so_once()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        CutWhen(() => IsStub);
+        foreach (var file in Directory.GetFiles(files.Folder, "*.mikefix-*").Where(file => !file.EndsWith(Exchange.Note))) File.Delete(file);
+        Assert.ThrowsAny<IOException>(() => Exchange.Continue(World));
+        MakeNew();
+        Exchange.Put(World, "before-test");
+        Assert.Contains("only in the new one", Content(World)!);
+    }
+
+    /// <summary>There is no world, only its log. That one holds what was saved last.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("deleted")]
+    [InlineData("damaged")]
+    public void The_log_of_a_missing_world_is_never_lost(string newFile)
+    {
+        for (int at = 0; ; at++)
+        {
+            foreach (var file in Directory.GetFiles(files.Folder)) File.Delete(file);
+            Make(Before.WithLog);
+            MakeNew();
+            File.Delete(World);
+            byte[] log = File.ReadAllBytes(World + "-wal");
+            int step = 0;
+            bool cut = false;
+            try
+            {
+                Exchange.Put(World, "before-test", () =>
+                {
+                    if (step++ == at) throw new Cut();
+                });
+            }
+            catch (Cut)
+            {
+                cut = true;
+            }
+            if (!cut) break;
+            bool begun = File.Exists(World + Exchange.Note);
+            if (newFile == "deleted") File.Delete(NewFile);
+            if (newFile == "damaged" && File.Exists(NewFile)) SmallWorldFiles.Flip(NewFile, 9000);
+            Exchange.Continue(World);
+            Assert.True(IsSomewhere(log), $"cut before step {at}: the log is gone");
+            Assert.False(File.Exists(World + Exchange.Note));
+            Assert.False(IsStub);
+        }
+    }
+
+    /// <summary>A tool that writes into the file itself instead of putting another one there.</summary>
+    [Fact]
+    public void Writing_over_the_world_does_not_reach_the_old_one()
+    {
+        Make(Before.WithoutLog);
+        MakeNew();
+        byte[] old = File.ReadAllBytes(World);
+        CutWhen(() => IsReady);
+        using (var file = File.OpenWrite(World))
+        {
+            file.SetLength(0);
+            file.Write("something of the player"u8);
+        }
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
+        Assert.True(IsSomewhere(old));
+        Assert.True(IsSomewhere("something of the player"u8.ToArray()));
+    }
+
+    [Fact]
+    public void A_journal_never_lies_beside_the_new_world()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        CutWhen(() => IsStub);
+        File.WriteAllText(World + "-journal", "of something else");
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
+        Assert.False(File.Exists(World + "-journal"));
+        Assert.True(IsSomewhere("of something else"u8.ToArray()));
+    }
+
+    /// <summary>Not being able to ask is not the same as nobody using it.</summary>
+    [Fact]
+    public void A_world_that_can_not_be_written_stays()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Make(Before.WithLog);
+        MakeNew();
+        string old = Content(World)!;
+        foreach (var file in new[] { World, World + "-wal" }) File.SetUnixFileMode(file, UnixFileMode.UserRead);
+        Assert.ThrowsAny<IOException>(() => Exchange.Put(World, "before-test"));
+        Assert.Equal(old, Content(World));
+        Assert.False(File.Exists(World + Exchange.Note));
+    }
+
+    [Fact]
+    public void Through_a_link_it_is_finished_while_the_real_file_is_missing()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        string link = files.At("link.vcdbs");
+        File.CreateSymbolicLink(link, World);
+        CutWhen(() => IsStub);
+        File.Delete(World);
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(link));
+        Assert.Contains("only in the new one", Content(World)!);
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    /// <summary>The name was free when it began.</summary>
+    [Fact]
+    public void A_name_that_was_taken_since_then_is_left_alone()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        string old = Content(World)!;
+        CutWhen(() => IsStub);
+        File.WriteAllText(World + ".before-test-1", "of the player");
+        Directory.CreateDirectory(World + ".before-test-2");
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
+        Assert.Equal("of the player", File.ReadAllText(World + ".before-test-1"));
+        Assert.Equal(old, Content(World + ".before-test-3"));
+    }
+
     /// <summary>They can be as big as the world.</summary>
     [Fact]
     public void Half_finished_files_don_t_stay()
@@ -368,8 +613,8 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
         MakeNew();
         using (Exchange.Alone(World))
         {
-            Assert.Throws<IOException>(() => Exchange.Continue(World));
-            Assert.Throws<IOException>(() => Exchange.Put(World, "before-test"));
+            Assert.ThrowsAny<IOException>(() => Exchange.Continue(World));
+            Assert.ThrowsAny<IOException>(() => Exchange.Put(World, "before-test"));
             Assert.True(File.Exists(NewFile));
             Exchange.Put(World, "before-test", alone: true);
         }

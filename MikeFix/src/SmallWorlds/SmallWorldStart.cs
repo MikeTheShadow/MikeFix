@@ -35,7 +35,8 @@ internal static class SmallWorldStart
             return;
         }
 
-        string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small);
+        string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small,
+            (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade));
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -60,6 +61,13 @@ internal static class SmallWorldStart
             }
         }
     }
+
+    /// <summary>Null if the player hasn't switched backups on.</summary>
+    public static Backups? BackupsFor(MikeFixConfig config, WorldStore store, string standard, Action<string> warn, Action<string> note) =>
+        config.SmallWorldBackups ? new Backups(store, BackupSettingsOf(config), standard, () => Environment.TickCount64, () => DateTime.Now, warn, note) : null;
+
+    public static BackupSettings BackupSettingsOf(MikeFixConfig config) =>
+        new(config.SmallWorldBackupEveryMinutes, config.SmallWorldBackupKeepNewest, config.SmallWorldBackupKeepDays, config.SmallWorldBackupFolder ?? "");
 
     static void OnTrouble(ICoreServerAPI api, ServerMain server, ILogger log, Action<string, int> tell, Trouble trouble, string why)
     {
@@ -94,7 +102,8 @@ internal static class SmallWorldStart
     }
 
     /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
-    public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small)
+    public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small,
+        System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null)
     {
         small = null;
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
@@ -121,7 +130,7 @@ internal static class SmallWorldStart
             {
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 var store = WorldStore.Open(path);
-                small = new SmallWorldConnection(store, log, tell);
+                small = new SmallWorldConnection(store, log, tell, connection => backups?.Invoke(store, connection));
                 place.SetValue(database, small);
                 log.Notification("Small world opened: all of it is sound, checked in {0} ms", time.ElapsedMilliseconds);
                 return null;

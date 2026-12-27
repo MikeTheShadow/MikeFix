@@ -14,6 +14,7 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         if (File.Exists(SafeFiles.Real(world) + Exchange.Note)) return Say($"Another world was being put in the place of {Path.GetFileName(world)}, and that was cut off. Use finish", NotSound);
         var report = Report.Of(world);
         foreach (var line in report.Lines()) output.WriteLine(line);
+        foreach (var line in Report.Backups(world, Report.StandardBackups(world))) output.WriteLine(line);
         return report.Whole.Verdict switch
         {
             Verdict.Sound => Good,
@@ -36,7 +37,7 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         var written = File.GetLastWriteTime(SafeFiles.Real(backup));
         output.WriteLine($"This puts the backup {Path.GetFileName(backup)} from {written:yyyy-MM-dd HH:mm} ({Age(DateTime.Now - written)}) in the place of {Path.GetFileName(world)}.");
         output.WriteLine("Everything that was built and collected since then is not in it.");
-        if (Ways.NumberOf(world) is { } one && Ways.NumberOf(world + Exchange.New) is { } other && !one.AsSpan().SequenceEqual(other)) output.WriteLine("CAREFUL: this is a backup of ANOTHER world.");
+        if (BackupFolders.NumberOf(world) is { } one && BackupFolders.NumberOf(world + Exchange.New) is { } other && !one.AsSpan().SequenceEqual(other)) output.WriteLine("CAREFUL: this is a backup of ANOTHER world.");
     });
 
     public int WithoutRest(string world) => Change(world, "with-damaged-log", () =>

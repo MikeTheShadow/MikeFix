@@ -202,6 +202,28 @@ public class MikeFixConfig
     public bool SmallWorlds = false;
 
     /// <summary>
+    /// Makes a checked copy of an open small world every so often, on a thread of its own while the game goes on. Worlds in the format of the game are left to the game.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SmallWorldBackups = false;
+
+    /// <summary>Only if something has changed since the last one.</summary>
+    [Group(Group.UsesMoreCores)]
+    public int SmallWorldBackupEveryMinutes = 60;
+
+    /// <summary>So many of the newest backups stay. The newest one always does.</summary>
+    [Group(Group.UsesMoreCores)]
+    public int SmallWorldBackupKeepNewest = 2;
+
+    /// <summary>Besides those, the last backup of each of so many days with backups stays.</summary>
+    [Group(Group.UsesMoreCores)]
+    public int SmallWorldBackupKeepDays = 3;
+
+    /// <summary>Best on another disk. Empty: the folder MikeFix in the game's own folder for backups.</summary>
+    [Group(Group.UsesMoreCores)]
+    public string SmallWorldBackupFolder = "";
+
+    /// <summary>
     /// The handbook behavior on every block and item builds its own hidden smelting inventory.
     /// Use one shared inventory per side instead.
     /// </summary>

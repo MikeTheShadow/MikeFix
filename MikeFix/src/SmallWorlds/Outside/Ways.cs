@@ -217,20 +217,6 @@ internal static class Ways
         static long PlayerSum(object number, object uid, object data) => WorldLayout.PlayerSum((long)number, uid as string, data as byte[]);
     });
 
-    /// <summary>The number that all copies of a world share, or null if it can't be read.</summary>
-    public static byte[]? NumberOf(string world)
-    {
-        try
-        {
-            using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
-            return Rows(connection, null, "select world from mf_state").FirstOrDefault()?[0] as byte[];
-        }
-        catch (SqliteException)
-        {
-            return null;
-        }
-    }
-
     // ---- for all of them
 
     /// <param name="times">How often the size of the source is needed on the disk</param>
@@ -240,7 +226,7 @@ internal static class Ways
         if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
         if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
         Exchange.RemovePrepared(world);
-        long need = (Size(source) + Size(source + "-wal")) * times + Size(world + "-wal") + (16L << 20);
+        long need = (Size(source) + Size(source + "-wal")) * times + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
         long free = new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace;
         if (free < need) throw new NotPossibleException($"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}");
         try

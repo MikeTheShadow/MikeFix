@@ -29,6 +29,7 @@ public class ConfigTests : IDisposable
                 bool b => !b,
                 int i => i + 1,
                 string[] => new[] { "changed" },
+                string s => s + "changed",
                 var other => throw new NotSupportedException($"{field.Name}: {other}"),
             });
         }

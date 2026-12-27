@@ -12,21 +12,24 @@ namespace MikeFix.SmallWorlds;
 /// </summary>
 internal static class SafeFiles
 {
+    /// <summary>In the names of empty files that only show if two names lead to the same place.</summary>
+    public const string Mark = ".same-";
+
     /// <summary>What a copy is called until it is complete.</summary>
     public const string Unfinished = ".unfinished";
 
-    /// <summary>The file itself, if this is a link to it. The files that belong to it lie beside the real one.</summary>
+    /// <summary>The file itself, if this is a link to it, also if it is missing. The files that belong to it lie beside the real one.</summary>
     public static string Real(string file)
     {
         string full = Path.GetFullPath(file);
-        return File.Exists(full) ? File.ResolveLinkTarget(full, true)?.FullName ?? full : full;
+        return new FileInfo(full).LinkTarget != null ? File.ResolveLinkTarget(full, true)?.FullName ?? full : full;
     }
 
     /// <summary>If both names lead to the same place, also through a linked folder or with other capitals where the system doesn't tell them apart.</summary>
     public static bool IsSame(string one, string other)
     {
         if (string.Equals(one, other, StringComparison.Ordinal)) return true;
-        string mark = ".same-" + Guid.NewGuid().ToString("N");
+        string mark = Mark + Guid.NewGuid().ToString("N");
         File.WriteAllBytes(one + mark, []);
         try { return File.Exists(other + mark); }
         finally { File.Delete(one + mark); }
@@ -90,32 +93,27 @@ internal static class SafeFiles
     /// <summary>A flushed copy, which only gets its name once it is complete.</summary>
     public static void Copy(string from, string to)
     {
-        string unfinished = to + Unfinished;
-        using (var source = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        {
-            try
-            {
-                // Not File.Copy: that may share the blocks of both files on the disk, and then one bad spot would hit both.
-                using var target = new FileStream(unfinished, FileMode.Create, FileAccess.Write, FileShare.None, 0);
-                source.CopyTo(target, 1 << 20);
-                Flush(target);
-            }
-            catch
-            {
-                try { File.Delete(unfinished); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                throw;
-            }
-        }
-        Replace(unfinished, to);
+        using var source = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        Copy(source, to);
     }
 
-    /// <summary>A second name for the same file, or a copy on a disk that doesn't know that. The other name must be free.</summary>
-    public static void LinkOrCopy(string from, string to)
+    public static void Copy(FileStream source, string to)
     {
-        if (File.Exists(to)) throw new IOException($"{to} exists already");
-        if (OperatingSystem.IsWindows() ? CreateHardLinkW(to, from, 0) : link(from, to) == 0) FlushFolderOf(to);
-        else Copy(from, to);
+        string unfinished = to + Unfinished;
+        try
+        {
+            // Not File.Copy: that may share the blocks of both files on the disk, and then one bad spot would hit both.
+            using var target = new FileStream(unfinished, FileMode.Create, FileAccess.Write, FileShare.None, 0);
+            source.CopyTo(target, 1 << 20);
+            Flush(target);
+        }
+        catch
+        {
+            try { File.Delete(unfinished); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+        Replace(unfinished, to);
     }
 
     /// <summary>Gives a flushed file the name of another, in one step: at every moment there is either the old file or the new one.</summary>
@@ -151,9 +149,7 @@ internal static class SafeFiles
     [DllImport("libc", SetLastError = true)] static extern int open(string path, int flags);
     [DllImport("libc", SetLastError = true)] static extern int fsync(int handle);
     [DllImport("libc", SetLastError = true)] static extern int fcntl(int handle, int command);
-    [DllImport("libc", SetLastError = true)] static extern int link(string from, string to);
     [DllImport("libc")] static extern int close(int handle);
     [DllImport("kernel32", SetLastError = true)] static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle file);
-    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateHardLinkW(string to, string from, nint security);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, int flags);
 }

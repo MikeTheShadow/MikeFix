@@ -238,6 +238,42 @@ public sealed class SmallWorldOutsideTests : IDisposable
         Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
     }
 
+    /// <summary>As in the data folder: Saves and Backups beside each other. The newest backup is damaged by now, so the one before it is named.</summary>
+    [Fact]
+    public void It_names_the_newest_backup_that_is_sound()
+    {
+        string world = Path.Combine(Directory.CreateDirectory(files.At("Saves")).FullName, "world.vcdbs"), root = Path.Combine(files.At("Backups"), "MikeFix");
+        File.Move(files.Make("made"), world);
+        long time = 1_000_000;
+        var now = new DateTime(2026, 12, 27, 12, 0, 0);
+        using (var store = WorldStore.Open(world, () => time))
+        {
+            var backups = new Backups(store, new(1, 3, 0, ""), root, () => time, () => now, text => throw new InvalidOperationException(text), _ => { }) { Room = _ => long.MaxValue };
+            for (byte i = 0; i < 3; i++)
+            {
+                store.SavePlayer("a", [i]);
+                time += 120_000;
+                now = now.AddHours(1);
+                backups.Tick();
+                backups.Wait();
+            }
+        }
+        string[] made = [.. Directory.GetFiles(root, "*.vcdbs", SearchOption.AllDirectories).Order()];
+        Assert.Equal(3, made.Length);
+        SmallWorldFiles.Flip(made[2], (int)new FileInfo(made[2]).Length / 2);
+        File.WriteAllBytes(world, new byte[9000]);
+        var (code, text) = Run(null, "check", world);
+        Assert.Equal(1, code);
+        Assert.Contains("3 backups", text);
+        Assert.Contains(made[1], text);
+        Assert.DoesNotContain(made[0], text);
+        Assert.Contains("1 newer one is damaged", text);
+        // What it says can be used as it is.
+        (code, text) = Run("yes\n", "restore", world, made[1]);
+        Assert.True(code == 0, text);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
+
     [Fact]
     public void What_was_cut_off_is_finished_before_anything_else()
     {
