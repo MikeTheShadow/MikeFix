@@ -12,7 +12,7 @@ public sealed class SmallWorldRoomTests : IDisposable
 {
     const long MB = 1 << 20;
     readonly SmallWorldFiles files = new();
-    readonly List<string> told = [], stopped = [];
+    readonly List<string> told = [];
     long free = 10_000 * MB;
 
     string World => files.At("world");
@@ -20,7 +20,7 @@ public sealed class SmallWorldRoomTests : IDisposable
 
     public void Dispose() => files.Dispose();
 
-    DiskRoom Make() => new(World, () => free, told.Add, stopped.Add, 2 * MB);
+    DiskRoom Make() => new(World, () => free, told.Add, 2 * MB);
 
     [Fact]
     public void The_reserve_is_there_during_the_session_only()
@@ -62,7 +62,7 @@ public sealed class SmallWorldRoomTests : IDisposable
     }
 
     [Fact]
-    public void Players_hear_of_it_once_and_then_the_server_stops_once()
+    public void Players_hear_of_it_once()
     {
         using var room = Make();
         room.Tick();
@@ -80,32 +80,25 @@ public sealed class SmallWorldRoomTests : IDisposable
         free = 400 * MB;
         room.Tick();
         Assert.Equal(2, told.Count);
-        Assert.Empty(stopped);
-        free = 255 * MB;
-        for (int i = 0; i < 3; i++) room.Tick();
-        Assert.Single(stopped);
     }
 
-    /// <summary>A small server could never be started otherwise.</summary>
+    /// <summary>It would only take away from that.</summary>
     [Fact]
-    public void With_little_room_from_the_start_it_is_only_told()
+    public void With_little_room_from_the_start_there_is_no_reserve()
     {
         free = 200 * MB;
         using var room = Make();
         for (int i = 0; i < 3; i++) room.Tick();
         Assert.Single(told);
-        Assert.Empty(stopped);
-        // And nothing is taken away from that.
         Assert.False(File.Exists(Reserve));
     }
 
     [Fact]
     public void Not_knowing_how_much_is_free_stops_nobody()
     {
-        using var room = new DiskRoom(World, () => throw new IOException("a disk in a network"), told.Add, stopped.Add, 2 * MB);
+        using var room = new DiskRoom(World, () => throw new IOException("a disk in a network"), told.Add, 2 * MB);
         for (int i = 0; i < 3; i++) room.Tick();
         Assert.Empty(told);
-        Assert.Empty(stopped);
         Assert.True(File.Exists(Reserve));
     }
 
@@ -116,6 +109,5 @@ public sealed class SmallWorldRoomTests : IDisposable
         using var room = Make();
         for (int i = 0; i < 3; i++) room.Tick();
         Assert.False(room.GiveUp());
-        Assert.Empty(stopped);
     }
 }

@@ -202,8 +202,8 @@ public class MikeFixConfig
     public bool SmallWorlds = false;
 
     /// <summary>
-    /// While a small world is open, keeps 64 MB beside it for the last saves, tells players when the disk gets full, and stops the server while it can still
-    /// save. Off: saves wait in memory when the disk is full, and the server stops after a minute.
+    /// While a small world is open, keeps 64 MB beside it for the last saves, and tells players when the disk gets full. If it is full, that room is given up
+    /// and the server stops. Off: saves wait in memory then, and the server stops after a minute.
     /// </summary>
     [Group(Group.LessWork)]
     public bool SmallWorldWatchDisk = true;

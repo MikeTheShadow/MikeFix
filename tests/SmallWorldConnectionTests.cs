@@ -358,16 +358,11 @@ public sealed class SmallWorldConnectionTests : IDisposable
     {
         string world = files.Make("world"), reserve = world + DiskRoom.Name;
         var store = WorldStore.Open(world);
-        var stopped = new List<string>();
-        long free = 1L << 40;
-        var small = new SmallWorldConnection(store, log, (_, _) => { }, room: new DiskRoom(world, () => free, _ => { }, stopped.Add, 1 << 20));
+        var small = new SmallWorldConnection(store, log, (_, _) => { }, room: new DiskRoom(world, () => 1L << 40, _ => { }, 1 << 20));
         small.Upkeep();
         Assert.True(File.Exists(reserve));
         Assert.True(store.MakeRoom!());
         Assert.False(File.Exists(reserve));
-        free = 1 << 20;
-        small.Upkeep();
-        Assert.Single(stopped);
         small.Dispose();
         Assert.Equal([world], Directory.GetFiles(files.Folder));
     }
@@ -375,8 +370,8 @@ public sealed class SmallWorldConnectionTests : IDisposable
     [Fact]
     public void Watching_the_disk_can_be_switched_off()
     {
-        Assert.Null(SmallWorldStart.RoomFor(new MikeFixConfig { SmallWorldWatchDisk = false }, "world", _ => { }, _ => { }));
-        Assert.NotNull(SmallWorldStart.RoomFor(new MikeFixConfig(), "world", _ => { }, _ => { }));
+        Assert.Null(SmallWorldStart.RoomFor(new MikeFixConfig { SmallWorldWatchDisk = false }, "world", _ => { }));
+        Assert.NotNull(SmallWorldStart.RoomFor(new MikeFixConfig(), "world", _ => { }));
     }
 
     /// <summary>Whoever has switched them on relies on them. Once is enough, though, until one works again.</summary>

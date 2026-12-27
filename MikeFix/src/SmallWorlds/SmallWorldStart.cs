@@ -37,7 +37,7 @@ internal static class SmallWorldStart
 
         string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small,
             (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
-            world => RoomFor(MF.Config, world, Little, NoRoom));
+            world => RoomFor(MF.Config, world, Little));
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -52,8 +52,6 @@ internal static class SmallWorldStart
             log.Warning("{0}", text);
             Tell(text, 0);
         }
-
-        void NoRoom(string why) => OnTrouble(api, server, log, Tell, Trouble.Full, why);
 
         void Tell(string text, int afterMs)
         {
@@ -72,8 +70,8 @@ internal static class SmallWorldStart
     }
 
     /// <summary>Null if the player has switched it off.</summary>
-    public static DiskRoom? RoomFor(MikeFixConfig config, string world, Action<string> tell, Action<string> stop) =>
-        config.SmallWorldWatchDisk ? new(world, () => new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace, tell, stop) : null;
+    public static DiskRoom? RoomFor(MikeFixConfig config, string world, Action<string> tell) =>
+        config.SmallWorldWatchDisk ? new(world, () => new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace, tell) : null;
 
     /// <summary>Null if the player hasn't switched backups on.</summary>
     public static Backups? BackupsFor(MikeFixConfig config, WorldStore store, string standard, Action<string> warn, Action<string> note) =>
