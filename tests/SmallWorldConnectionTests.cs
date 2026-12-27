@@ -353,6 +353,32 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.Single(made);
     }
 
+    [Fact]
+    public void The_upkeep_watches_the_disk_and_closing_gives_the_room_back()
+    {
+        string world = files.Make("world"), reserve = world + DiskRoom.Name;
+        var store = WorldStore.Open(world);
+        var stopped = new List<string>();
+        long free = 1L << 40;
+        var small = new SmallWorldConnection(store, log, (_, _) => { }, room: new DiskRoom(world, () => free, _ => { }, stopped.Add, 1 << 20));
+        small.Upkeep();
+        Assert.True(File.Exists(reserve));
+        Assert.True(store.MakeRoom!());
+        Assert.False(File.Exists(reserve));
+        free = 1 << 20;
+        small.Upkeep();
+        Assert.Single(stopped);
+        small.Dispose();
+        Assert.Equal([world], Directory.GetFiles(files.Folder));
+    }
+
+    [Fact]
+    public void Watching_the_disk_can_be_switched_off()
+    {
+        Assert.Null(SmallWorldStart.RoomFor(new MikeFixConfig { SmallWorldWatchDisk = false }, "world", _ => { }, _ => { }));
+        Assert.NotNull(SmallWorldStart.RoomFor(new MikeFixConfig(), "world", _ => { }, _ => { }));
+    }
+
     /// <summary>Whoever has switched them on relies on them. Once is enough, though, until one works again.</summary>
     [Fact]
     public void Players_are_told_once_that_there_is_no_backup()

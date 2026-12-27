@@ -202,6 +202,13 @@ public class MikeFixConfig
     public bool SmallWorlds = false;
 
     /// <summary>
+    /// While a small world is open, keeps 64 MB beside it for the last saves, tells players when the disk gets full, and stops the server while it can still
+    /// save. Off: saves wait in memory when the disk is full, and the server stops after a minute.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool SmallWorldWatchDisk = true;
+
+    /// <summary>
     /// Makes a checked copy of an open small world every so often, on a thread of its own while the game goes on. Worlds in the format of the game are left to the game.
     /// </summary>
     [Group(Group.UsesMoreCores)]

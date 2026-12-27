@@ -22,16 +22,20 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     readonly ILogger log;
     readonly Action<string, int> tell;
     readonly Backups? backups;
+    readonly DiskRoom? room;
     Timer? upkeep;
     int busy;
     volatile bool toldNoBackup;
 
     /// <param name="tell">Tells all players something, after so many milliseconds</param>
     /// <param name="backups">What makes backups while the world is open, if anything does</param>
-    public SmallWorldConnection(WorldStore store, ILogger log, Action<string, int> tell, System.Func<SmallWorldConnection, Backups?>? backups = null)
+    /// <param name="room">What watches the disk, if anything does</param>
+    public SmallWorldConnection(WorldStore store, ILogger log, Action<string, int> tell, System.Func<SmallWorldConnection, Backups?>? backups = null, DiskRoom? room = null)
     {
         (this.store, this.log, this.tell) = (store, log, tell);
         this.backups = backups?.Invoke(this);
+        this.room = room;
+        if (room != null) store.MakeRoom = room.GiveUp;
     }
 
     public bool IsReadOnly => false;
@@ -52,6 +56,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         if (Interlocked.Exchange(ref busy, 1) != 0) return;
         try
         {
+            room?.Tick();
             store.Retry();
             if (store.LogSize > WorldStore.FoldAbove) store.Fold();
             backups?.Tick();
@@ -73,6 +78,8 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     {
         upkeep?.Dispose();
         backups?.Stop();
+        // Room for the last saves.
+        room?.Dispose();
         bool whole = store.Close();
         string keep = whole || store.LogSize == 0 ? "" : $" Keep {Path.GetFileName(store.Path)}-wal beside it: it holds the newest part.";
         if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them.{1}", store.Unsaved, keep);

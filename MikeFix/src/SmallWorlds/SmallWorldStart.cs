@@ -36,7 +36,8 @@ internal static class SmallWorldStart
         }
 
         string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small,
-            (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade));
+            (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
+            world => RoomFor(MF.Config, world, Little, NoRoom));
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -45,6 +46,14 @@ internal static class SmallWorldStart
         if (small == null) return;
         small.Trouble += (trouble, why) => OnTrouble(api, server, log, Tell, trouble, why);
         small.StartUpkeep();
+
+        void Little(string text)
+        {
+            log.Warning("{0}", text);
+            Tell(text, 0);
+        }
+
+        void NoRoom(string why) => OnTrouble(api, server, log, Tell, Trouble.Full, why);
 
         void Tell(string text, int afterMs)
         {
@@ -61,6 +70,10 @@ internal static class SmallWorldStart
             }
         }
     }
+
+    /// <summary>Null if the player has switched it off.</summary>
+    public static DiskRoom? RoomFor(MikeFixConfig config, string world, Action<string> tell, Action<string> stop) =>
+        config.SmallWorldWatchDisk ? new(world, () => new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace, tell, stop) : null;
 
     /// <summary>Null if the player hasn't switched backups on.</summary>
     public static Backups? BackupsFor(MikeFixConfig config, WorldStore store, string standard, Action<string> warn, Action<string> note) =>
@@ -83,6 +96,10 @@ internal static class SmallWorldStart
                 log.Fatal("The world file can't be written for more than a minute, so the server stops: {0}", why);
                 Stop("The world can't be saved: " + why, EnumExitMode.SoftExit);
                 break;
+            case Trouble.Full:
+                log.Fatal("There is no more room for the world, so the server saves and stops: {0}", why);
+                Stop("There is no more room for the world: " + why, EnumExitMode.SoftExit);
+                break;
             case Trouble.Damaged:
                 log.Fatal("The world file is damaged, so the server stops. Everything new is saved beside it: {0}", why);
                 Stop("The world file is damaged: " + why, EnumExitMode.SoftExit);
@@ -103,7 +120,7 @@ internal static class SmallWorldStart
 
     /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
     public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small,
-        System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null)
+        System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null, System.Func<string, DiskRoom?>? room = null)
     {
         small = null;
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
@@ -130,7 +147,7 @@ internal static class SmallWorldStart
             {
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 var store = WorldStore.Open(path);
-                small = new SmallWorldConnection(store, log, tell, connection => backups?.Invoke(store, connection));
+                small = new SmallWorldConnection(store, log, tell, connection => backups?.Invoke(store, connection), room?.Invoke(path));
                 place.SetValue(database, small);
                 log.Notification("Small world opened: all of it is sound, checked in {0} ms", time.ElapsedMilliseconds);
                 return null;

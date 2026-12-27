@@ -16,6 +16,8 @@ internal enum Trouble
     Waiting,
     /// <summary>They have waited for more than a minute. The server has to stop; saves still wait in their order and are tried until the end.</summary>
     Lasting,
+    /// <summary>The disk is full. The server has to stop: there is some room for its last saves, or none.</summary>
+    Full,
     /// <summary>Something that was saved before is damaged. New saves still go into the log, but nothing older is changed any more.</summary>
     Damaged,
     /// <summary>Writing itself found damage. Nothing is written any more.</summary>
@@ -50,8 +52,14 @@ internal sealed class WorldStore : IDisposable
     readonly Queue<(Trouble, string)> news = [];
     SqliteTransaction? transaction;
     long waitingSince, lastTry, lastSave, steps;
-    Trouble writing, reading;
+    Trouble writing, reading, disk;
     bool closed, telling;
+
+    /// <summary>
+    /// Called once, when the disk is full. True if there is more room now. From then on nothing is folded, which would need room as well: the log stays
+    /// beside the world.
+    /// </summary>
+    public Func<bool>? MakeRoom;
 
     /// <summary>Called without any lock, after the state has changed, with the reason.</summary>
     public event Action<Trouble, string>? Changed;
@@ -63,7 +71,7 @@ internal sealed class WorldStore : IDisposable
         get { lock (gate) return Current; }
     }
 
-    Trouble Current => writing == Trouble.Stopped ? writing : reading == Trouble.Damaged ? reading : writing;
+    Trouble Current => writing == Trouble.Stopped ? writing : reading == Trouble.Damaged ? reading : disk == Trouble.Full ? disk : writing;
 
     WorldStore(string path, SqliteConnection connection, Func<long>? clock)
     {
@@ -743,6 +751,12 @@ internal sealed class WorldStore : IDisposable
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
             {
                 lastTry = clock();
+                if (MakeRoom != null && disk != Trouble.Full && IsFull(e))
+                {
+                    bool more = MakeRoom();
+                    Set(ref disk, Trouble.Full, e.Message);
+                    if (more) continue;
+                }
                 if (writing == Trouble.None)
                 {
                     waitingSince = lastTry;
@@ -760,6 +774,9 @@ internal sealed class WorldStore : IDisposable
         }
         Set(ref writing, Trouble.None, "Everything is saved again");
     }
+
+    /// <summary>A limit for one user looks like a write that failed. If it was something else, stopping is right as well.</summary>
+    static bool IsFull(Exception e) => e is SqliteException { SqliteErrorCode: raw.SQLITE_FULL } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_WRITE or raw.SQLITE_IOERR_SHMSIZE };
 
     void Write(Call call)
     {
