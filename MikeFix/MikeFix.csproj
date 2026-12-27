@@ -47,6 +47,14 @@
             <HintPath>$(VINTAGE_STORY)/Lib/0Harmony.dll</HintPath>
             <Private>false</Private>
         </Reference>
+        <Reference Include="Microsoft.Data.Sqlite">
+            <HintPath>$(VINTAGE_STORY)/Lib/Microsoft.Data.Sqlite.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
+        <Reference Include="SQLitePCLRaw.core">
+            <HintPath>$(VINTAGE_STORY)/Lib/SQLitePCLRaw.core.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
     </ItemGroup>
 
     <ItemGroup>

@@ -27,6 +27,8 @@
         <Reference Include="$(VINTAGE_STORY)/Lib/protobuf-net.dll" />
         <Reference Include="$(VINTAGE_STORY)/Lib/SkiaSharp.dll" />
         <Reference Include="$(VINTAGE_STORY)/Lib/OpenTK*.dll" />
+        <Reference Include="$(VINTAGE_STORY)/Lib/Microsoft.Data.Sqlite.dll" />
+        <Reference Include="$(VINTAGE_STORY)/Lib/SQLitePCLRaw*.dll" />
     </ItemGroup>
 
   <ItemGroup>

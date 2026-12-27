@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds;
+using Vintagestory.API.MathTools;
+using Vintagestory.Common.Database;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+public sealed class SmallWorldLayoutTests : IDisposable
+{
+    readonly SqliteConnection world = SmallWorldFiles.Connect(":memory:");
+    public SmallWorldLayoutTests() => WorldLayout.Create(world);
+    public void Dispose() => world.Dispose();
+    object? Run(string sql) => SmallWorldFiles.Run(world, sql);
+
+    /// <summary>The game takes "no such record" for land it still has to make, so it must not get that answer.</summary>
+    [Theory]
+    [InlineData("select count(*) from chunk")]
+    [InlineData("select data from chunk")]
+    [InlineData("select position from chunk where position=5")]
+    [InlineData("select data from mapchunk where position=5")]
+    [InlineData("select position from mapregion")]
+    [InlineData("select exists(select 1 from mapregion)")]
+    public void Reading_without_us_is_an_error(string sql) => Assert.Throws<SqliteException>(() => Run(sql));
+
+    [Theory]
+    [InlineData("insert or replace into gamedata (savegameid, data) values (1, x'00')")]
+    [InlineData("insert into playerdata (playeruid, data) values ('a', x'00')")]
+    [InlineData("insert or replace into chunk (position, data) values (1, x'00')")]
+    [InlineData("insert or replace into mapchunk (position, data) values (1, x'00')")]
+    [InlineData("insert or replace into mapregion (position, data) values (1, x'00')")]
+    public void Writing_without_us_names_the_mod(string sql) => Assert.Contains(WorldLayout.LockMessage, Assert.Throws<SqliteException>(() => Run(sql)).Message);
+
+    [Theory]
+    [InlineData("delete from playerdata where playeruid='a'")]
+    [InlineData("update playerdata set data=x'01' where playeruid='a'")]
+    [InlineData("update gamedata set data=x'01'")]
+    [InlineData("delete from gamedata")]
+    public void Changing_what_is_there_without_us_names_the_mod(string sql)
+    {
+        Run("update mf_state set writer=1");
+        Run("insert into playerdata (playeruid, data) values ('a', x'00')");
+        Run("insert into gamedata (savegameid, data) values (1, x'00')");
+        Run("update mf_state set writer=0");
+        Assert.Contains(WorldLayout.LockMessage, Assert.Throws<SqliteException>(() => Run(sql)).Message);
+    }
+
+    /// <summary>The game prepares these while it opens a world, before any mod is loaded. If that failed, the world would look broken.</summary>
+    [Theory]
+    [InlineData("INSERT OR REPLACE INTO chunk (position, data) VALUES (@position,@data)")]
+    [InlineData("INSERT OR REPLACE INTO mapchunk (position, data) VALUES (@position,@data)")]
+    [InlineData("INSERT OR REPLACE INTO mapregion (position, data) VALUES (@position,@data)")]
+    [InlineData("SELECT data FROM chunk WHERE position=@position")]
+    [InlineData("SELECT position FROM mapchunk WHERE position=@position")]
+    [InlineData("SELECT data FROM mapregion WHERE position=@position")]
+    public void The_commands_of_the_game_can_be_prepared(string sql)
+    {
+        using var command = world.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("@position", 5);
+        if (sql.Contains("@data")) command.Parameters.AddWithValue("@data", new byte[1]);
+        command.Prepare();
+    }
+
+    [Theory]
+    [InlineData("CREATE TABLE IF NOT EXISTS chunk (position integer PRIMARY KEY, data BLOB);")]
+    [InlineData("CREATE TABLE IF NOT EXISTS gamedata (savegameid integer PRIMARY KEY, data BLOB);")]
+    [InlineData("CREATE TABLE IF NOT EXISTS playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB);")]
+    [InlineData("CREATE index IF NOT EXISTS index_playeruid on playerdata(playeruid);")]
+    public void The_game_creating_its_tables_changes_nothing(string sql)
+    {
+        Run(sql);
+        Assert.Null(WorldLayout.Unexpected(world, null));
+    }
+
+    [Fact]
+    public void Nothing_and_zero_bytes_have_different_sums() => Assert.NotEqual(WorldLayout.Sum("mf_chunk", 1, null), WorldLayout.Sum("mf_chunk", 1, []));
+
+    [Fact]
+    public void The_same_bytes_elsewhere_have_another_sum()
+    {
+        byte[] data = [1, 2, 3];
+        Assert.NotEqual(WorldLayout.Sum("mf_chunk", 1, data), WorldLayout.Sum("mf_chunk", 2, data));
+        Assert.NotEqual(WorldLayout.Sum("mf_chunk", 1, data), WorldLayout.Sum("mf_mapchunk", 1, data));
+    }
+
+    /// <summary>Files have to stay readable: this number must never change.</summary>
+    [Fact]
+    public void The_sum_is_the_one_in_the_files() => Assert.Equal(-2500987995016288448L, WorldLayout.Sum("mf_chunk", 0x0102030405060708, [9, 10]));
+
+    [Fact]
+    public void Every_position_has_a_place_of_its_own_in_the_list()
+    {
+        var places = new HashSet<(long, int)>();
+        int[] corners = [0, 1, 31, 32, 63, (1 << 21) - 1, 1 << 21, (1 << 22) - 1];
+        int count = 0;
+        foreach (int x in corners)
+        foreach (int z in corners)
+        foreach (int dimension in new[] { 0, 1, 31, 32, 1023 })
+        {
+            foreach (int y in new[] { 0, 1, 255, 511 }) Add(RecordKind.Chunk, (long)ChunkPos.ToChunkIndex(x, y, z, dimension));
+            Add(RecordKind.MapChunk, (long)ChunkPos.ToChunkIndex(x, 0, z, dimension));
+            Add(RecordKind.MapRegion, (long)ChunkPos.ToChunkIndex(x, 0, z, dimension));
+        }
+        Assert.Equal(count, places.Count);
+
+        void Add(RecordKind kind, long position)
+        {
+            Assert.True(WorldLayout.Fits(kind, position));
+            var place = WorldLayout.InList(kind, position);
+            Assert.InRange(place.bit, 0, 1023);
+            places.Add(place);
+            count++;
+        }
+    }
+
+    [Fact]
+    public void Positions_the_list_cannot_hold_do_not_fit()
+    {
+        Assert.False(WorldLayout.Fits(RecordKind.Chunk, -1));
+        Assert.False(WorldLayout.Fits(RecordKind.MapChunk, 1L << 54));
+        Assert.False(WorldLayout.Fits(RecordKind.MapRegion, 1L << 54));
+        Assert.True(WorldLayout.Fits(RecordKind.Chunk, long.MaxValue));
+    }
+
+    [Fact]
+    public void An_untouched_layout_is_as_expected() => Assert.Null(WorldLayout.Unexpected(world, null));
+
+    [Theory]
+    [InlineData("create table extra(a)", "extra")]
+    [InlineData("alter table playerdata add column more", "playerdata")]
+    [InlineData("drop trigger mf_lock_gamedata_update", "mf_lock_gamedata_update")]
+    [InlineData("drop index index_playeruid", "index_playeruid")]
+    [InlineData("drop table mf_list", "mf_list")]
+    public void A_changed_layout_is_noticed(string sql, string name)
+    {
+        Run(sql);
+        Assert.Contains(name, WorldLayout.Unexpected(world, null));
+    }
+}
