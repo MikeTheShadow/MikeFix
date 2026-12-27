@@ -600,4 +600,52 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.Equal(3, asked);
         Assert.Equal(Trouble.Full, store.State);
     }
+
+    /// <summary>However long a dying disk takes to flush the log for folding, no save is half written meanwhile.</summary>
+    [Fact]
+    public void No_save_is_written_while_folding_flushes_the_log()
+    {
+        using var store = WorldStore.CreateNew(files.At("small"));
+        for (int i = 0; i < 20; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 100_000))]);
+        System.Threading.Tasks.Task? save = null;
+        long size = 0;
+        int times = 0;
+        store.Flushing = () =>
+        {
+            times++;
+            size = store.LogSize;
+            save = System.Threading.Tasks.Task.Run(() => store.SavePlayer("meanwhile", [1]));
+            Assert.False(save.Wait(300));
+            Assert.Equal(size, store.LogSize);
+        };
+        Assert.True(store.Fold());
+        Assert.Equal(1, times);
+        Assert.True(save!.Wait(10_000));
+        Assert.Equal([1], store.Player("meanwhile"));
+        Assert.Equal(0, store.Unsaved);
+    }
+
+    [Fact]
+    public void If_folding_can_not_flush_the_log_it_is_written_again()
+    {
+        string world = files.At("small");
+        using var store = WorldStore.CreateNew(world);
+        for (int i = 0; i < 20; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 100_000))]);
+        bool fails = true;
+        // What is thrown there is the same for SQLite as a disk that fails.
+        store.Flushing = () =>
+        {
+            if (fails) throw new IOException("a broken disk");
+        };
+        var old = new DateTime(2020, 1, 1);
+        File.SetLastWriteTime(world + "-wal", old);
+        Assert.False(store.Fold());
+        Assert.NotEqual(old, File.GetLastWriteTime(world + "-wal"));
+        Assert.Equal(0, store.Unsaved);
+        Assert.Equal(Trouble.None, store.State);
+        fails = false;
+        Assert.True(store.Fold());
+        Assert.True(store.Close());
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+    }
 }

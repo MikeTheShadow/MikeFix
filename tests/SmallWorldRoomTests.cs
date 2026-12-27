@@ -146,6 +146,8 @@ public sealed class SmallWorldRoomTests : IDisposable
     [InlineData(10, 1034, 1L << 40, false)]
     [InlineData(10, 1034, null, false)]
     [InlineData(5, 5, 1000L, false)]
+    [InlineData(0, 0, 1000L, true)]
+    [InlineData(0, 0, 1L << 40, false)]
     public void What_a_full_disk_looks_like(int code, int extended, long? free, bool full) =>
-        Assert.Equal(full, WorldStore.IsFull(new Microsoft.Data.Sqlite.SqliteException("", code, extended), () => free));
+        Assert.Equal(full, WorldStore.IsFull(code == 0 ? new IOException("no room") : new Microsoft.Data.Sqlite.SqliteException("", code, extended), () => free));
 }

@@ -185,7 +185,7 @@ internal sealed class WorldStore : IDisposable
     /// <summary>Calls that aren't in the file. After closing: that never got into it.</summary>
     public int Unsaved
     {
-        get { lock (gate) return waiting.Count; }
+        get { lock (gate) return waiting.Count + (logUnsure ? 1 : 0); }
     }
 
     /// <summary>
@@ -239,44 +239,45 @@ internal sealed class WorldStore : IDisposable
 
     bool MayFold => waiting.Count == 0 && !logUnsure && Current == Trouble.None;
 
-    /// <summary>
-    /// The first thing that folding does is to flush the log. If that fails while a save is being written, the system may forget the half that is there, and
-    /// flushing it for the save then succeeds nevertheless. Linux tells everybody who has the file open, but not every system does. So no save is written in
-    /// that moment. All that was saved before is flushed already, so it is a short one.
-    /// </summary>
+    /// <summary>The long part, while saves go on. Only while it flushes the log, none is written: see <see cref="LogFlush"/>.</summary>
     bool FoldBesideSaves(SqliteConnection own)
     {
-        using var begins = new ManualResetEventSlim();
-        Task<bool>? folding = null;
-        bool begun = Locked(() =>
+        // Opens the log.
+        using (var read = own.CreateCommand())
         {
-            if (!MayFold) return false;
-            folding = Task.Factory.StartNew(() =>
+            read.CommandText = "select count(*) from sqlite_master";
+            read.ExecuteScalar();
+        }
+        using var flush = LogFlush.Take(own, real =>
+        {
+            lock (gate)
             {
-                begins.Set();
-                try
-                {
-                    // The rest is done while the game waits, so it has to be short.
-                    return Checkpoint(own, "passive", out long left) && left <= MostLeft;
-                }
-                catch
-                {
-                    // At once, before anything else: if that moment was longer, a save may be about to end.
-                    logUnsure = true;
-                    throw;
-                }
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            begins.Wait();
-            Task.WaitAny([folding], FlushMs);
-            return true;
+                logUnsure = true;
+                Flushing?.Invoke();
+                int result = real();
+                logUnsure = result != 0;
+                return result;
+            }
         });
-        return begun && folding!.GetAwaiter().GetResult();
+        // The rest is done while the game waits, so it has to be short.
+        if (flush != null) return Checkpoint(own, "passive", out long left) && left <= MostLeft;
+        // Then the game has to wait for all of it.
+        return Locked(() =>
+        {
+            try { return MayFold && Checkpoint(own, "passive", out _); }
+            catch
+            {
+                logUnsure = true;
+                throw;
+            }
+        });
     }
 
-    const int FlushMs = 50;
+    /// <summary>For tests: folding flushes the log now, and holds the lock.</summary>
+    internal Action? Flushing;
 
-    /// <summary>Folding could not flush the log, or not fold it. Until the log was written again, nothing counts as saved.</summary>
-    volatile bool logUnsure;
+    /// <summary>Folding could not flush the log. Until the log was written again, nothing counts as saved.</summary>
+    bool logUnsure;
 
     void WriteLogAgain()
     {
@@ -818,8 +819,6 @@ internal sealed class WorldStore : IDisposable
                 if (waiting.First is not { } first) break;
                 Write(first.Value);
                 steps++;
-                // While this was written, folding may have failed to flush it.
-                if (logUnsure) WriteLogAgain();
                 waiting.RemoveFirst();
             }
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
@@ -860,7 +859,7 @@ internal sealed class WorldStore : IDisposable
     /// are full; but that can also fail for a moment, so then it depends on what is free.
     /// </summary>
     internal static bool IsFull(Exception e, Func<long?> free) => e is SqliteException { SqliteErrorCode: raw.SQLITE_FULL } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_WRITE or raw.SQLITE_IOERR_SHMSIZE }
-        || e is SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_FSYNC or raw.SQLITE_IOERR_DIR_FSYNC } && free() is < 64L << 20;
+        || e is IOException or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_FSYNC or raw.SQLITE_IOERR_DIR_FSYNC } && free() is < 64L << 20;
 
     void Write(Call call)
     {
