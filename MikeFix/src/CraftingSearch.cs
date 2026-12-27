@@ -22,6 +22,7 @@ namespace MikeFix;
 /// </summary>
 internal static class CraftingSearchPatch
 {
+    public const string Name = "crafting search";
     static readonly MethodInfo find = AccessTools.Method(typeof(InventoryCraftingGrid), "FindMatchingRecipe") ?? throw new MissingMethodException("InventoryCraftingGrid.FindMatchingRecipe");
     static readonly MethodInfo foundMatch = AccessTools.Method(typeof(InventoryCraftingGrid), "FoundMatch") ?? throw new MissingMethodException("InventoryCraftingGrid.FoundMatch");
     static readonly GameMethod search = new(nameof(MikeFixConfig.SpeedUpCrafting), find, foundMatch);

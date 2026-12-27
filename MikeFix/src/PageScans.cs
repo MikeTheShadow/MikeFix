@@ -397,6 +397,7 @@ internal sealed class PageIndex
 /// <summary>Hands the game's page-building loops the entries from the PageIndex instead of everything there is.</summary>
 internal static class PageScans
 {
+    public const string Name = "handbook page index";
     static readonly ConditionalWeakTable<ItemStack[], PageIndex> indexes = new();
     static readonly ConditionalWeakTable<List<EntityProperties>, List<EntityProperties>> withDiet = new();
     static bool gaveUp;
@@ -676,7 +677,7 @@ internal static class PageScans
     /// <summary>Builds the index a little at a time while the game runs, so the first page is as quick as the rest.</summary>
     public static void Prepare(ICoreClientAPI capi)
     {
-        if (!MF.Config.NarrowHandbookPages || gaveUp || ObjectCacheUtil.TryGet<ItemStack[]>(capi, "handbookallstacks") is not { } all) return;
+        if (!MF.Config.NarrowHandbookPages || !Patches.IsOn(Name) || gaveUp || ObjectCacheUtil.TryGet<ItemStack[]>(capi, "handbookallstacks") is not { } all) return;
         long listener = 0;
         listener = capi.Event.RegisterGameTickListener(_ =>
         {

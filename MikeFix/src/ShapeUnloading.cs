@@ -21,6 +21,7 @@ namespace MikeFix;
 /// </summary>
 internal static class ShapeUnloadingPatch
 {
+    public const string Name = "shape unloading";
     static readonly AccessTools.FieldRef<ShapeTesselatorManager, UnloadableShape> basicCubeOf = AccessTools.FieldRefAccess<ShapeTesselatorManager, UnloadableShape>("basicCubeShape");
     static readonly AccessTools.FieldRef<ShapeTesselator, ClientMain> tesselatorGameOf = AccessTools.FieldRefAccess<ShapeTesselator, ClientMain>("game");
 
@@ -47,7 +48,8 @@ internal static class ShapeUnloadingPatch
     /// <summary>The same as the game's, but the shape only counts as loaded once it is complete.</summary>
     static bool LoadPrefix(UnloadableShape __instance, ClientMain game, AssetLocationAndSource srcandLoc, ref bool __result)
     {
-        if (!Active) return true;
+        // Also while AssetUnloader may be dropping the files.
+        if (!Active && !MF.Config.UnloadClientAssetsAfterLoad) return true;
         lock (__instance)
         {
             if (__instance.Loaded && __instance.Elements != null)
@@ -129,7 +131,7 @@ internal static class ShapeUnloadingPatch
     static void LoadedPostfix(ClientMain ___game)
     {
         var manager = ___game.TesselatorManager;
-        if (!MF.Config.UnloadShapesAfterLoad || ClientSettings.OptimizeRamMode == 2 || manager.shapes == null) return;
+        if (!MF.Config.UnloadShapesAfterLoad || !ScopedUnpatchAll.IsOn || ClientSettings.OptimizeRamMode == 2 || manager.shapes == null) return;
         int unloaded = Unload(manager.shapes, basicCubeOf(manager), HasFile);
         ___game.Logger.Notification("[mikefix] Unloaded {0:N0} of {1:N0} block and item shapes; the game reads them again when needed", unloaded, manager.shapes.Count);
     }

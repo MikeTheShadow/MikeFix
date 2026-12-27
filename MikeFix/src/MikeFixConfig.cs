@@ -406,7 +406,7 @@ public class MikeFixConfig
     public bool PreventBrokenPageCrash = true;
 
     /// <summary>
-    /// Where another mod changes the code that a feature speeds up, the feature leaves that part to the game, so that the other mod works. Write
+    /// Where another mod changes the code that a feature speeds up, most features leave that part to the game, so that the other mod works. Write
     /// that in the log, once per start of the game, with the setting, the mod and the method: it can explain why something is still slow.
     /// </summary>
     [Group(Group.Fixes)]

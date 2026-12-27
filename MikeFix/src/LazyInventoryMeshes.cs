@@ -15,6 +15,7 @@ namespace MikeFix;
 /// </summary>
 internal static class LazyInventoryMeshesPatch
 {
+    public const string Name = "lazy inventory meshes";
     static readonly AccessTools.FieldRef<ShapeTesselatorManager, ClientMain> gameOf =
         AccessTools.FieldRefAccess<ShapeTesselatorManager, ClientMain>("game");
 
@@ -45,16 +46,19 @@ internal static class LazyInventoryMeshesPatch
 
     static HarmonyMethod Mine(string name) => new(typeof(LazyInventoryMeshesPatch), name);
 
+    /// <summary>Not if a mod could remove the patches meanwhile: then nothing would make the pictures that are still missing.</summary>
+    static bool Later => MF.Config.LazyInventoryMeshes && ScopedUnpatchAll.IsOn;
+
     static bool TesselateItemsPrefix(int maxCount, ref int __result)
     {
-        if (!MF.Config.LazyInventoryMeshes) return true;
+        if (!Later) return true;
         __result = maxCount;
         return false;
     }
 
     static bool TesselateBlocksForInventoryAsyncPrefix(ShapeTesselatorManager __instance, IList<Block> blocks)
     {
-        if (!MF.Config.LazyInventoryMeshes) return true;
+        if (!Later) return true;
         try
         {
             MarkColorMapUsage(__instance, gameOf(__instance), blocks);
@@ -69,7 +73,7 @@ internal static class LazyInventoryMeshesPatch
 
     static bool TesselateBlocksForInventoryPrefix(ShapeTesselatorManager __instance, IList<Block> blocks, int maxCount, ref int __result)
     {
-        if (!MF.Config.LazyInventoryMeshes) return true;
+        if (!Later) return true;
         MarkColorMapUsage(__instance, gameOf(__instance), blocks);
         blockTesselationHalfCompleted(__instance);
         __result = maxCount;
@@ -79,7 +83,7 @@ internal static class LazyInventoryMeshesPatch
     /// <summary>When reloading shapes in-game, clear cached item refs so they are rebuilt on demand.</summary>
     static void ReloadPrefix(ShapeTesselatorManager __instance)
     {
-        if (!MF.Config.LazyInventoryMeshes) return;
+        if (!Later) return;
         lock (creating) // the chunk thread may be asking for one: it must find both or neither
         {
             if (__instance.itemModelRefsInventory is { } items)

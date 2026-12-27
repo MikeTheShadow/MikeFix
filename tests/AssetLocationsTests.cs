@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.Util;
+using Vintagestory.Common;
+using Vintagestory.Client.NoObf;
 using Xunit;
 
 namespace MikeFix.Tests;
@@ -99,5 +101,54 @@ public class BlockSearchTests
 
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++) Assert.Same(expected[i], actual[i]);
+    }
+
+    // The game's rules for blocks are not those for items: here a star as the mod is no wildcard, and matches nothing.
+    public static TheoryData<string, string> Searches()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var domain in new[] { "game", "foodshelves", "unknownmod", "*", "ga*", "Game", "" })
+        {
+            foreach (var path in new[] { "rock-granite", "rock-*", "ore-*-granite", "*", "**", "*granite*", "*-granite", "r*k-*", "ro*ock-granite", "Rock-*", "ROCK-GRANITE", "@rock-(granite|basalt)", "@Rock-.*", "@.*", "@rock-granite|ore-.*",
+                "^rock-*", "rock-granite*", "rock.granite*", "nonexistent", "air", "" }) data.Add(domain, path);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Searches))]
+    public void Finds_the_same_blocks_as_the_game(string domain, string path)
+    {
+        var blocks = SampleBlocks().ToArray();
+        var wildcard = new AssetLocation(domain, path);
+        // With its codes, as the game has them: whole names are looked up there.
+        var game = (ClientMain)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ClientMain));
+        System.GC.SuppressFinalize(game);
+        game.BlocksByCode = blocks.Where(b => !b.IsMissing).ToDictionary(b => b.Code);
+        var list = new BlockList(game, blocks);
+        var expected = list.Search(wildcard);
+
+        Block[] actual = null!;
+        if (BlockSearchPatch.SearchBlocksPrefix(list, wildcard, ref actual)) return; // left to the game
+
+        Assert.Equal(expected.Select(b => b.Code.ToString()), actual.Select(b => b.Code.ToString()));
+    }
+
+    [Theory]
+    [MemberData(nameof(Searches))]
+    public void Finds_the_same_items_as_the_game(string domain, string path)
+    {
+        var items = SampleBlocks().Select(b => new Item { ItemId = b.Id, Code = b.Code, IsMissing = b.IsMissing }).ToList();
+        var wildcard = new AssetLocation(domain, path);
+        var game = (ClientMain)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ClientMain));
+        System.GC.SuppressFinalize(game);
+        game.Items = items;
+        game.ItemsByCode = items.Where(i => !i.IsMissing).ToDictionary(i => i.Code);
+        var expected = game.SearchItems(wildcard);
+
+        object?[] arguments = [game, wildcard, null];
+        if ((bool)HarmonyLib.AccessTools.Method(typeof(BlockSearchPatch), "SearchItemsPrefix").Invoke(null, arguments)!) return; // left to the game
+
+        Assert.Equal(expected.Select(i => i.Code.ToString()), ((Item[])arguments[2]!).Select(i => i.Code.ToString()));
     }
 }

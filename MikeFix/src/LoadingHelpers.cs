@@ -50,8 +50,15 @@ internal static class LoadingHelpersPatch
         return false;
     }
 
+    static GameMethod fill = Fill();
+    static GameMethod Fill() => new(nameof(MikeFixConfig.SpeedUpTypeLoading),
+        AccessTools.Method(typeof(RegistryObject), nameof(RegistryObject.FillPlaceHolder), [typeof(string), typeof(string), typeof(string)]));
+
+    /// <summary>For the tests: otherwise the answer is up to a second old.</summary>
+    internal static void AskAgain() => fill = Fill();
+
     static bool FillPrefix(string input, string search, string replace, ref string __result) =>
-        !MF.Config.SpeedUpTypeLoading || !Placeholders.TryFill(input, search, replace, out __result);
+        !MF.Config.SpeedUpTypeLoading || !fill.IsUnchanged || !Placeholders.TryFill(input, search, replace, out __result);
 }
 
 /// <summary>

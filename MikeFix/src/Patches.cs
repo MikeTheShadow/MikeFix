@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -21,11 +22,11 @@ internal static class Patches
         ("JSON line info", (harmony, log) => JsonLineInfoPatch.Apply(harmony)),
         ("handbook dummy inventory", (harmony, log) => HandbookInventoryPatch.Apply(harmony)),
         ("scoped Harmony UnpatchAll()", (harmony, log) => ScopedUnpatchAll.Apply(harmony)),
-        ("compressed join packet", (harmony, log) => JoinPacketPatch.Apply(harmony)),
+        (JoinPacketPatch.Name, (harmony, log) => JoinPacketPatch.Apply(harmony)),
         ("translations", (harmony, log) => TranslationPatch.Apply(harmony)),
         ("type loading", (harmony, log) => TypeLoadingPatch.Apply(harmony)),
         ("asset locations", (harmony, log) => AssetLocationPatch.Apply(harmony)),
-        ("block and item creation", (harmony, log) => ObjectCreationPatch.Apply(harmony)),
+        (ObjectCreationPatch.Name, (harmony, log) => ObjectCreationPatch.Apply(harmony)),
         ("block search", (harmony, log) => BlockSearchPatch.Apply(harmony)),
         ("mod loading", (harmony, log) => ModLoadingPatch.Apply(harmony)),
         ("recipe index", (harmony, log) => RecipeIndexPatch.Apply(harmony)),
@@ -33,7 +34,7 @@ internal static class Patches
         ("client recipes", (harmony, log) => ClientRecipesPatch.Apply(harmony)),
         ("assets packet", (harmony, log) => AssetsPacketPatch.Apply(harmony)),
         ("shape loading", (harmony, log) => ShapeLoadingPatch.Apply(harmony)),
-        ("lazy inventory meshes", (harmony, log) => LazyInventoryMeshesPatch.Apply(harmony)),
+        (LazyInventoryMeshesPatch.Name, (harmony, log) => LazyInventoryMeshesPatch.Apply(harmony)),
         ("atlas images", (harmony, log) => AtlasImagesPatch.Apply(harmony)),
         ("loading helpers", (harmony, log) => LoadingHelpersPatch.Apply(harmony)),
         ("recipe code search", (harmony, log) => CodeSearchPatch.Apply(harmony)),
@@ -42,17 +43,17 @@ internal static class Patches
         ("compaction on entry", (harmony, log) => EntryCompactionPatch.Apply(harmony)),
         ("mod loading hooks", (harmony, log) => ModFixesPatch.Apply(harmony, log)),
         ("structure schematics", (harmony, log) => SchematicsPatch.Apply(harmony)),
-        ("shape unloading", (harmony, log) => ShapeUnloadingPatch.Apply(harmony)),
-        ("sound memory", (harmony, log) => SoundMemoryPatch.Apply(harmony)),
+        (ShapeUnloadingPatch.Name, (harmony, log) => ShapeUnloadingPatch.Apply(harmony)),
+        (SoundMemoryPatch.Name, (harmony, log) => SoundMemoryPatch.Apply(harmony)),
         ("far shadows", (harmony, log) => FarShadowsPatch.Apply(harmony)),
         ("motion guard", (harmony, log) => MotionGuardPatch.Apply(harmony)),
         ("missing liquids", (harmony, log) => LiquidPicturePatch.Apply(harmony)),
         ("broken handbook pages", (harmony, log) => BrokenPagePatch.Apply(harmony)),
         ("saving before closing", (harmony, log) => SaveOnClosePatch.Apply(harmony)),
-        ("handbook recipes", (harmony, log) => HandbookPatch.Apply(harmony)),
+        (HandbookPatch.Name, (harmony, log) => HandbookPatch.Apply(harmony)),
         ("handbook search", (harmony, log) => HandbookSearch.Apply(harmony)),
         ("handbook list", (harmony, log) => LazyDescriptions.Apply(harmony)),
-        ("handbook page index", (harmony, log) => PageScans.Apply(harmony)),
+        (PageScans.Name, (harmony, log) => PageScans.Apply(harmony)),
         ("handbook page lists", (harmony, log) => PageLists.Apply(harmony)),
         ("handbook item pages", (harmony, log) => LazyPages.Apply(harmony)),
         ("saved land", (harmony, log) => SavedLandPatch.Apply(harmony)),
@@ -66,18 +67,42 @@ internal static class Patches
         ("structure texts", (harmony, log) => StructureTextsPatch.Apply(harmony)),
         ("turning chiselled blocks", (harmony, log) => ChiselledTurningPatch.Apply(harmony)),
         ("light of new land", (harmony, log) => NewLandLightPatch.Apply(harmony)),
-        ("unused structures", (harmony, log) => StructurePacking.Apply(harmony)),
+        (StructurePacking.Name, (harmony, log) => StructurePacking.Apply(harmony)),
         ("sent chunks", (harmony, log) => SentChunksPatch.Apply(harmony)),
         ("inventory grids", (harmony, log) => SlotGridPatch.Apply(harmony)),
         ("inventories of handbook pages", (harmony, log) => HandbookPageInventoryPatch.Apply(harmony)),
         ("JSON texts", (harmony, log) => JsonTextPatch.Apply(harmony)),
         ("animator depth", (harmony, log) => AnimatorDepthPatch.Apply(harmony)),
-        ("crafting search", (harmony, log) => CraftingSearchPatch.Apply(harmony)),
+        (CraftingSearchPatch.Name, (harmony, log) => CraftingSearchPatch.Apply(harmony)),
         ("building help", (harmony, log) => BuildingHelpPatch.Apply(harmony)),
         ("saving map regions", (harmony, log) => RegionSavingPatch.Apply(harmony)),
         ("pause before saving", (harmony, log) => PauseSoonerPatch.Apply(harmony)),
         ("copies of chunk meshes", (harmony, log) => ChunkMeshCopiesPatch.Apply(harmony)),
     ];
+
+    /// <summary>Features that are only safe while another one is on, too.</summary>
+    static readonly (string Name, string Needs)[] needs =
+    [
+        (LazyInventoryMeshesPatch.Name, ShapeUnloadingPatch.Name), // makes pictures when the game has already dropped the shapes and their files
+    ];
+
+    /// <summary>The features that were applied and not taken back, each with the id of its patches and the methods they are on.</summary>
+    static readonly ConcurrentDictionary<string, (string Id, MethodBase[] Methods)> applied = new();
+
+    /// <summary>
+    /// Whether all patches of a feature are in place. Code outside of the patches has to ask this before it drops or changes anything that they
+    /// bring back: the feature may not have fitted this version of the game, or another mod may have removed its patches since.
+    /// </summary>
+    public static bool IsOn(string name) => applied.TryGetValue(name, out var its) && its.Methods.Length > 0 && its.Methods.All(m => Harmony.GetPatchInfo(m)?.Owners.Contains(its.Id) == true);
+
+    /// <summary>
+    /// The same for what only the patches bring back later, maybe hours from now. Until then, a mod that calls UnpatchAll() without an id would remove them,
+    /// unless <see cref="ScopedUnpatchAll"/> limits it.
+    /// </summary>
+    public static bool WillStay(string name) => ScopedUnpatchAll.IsOn && IsOn(name);
+
+    /// <summary>For tests.</summary>
+    internal static void ForgetAll() => applied.Clear();
 
     /// <summary>
     /// A dedicated server shows nothing, and its download has none of the libraries for a window. This one can't even be tried without them.
@@ -86,7 +111,29 @@ internal static class Patches
     internal static IEnumerable<(string Name, Action<Harmony, ILogger> Apply)> For(bool dedicatedServer) => features.Where(f => !dedicatedServer || f.Name != "handbook item pages");
 
     /// <summary>Returns the names of the features that are off because they didn't fit.</summary>
-    public static List<string> ApplyAll(Harmony harmony, ILogger log, bool dedicatedServer = false) => [.. For(dedicatedServer).Where(f => !Try(harmony, log, f.Name, f.Apply)).Select(f => f.Name)];
+    public static List<string> ApplyAll(Harmony harmony, ILogger log, bool dedicatedServer = false) => Apply(For(dedicatedServer), harmony, log);
+
+    internal static List<string> Apply(IEnumerable<(string Name, Action<Harmony, ILogger> Apply)> wanted, Harmony harmony, ILogger log)
+    {
+        List<string> off = [.. wanted.Where(f => !Try(harmony, log, f.Name, f.Apply)).Select(f => f.Name)];
+        foreach (var (name, other) in needs)
+        {
+            if (!applied.ContainsKey(name) || applied.ContainsKey(other)) continue;
+            log.Warning("Took back {0}, because it needs {1}, which is off", name, other);
+            TakeBack(new Harmony(IdOf(harmony, name)), log, name);
+            off.Add(name);
+        }
+        return off;
+    }
+
+    static string IdOf(Harmony harmony, string name) => $"{harmony.Id}.{name.Replace(' ', '-')}";
+
+    static void TakeBack(Harmony own, ILogger log, string name)
+    {
+        applied.TryRemove(name, out _); // first, so that nothing starts while the patches go
+        try { own.UnpatchAll(own.Id); }
+        catch (Exception e) { log.Error("Could not take back what was patched for {0}: {1}", name, e); }
+    }
 
     /// <summary>True if at least one of this mod's patches is still in place.</summary>
     public static bool AnyApplied(Harmony harmony) =>
@@ -95,20 +142,21 @@ internal static class Patches
     /// <summary>Applies a feature completely or not at all. Each gets its own id, so that its patches can be told from the others.</summary>
     internal static bool Try(Harmony harmony, ILogger log, string name, Action<Harmony, ILogger> apply)
     {
-        var own = new Harmony($"{harmony.Id}.{name.Replace(' ', '-')}");
+        var own = new Harmony(IdOf(harmony, name));
+        applied.TryRemove(name, out _);
         try
         {
             apply(own, log);
             var changed = ReplacedBy(own.Id).Where(m => !KnownCode.Knows(m)).Select(KnownCode.Name).ToList();
             if (changed.Count > 0) throw new NotSupportedException($"this version of the game has other code than it was made for in {string.Join(", ", changed)}");
+            applied[name] = (own.Id, [.. own.GetPatchedMethods()]);
             log.Notification("Patched: {0}", name);
             return true;
         }
         catch (Exception e)
         {
             log.Error("Could not patch {0}, that feature is off: {1}", name, e);
-            try { own.UnpatchAll(own.Id); }
-            catch (Exception e2) { log.Error("Could not take back what was patched for {0}: {1}", name, e2); }
+            TakeBack(own, log, name);
             return false;
         }
     }

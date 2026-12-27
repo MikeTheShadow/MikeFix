@@ -150,6 +150,7 @@ internal sealed class SafeToCreate
 /// </summary>
 internal static class ObjectCreationPatch
 {
+    public const string Name = "block and item creation";
     static readonly MethodInfo createBlock = AccessTools.Method(typeof(BlockType), nameof(BlockType.CreateBlock));
     static readonly MethodInfo createItem = AccessTools.Method(typeof(ItemType), nameof(ItemType.CreateItem));
     static readonly MethodInfo readBlock = AccessTools.Method(typeof(BlockTypeNet), nameof(BlockTypeNet.ReadBlockTypePacket));
@@ -179,8 +180,9 @@ internal static class ObjectCreationPatch
 
     // Server ---------------------------------------------------------------------------------------
 
+    /// <summary>Type loading asks for this as well, also when the game creates them in a way that isn't known: then it mustn't be done by several threads.</summary>
     public static SafeToCreate? ForServer(ICoreServerAPI api) =>
-        MF.Config.CreateInParallel && api.World is ServerMain ? new SafeToCreate(ServerMain.ClassRegistry, createBlock, createItem) : null;
+        MF.Config.CreateInParallel && Patches.IsOn(Name) && api.World is ServerMain ? new SafeToCreate(ServerMain.ClassRegistry, createBlock, createItem) : null;
 
     /// <summary>Called on a loading thread as soon as a variant has been read.</summary>
     public static void Prepare(RegistryObjectType? type, ICoreServerAPI api, SafeToCreate safe)

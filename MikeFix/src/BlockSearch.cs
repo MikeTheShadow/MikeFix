@@ -177,14 +177,15 @@ internal static class BlockSearchPatch
             prefix: new HarmonyMethod(typeof(BlockSearchPatch), nameof(SearchItemsPrefix)));
     }
 
-    static bool SearchBlocksPrefix(BlockList __instance, AssetLocation wildcard, ref Block[] __result)
+    internal static bool SearchBlocksPrefix(BlockList __instance, AssetLocation wildcard, ref Block[] __result)
     {
         if (!MF.Config.SpeedUpBlockSearch || wildcard?.Path == null) return true;
         var game = gameOf(__instance);
         var byCode = game?.BlocksByCode;
         bool isRegex = wildcard.Path.Length > 0 && wildcard.Path[0] == '@';
         int star = isRegex ? -1 : wildcard.Path.IndexOf('*');
-        if (!isRegex && star < 0 && wildcard.Domain == "*") return true; // vanilla treats no-'*' path with '*' domain as exact match
+        // For blocks, unlike for items, the game takes a star as the mod literally. It doesn't mind the case, which the lookups below do.
+        if (wildcard.Domain == "*" || HasOtherThanLowerAscii(wildcard.Path)) return true;
         // Exact match doesn't even need the sorted index!
         if (wildcard.Path.Length > 0 && !isRegex && star < 0 && byCode != null)
         {
@@ -208,6 +209,8 @@ internal static class BlockSearchPatch
         return false;
     }
 
+    static bool HasOtherThanLowerAscii(string path) => path.AsSpan().ContainsAnyInRange('A', 'Z') || path.AsSpan().ContainsAnyExceptInRange('\0', '\u007f');
+
     static bool SearchItemsPrefix(GameMain __instance, AssetLocation wildcard, ref Item[] __result)
     {
         if (!MF.Config.SpeedUpBlockSearch || wildcard?.Path == null || __instance.Items == null) return true;
@@ -216,7 +219,7 @@ internal static class BlockSearchPatch
         {
             if (byCode.TryGetValue(wildcard, out var exact) && exact != null && !exact.IsMissing && exact.Id >= 0 && exact.Id < __instance.Items.Count && __instance.Items[exact.Id] == exact)
                 __result = [exact];
-            else if (wildcard.Path.AsSpan().ContainsAnyInRange('A', 'Z') || wildcard.Path.AsSpan().ContainsAnyExceptInRange('\0', '\u007f'))
+            else if (HasOtherThanLowerAscii(wildcard.Path))
                 return true; // the game doesn't mind the case here
             else
                 __result = [];

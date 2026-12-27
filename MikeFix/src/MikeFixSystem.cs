@@ -63,6 +63,7 @@ public class MikeFixSystem : ModSystem
         }
 
         SessionRelease.Started();
+        if (api.Side == EnumAppSide.Client) SoundMemoryPatch.WorldStarts();
 
         // Before anything reads land: the game can't read a small world.
         if (api is ICoreServerAPI server) SmallWorlds.SmallWorldStart.Begin(server, Mod.Logger);
@@ -104,7 +105,7 @@ public class MikeFixSystem : ModSystem
             {
                 JoinPacketPatch.StoreWhenBuilt(sapi, Mod.Logger, TimeSpan.FromSeconds(15));
             }
-            packing = StructurePacking.Start(sapi, Mod.Logger);
+            if (Patches.IsOn(StructurePacking.Name)) packing = StructurePacking.Start(sapi, Mod.Logger);
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => StepAside.Write(Mod.Logger), StepAside.EveryMs); // in singleplayer, the client writes them all
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => FreedMemory.ReturnInBackground(Mod.Logger), FreedMemory.EveryMs);
             // In singleplayer the client compacts once both sides are loaded.
@@ -191,7 +192,7 @@ public class MikeFixSystem : ModSystem
         if (MF.Config.ShareIdenticalEntityBehaviors) Step("entity behaviors", () => EntityBehaviorSharing.Run(api, Mod.Logger));
         if (MF.Config.ShareIdenticalRecipeIngredients) Step("recipe ingredients", () => RecipeIngredientSharing.Run(api, Mod.Logger));
         // After the last step that changes recipes. In a Step, because if the search doesn't fit this version of the game, even calling it throws.
-        if (MF.Config.PrepareCraftingIndex && !closed) Step("crafting index", () => CraftingSearchPatch.Prepare(api.World, part => api.Event.EnqueueMainThreadTask(() => { if (!closed) part(); }, "mikefix-crafting"),
+        if (MF.Config.PrepareCraftingIndex && Patches.IsOn(CraftingSearchPatch.Name) && !closed) Step("crafting index", () => CraftingSearchPatch.Prepare(api.World, part => api.Event.EnqueueMainThreadTask(() => { if (!closed) part(); }, "mikefix-crafting"),
             part => new Thread(() => part()) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "mikefix-crafting" }.Start()));
         if (MF.Config.ShrinkModIcons) Step("mod icons", () => ModIcons.Shrink(ModIcons.Collect(api), a => api.Event.EnqueueMainThreadTask(a, "mikefix-modicons"), Mod.Logger));
         // Leaving the world while this ran has already told the other side not to wait.
