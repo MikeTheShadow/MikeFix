@@ -871,4 +871,71 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
         CutWhen(() => IsStub);
         Assert.DoesNotContain("old", Told());
     }
+
+    /// <summary>Only the log is missing. The world without it is an older one, and nobody may get to open that.</summary>
+    [Fact]
+    public void While_the_log_comes_back_there_is_no_world_that_could_be_opened()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        string old = Content(World)!;
+        CutWhen(() => IsStub && !HasLog);
+        File.Delete(NewFile);
+        Assert.Throws<Cut>(() => Exchange.Continue(World, () =>
+        {
+            if (!IsStub && HasLog) throw new Cut();
+        }));
+        File.Delete(World + "-wal");
+        bool stub = false;
+        Assert.Equal(Exchange.Outcome.PutBack, Exchange.Continue(World, () => stub |= IsStub));
+        Assert.True(stub);
+        Assert.Equal(old, Content(World));
+    }
+
+    /// <summary>Another file gets the name that was free, in the last moment.</summary>
+    [Fact]
+    public void The_name_that_is_told_is_the_one_of_the_old_world()
+    {
+        Make(Before.WithoutLog);
+        MakeNew();
+        string old = Content(World)!;
+        string name = Exchange.Put(World, "before-test", () =>
+        {
+            if (IsStub && !File.Exists(World + ".before-test-1")) File.WriteAllText(World + ".before-test-1", "of the player");
+        });
+        Assert.Equal(World + ".before-test-2", name);
+        Assert.Equal(old, Content(name));
+    }
+
+    /// <summary>The disk turns read-only, or somebody changes the rights, while the world is open.</summary>
+    [Fact]
+    public void A_lock_that_can_not_be_deleted_is_let_go_of()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Make(Before.WithoutLog);
+        var mode = File.GetUnixFileMode(files.Folder);
+        var alone = Exchange.Alone(World);
+        try
+        {
+            File.SetUnixFileMode(files.Folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            alone.Dispose();
+        }
+        finally { File.SetUnixFileMode(files.Folder, mode); }
+        Exchange.Alone(World).Dispose();
+        Assert.False(File.Exists(World + ".mikefix-lock"));
+    }
+
+    /// <summary>Only the owner of a file may set its time, but whoever may write to it can change its length.</summary>
+    [Fact]
+    public void Without_the_right_to_set_the_time_the_length_tells()
+    {
+        string name = files.At("lock");
+        using var first = new FileStream(name, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        Assert.True(Exchange.HasNameByLength(first, name));
+        Assert.Equal(0, new FileInfo(name).Length);
+        File.Delete(name);
+        Assert.False(Exchange.HasNameByLength(first, name));
+        File.WriteAllText(name, "");
+        Assert.False(Exchange.HasNameByLength(first, name));
+    }
 }

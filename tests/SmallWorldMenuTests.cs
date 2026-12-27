@@ -370,4 +370,50 @@ public sealed class SmallWorldMenuTests : IDisposable
         Assert.Equal(mode.HasFlag(UnixFileMode.OtherRead), mode.HasFlag(UnixFileMode.OtherExecute));
         Assert.True(mode.HasFlag(UnixFileMode.UserExecute));
     }
+
+    // ---- damaged so much that it isn't known what it was
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("stub")]
+    [InlineData("zeros at the start")]
+    public void What_is_no_world_any_more_can_be_replaced_by_a_backup(string how)
+    {
+        string backup = Backup(new(2026, 12, 25, 8, 0, 0));
+        byte[] content = File.ReadAllBytes(world);
+        if (how == "zeros at the start") Array.Clear(content, 0, 100);
+        File.WriteAllBytes(world, how switch { "empty" => [], "stub" => System.Text.Encoding.ASCII.GetBytes("no world".PadRight(64)), _ => content });
+        // For an empty file, there is nothing else to choose.
+        string text = Show("1", how == "empty" ? "1" : "2", "1", "yes", "", "");
+        Assert.Contains("1  my world", text);
+        Assert.DoesNotContain("is a normal world", text);
+        Assert.True(Verdict.Sound == WorldCheck.Check(world).Verdict, text);
+        Assert.True(File.Exists(backup));
+    }
+
+    /// <summary>Damage in the log can look like damage in the world. Without the log, it may be sound.</summary>
+    [Fact]
+    public void With_a_log_there_is_also_the_way_without_it()
+    {
+        Damage();
+        Assert.DoesNotContain("leave out", Show("1", "", ""));
+        File.WriteAllBytes(world + "-wal", SmallWorldFiles.Bytes(1, 5000));
+        Assert.Contains("leave out", Show("1", "", ""));
+    }
+
+    /// <summary>A disk for the backups of several servers.</summary>
+    [Fact]
+    public void A_folder_that_can_not_be_read_hides_no_other()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Backup(new(2026, 12, 25, 8, 0, 0));
+        string root = files.At("Backups/MikeFix");
+        var closed = new[] { "0 first", "zz last" }.Select(name => Path.Combine(Directory.CreateDirectory(Path.Combine(root, name)).FullName, "world.txt")).ToList();
+        foreach (var file in closed)
+        {
+            File.WriteAllText(file, "/somebody/else.vcdbs");
+            File.SetUnixFileMode(file, UnixFileMode.None);
+        }
+        Assert.Single(BackupFolders.Of(world, root));
+    }
 }

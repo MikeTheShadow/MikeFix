@@ -52,6 +52,8 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes, st
         string real = SafeFiles.Real(backup);
         // What was saved last can be in its log.
         var written = new[] { real, real + "-wal" }.Where(file => Report.Size(file) > 0).Max(File.GetLastWriteTime);
+        // Copied to another disk, the file would be from today.
+        if (Report.Size(real + "-wal") == 0 && BackupName.Of(Path.GetFileName(real)) is { } name) written = name.Written;
         output.WriteLine($"This puts the backup {Path.GetFileName(backup)} from {written:yyyy-MM-dd HH:mm} ({Age(DateTime.Now - written)}) in the place of {Path.GetFileName(world)}.");
         output.WriteLine("Everything that was built and collected since then is not in it.");
         if (BackupFolders.NumberOf(world) is { } one && BackupFolders.NumberOf(world + Exchange.New) is { } other && !one.AsSpan().SequenceEqual(other)) output.WriteLine("CAREFUL: this is a backup of ANOTHER world.");

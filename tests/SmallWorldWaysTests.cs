@@ -402,4 +402,44 @@ public sealed class SmallWorldWaysTests : IDisposable
     {
         protected override void LogImpl(EnumLogType logType, string format, params object[] args) { }
     }
+
+    /// <summary>The power went off while the log was begun. There was no save in it, and nobody is told to leave something out or to take a backup.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(12)]
+    [InlineData(31)]
+    public void A_log_that_was_only_begun_is_no_damage(int length)
+    {
+        files.Make("world.vcdbs");
+        File.WriteAllBytes(World + "-wal", SmallWorldFiles.Bytes(1, length));
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        using var store = WorldStore.Open(World);
+        Assert.NotNull(store.Read(RecordKind.Chunk, 0));
+    }
+
+    [Fact]
+    public void A_backup_that_can_only_be_read_is_put_back()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        files.Make("world.vcdbs");
+        string folder = Directory.CreateDirectory(files.At("read only")).FullName, backup = Path.Combine(folder, "backup.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(backup);
+        var mode = File.GetUnixFileMode(folder);
+        File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try { Ways.Restore(World, backup); }
+        finally { File.SetUnixFileMode(folder, mode); }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World + Exchange.New).Verdict);
+    }
+
+    /// <summary>Copied to another disk, the file is from today. What is in it is not.</summary>
+    [Fact]
+    public void How_old_a_backup_is_comes_from_its_name()
+    {
+        files.Make("world.vcdbs");
+        string backup = files.At("000005_2026-10-01_14-00-00.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(backup);
+        var output = new StringWriter();
+        new Commands(new StringReader(""), output, true).Restore(World, backup);
+        Assert.Contains("from 2026-10-01 14:00", output.ToString());
+    }
 }

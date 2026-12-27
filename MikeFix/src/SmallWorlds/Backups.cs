@@ -111,15 +111,19 @@ internal static class BackupFolders
         var found = new List<List<Backup>>();
         foreach (var root in standards.SelectMany(standard => Lines(Path.Combine(standard, Known)).Append(standard)).Distinct(Paths))
         {
-            try
+            string[] folders = [];
+            try { folders = Directory.Exists(root) ? Directory.GetDirectories(root) : []; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            foreach (var folder in folders)
             {
-                foreach (var folder in Directory.Exists(root) ? Directory.GetDirectories(root) : [])
+                // Several servers can share a disk, and not each may read what belongs to the others.
+                try
                 {
                     if (Lines(Path.Combine(folder, Owner)).FirstOrDefault() is not { } owner) continue;
                     if (Paths.Equals(owner, world) || number != null && Path.GetFileName(folder).Contains("-" + number, StringComparison.Ordinal)) found.Add([.. All(folder).OrderByDescending(backup => backup.Name.Number)]);
                 }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return [.. found.Where(folder => folder.Count > 0).OrderByDescending(folder => folder[0].Name.Written).SelectMany(folder => folder)];
     }

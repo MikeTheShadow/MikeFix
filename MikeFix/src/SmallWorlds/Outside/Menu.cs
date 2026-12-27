@@ -62,6 +62,7 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
         }
         var restore = ("put a backup, or an old world that was kept, in its place", (Action)(() => WithCopy(world, copy => commands.Restore(world, copy))));
         var normal = ("make it a normal world again, which opens without MikeFix", (Action)(() => commands.ToNormal(world)));
+        var withoutRest = ("leave out the part of the log that can't be used", (Action)(() => commands.WithoutRest(world)));
         commands.Check(world, out var verdict);
         if (verdict == Verdict.Unavailable && File.Exists(world))
         {
@@ -71,11 +72,13 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
         return verdict switch
         {
             Verdict.Sound => [normal, restore],
-            Verdict.DamagedLog or Verdict.BadLog => [("leave out the part of the log that can't be used", () => commands.WithoutRest(world)), restore],
-            Verdict.Damaged => [("replace only the damaged records, from a backup that still has them", () => WithCopy(world, copy => commands.Rescue(world, copy))), restore],
+            Verdict.DamagedLog or Verdict.BadLog => [withoutRest, restore],
+            Verdict.Damaged => [("replace only the damaged records, from a backup that still has them", () => WithCopy(world, copy => commands.Rescue(world, copy))),
+                .. Report.Size(SafeFiles.Real(world) + "-wal") > 0 ? new[] { withoutRest } : [], restore],
             // A backup would only take something away from a world that may well be sound.
             Verdict.Unavailable when File.Exists(world) => [("look again", () => { })],
-            // From a later version of MikeFix, or no world at all.
+            // Empty, or something else. A small world of a later version of MikeFix is sound, and only needs that version.
+            Verdict.UnknownFormat when !IsSmall(world) => [restore],
             _ => []
         };
     }
@@ -115,6 +118,16 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
         return [.. all.Distinct().Where(world => File.Exists(SafeFiles.Real(world) + Exchange.Note) || File.Exists(world) && !IsNormal(world))];
     }
 
+    static bool IsSmall(string world)
+    {
+        try
+        {
+            using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
+            return WorldCheck.IsSmall(connection);
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>The log of a normal world can make a small one look normal. The game asks in the same way.</summary>
     static bool IsNormal(string world)
     {
@@ -122,7 +135,10 @@ internal sealed class Menu(TextReader input, TextWriter output, string program)
         {
             if (WorldCheck.IsSmallWithoutLog(world)) return false;
             using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
-            return !WorldCheck.IsSmall(connection);
+            // SQLite takes an empty file for a world without anything in it.
+            using var command = connection.CreateCommand();
+            command.CommandText = "select count(*) from sqlite_master";
+            return Convert.ToInt64(command.ExecuteScalar()) > 0 && !WorldCheck.IsSmall(connection);
         }
         catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { return false; }
     }

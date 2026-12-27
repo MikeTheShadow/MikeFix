@@ -111,8 +111,7 @@ internal static class Exchange
         }
         try
         {
-            Forward(world, plan, held, before);
-            return Lasting(world, plan);
+            return Forward(world, plan, held, before) ?? Lasting(world, plan);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -304,19 +303,19 @@ internal static class Exchange
                     ClearUp(world, before);
                     return Outcome.PutBack;
                 }
+                // Someone was faster. What is there now has to be looked at anew.
+                if (tries == 5) throw new InUseException(world);
+                continue;
             }
             if (tries == 5) throw new InUseException(world);
             // If a copy was damaged since then, it is still the best there is.
             var aim = new State(StateOf(world + Old).World, SumOrNone(world + Old + Log));
             if (IsWorld(world) && now.World == aim.World && now.Log == None && aim.Log != None)
             {
-                // Only the log is missing. Nobody can use the world until it is there: it would be the log of another state then.
+                // Only the log is missing. Nobody may use the world until it is there: it would be the log of another state then. There is a copy, so the stub
+                // takes its place, and both come back as from the beginning.
                 using var held = Held.Take(world);
-                if (held!.State(world) != now) continue;
-                if (OperatingSystem.IsWindows()) held.Dispose();
-                RemoveLog(world, aim.Log, before);
-                before?.Invoke();
-                SafeFiles.Copy(world + Old + Log, world + Log);
+                if (held != null && held.State(world) == now) PutStub(world, held, now, before);
                 continue;
             }
             bool copied = IsWorld(world);
@@ -581,7 +580,7 @@ internal static class Exchange
     {
         world = SafeFiles.Real(world);
         string name = world + LockName;
-        while (true)
+        for (int tries = 0; tries < 100; tries++)
         {
             FileStream file;
             try
@@ -594,9 +593,15 @@ internal static class Exchange
                 throw new IOException($"{Path.GetFileName(world)} is in use by the game, a server or another start of this program, or nothing can be written beside it: {e.Message}", e);
             }
             // The one before may have deleted it since it was opened here. Then the next one would get a new file, and both would be at work.
-            if (HasName(file, name)) return new Lone(file, name);
-            file.Dispose();
+            bool mine = false;
+            try { mine = HasName(file, name); }
+            finally
+            {
+                if (!mine) file.Dispose();
+            }
+            if (mine) return new Lone(file, name);
         }
+        throw new IOException($"{name} can't be locked: the disk doesn't show what is changed there");
     }
 
     /// <summary>
@@ -608,8 +613,23 @@ internal static class Exchange
         if (OperatingSystem.IsWindows()) return true;
         // Some disks only know every other second.
         var mark = DateTime.UnixEpoch.AddSeconds(2 * Random.Shared.Next(300_000_000, 1_000_000_000));
-        File.SetLastWriteTimeUtc(file.SafeFileHandle, mark);
-        return File.GetLastWriteTimeUtc(name) == mark;
+        try
+        {
+            File.SetLastWriteTimeUtc(file.SafeFileHandle, mark);
+            if (File.GetLastWriteTimeUtc(name) == mark) return true;
+        }
+        // Left behind by another user, an admin for example. Only the owner may set the time.
+        catch (UnauthorizedAccessException) { }
+        return HasNameByLength(file, name);
+    }
+
+    /// <summary>Whoever may write to a file can change its length. That takes no room, because nothing is written.</summary>
+    internal static bool HasNameByLength(FileStream file, string name)
+    {
+        long mark = Random.Shared.Next(1, 1_000_000_000);
+        file.SetLength(mark);
+        try { return new FileInfo(name) is { Exists: true } info && info.Length == mark; }
+        finally { file.SetLength(0); }
     }
 
     sealed class Lone(FileStream file, string name) : IDisposable
@@ -618,8 +638,13 @@ internal static class Exchange
         {
             if (file.SafeFileHandle.IsClosed) return;
             // Before the lock is gone. Whoever has opened it already finds out that it has no name any more.
-            if (!OperatingSystem.IsWindows() && HasName(file, name)) File.Delete(name);
-            file.Dispose();
+            try
+            {
+                if (!OperatingSystem.IsWindows() && HasName(file, name)) File.Delete(name);
+            }
+            // The file alone locks nothing. The next one takes it over.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            finally { file.Dispose(); }
         }
     }
 }

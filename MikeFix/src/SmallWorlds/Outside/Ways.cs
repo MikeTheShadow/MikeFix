@@ -23,7 +23,7 @@ internal static class Ways
     public static void Restore(string world, string backup) => Prepare(world, 1, backup = SafeFiles.Real(backup), world =>
     {
         if (!File.Exists(backup)) throw new NotPossibleException($"There is no file {backup}");
-        if (SafeFiles.IsSame(backup, world)) throw new NotPossibleException("That is the world itself, not a backup of it");
+        if (SafeFiles.IsSame(world, backup)) throw new NotPossibleException("That is the world itself, not a backup of it");
         if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } result) throw new NotPossibleException($"This backup can't be used, it is not sound: {result.Problems[0]}");
         WorldStore.CopyChecked(backup, world + Exchange.New);
         return true;
