@@ -73,7 +73,7 @@ internal static class Patches
         ("inventories of handbook pages", (harmony, log) => HandbookPageInventoryPatch.Apply(harmony)),
         ("JSON texts", (harmony, log) => JsonTextPatch.Apply(harmony)),
         ("animator depth", (harmony, log) => AnimatorDepthPatch.Apply(harmony)),
-        ("crafting search", (harmony, log) => CraftingSearchPatch.Apply(harmony)),
+        (CraftingSearchPatch.Name, (harmony, log) => CraftingSearchPatch.Apply(harmony)),
         ("building help", (harmony, log) => BuildingHelpPatch.Apply(harmony)),
         ("saving map regions", (harmony, log) => RegionSavingPatch.Apply(harmony)),
         ("pause before saving", (harmony, log) => PauseSoonerPatch.Apply(harmony)),

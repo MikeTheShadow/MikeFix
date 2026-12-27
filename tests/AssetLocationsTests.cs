@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.Util;
+using Vintagestory.Common;
 using Xunit;
 
 namespace MikeFix.Tests;
@@ -99,5 +100,32 @@ public class BlockSearchTests
 
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++) Assert.Same(expected[i], actual[i]);
+    }
+
+    // The game's rules for blocks are not those for items: here a star as the mod is no wildcard, and matches nothing.
+    public static TheoryData<string, string> Searches()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var domain in new[] { "game", "foodshelves", "unknownmod", "*", "ga*", "Game", "" })
+        {
+            foreach (var path in new[] { "rock-granite", "rock-*", "ore-*-granite", "*", "**", "*granite*", "*-granite", "r*k-*", "ro*ock-granite", "Rock-*", "ROCK-GRANITE", "@rock-(granite|basalt)", "@Rock-.*", "@.*", "@rock-granite|ore-.*",
+                "^rock-*", "rock-granite*", "rock.granite*", "nonexistent", "air", "" }) data.Add(domain, path);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Searches))]
+    public void Finds_the_same_blocks_as_the_game(string domain, string path)
+    {
+        var blocks = SampleBlocks().ToArray();
+        var wildcard = new AssetLocation(domain, path);
+        var list = new BlockList(null, blocks);
+        var expected = list.Search(wildcard);
+
+        Block[] actual = null!;
+        if (BlockSearchPatch.SearchBlocksPrefix(list, wildcard, ref actual)) return; // left to the game
+
+        Assert.Equal(expected.Select(b => b.Code.ToString()), actual.Select(b => b.Code.ToString()));
     }
 }

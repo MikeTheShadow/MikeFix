@@ -188,7 +188,7 @@ public class MikeFixSystem : ModSystem
         if (MF.Config.ShareIdenticalEntityBehaviors) Step("entity behaviors", () => EntityBehaviorSharing.Run(api, Mod.Logger));
         if (MF.Config.ShareIdenticalRecipeIngredients) Step("recipe ingredients", () => RecipeIngredientSharing.Run(api, Mod.Logger));
         // After the last step that changes recipes. In a Step, because if the search doesn't fit this version of the game, even calling it throws.
-        if (MF.Config.PrepareCraftingIndex && !closed) Step("crafting index", () => CraftingSearchPatch.Prepare(api.World, part => api.Event.EnqueueMainThreadTask(() => { if (!closed) part(); }, "mikefix-crafting"),
+        if (MF.Config.PrepareCraftingIndex && Patches.IsOn(CraftingSearchPatch.Name) && !closed) Step("crafting index", () => CraftingSearchPatch.Prepare(api.World, part => api.Event.EnqueueMainThreadTask(() => { if (!closed) part(); }, "mikefix-crafting"),
             part => new Thread(() => part()) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "mikefix-crafting" }.Start()));
         if (MF.Config.ShrinkModIcons) Step("mod icons", () => ModIcons.Shrink(ModIcons.Collect(api), a => api.Event.EnqueueMainThreadTask(a, "mikefix-modicons"), Mod.Logger));
         // Leaving the world while this ran has already told the other side not to wait.
