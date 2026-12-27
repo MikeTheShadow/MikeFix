@@ -64,6 +64,9 @@ public class MikeFixSystem : ModSystem
 
         SessionRelease.Started();
 
+        // Before anything reads land: the game can't read a small world.
+        if (api is ICoreServerAPI server) SmallWorlds.SmallWorldStart.Begin(server, Mod.Logger);
+
         bool dedicated = api is ICoreServerAPI { Server.IsDedicated: true };
         // The mod assembly is loaded once per process but StartPre runs per side and per session.
         lock (patchLock)

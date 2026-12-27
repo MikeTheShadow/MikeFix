@@ -70,6 +70,7 @@ Leaves out work or copies that nobody needs. No real cost while playing.
 
 | Config key | What it does | Where it helps |
 |---|---|---|
+| `SmallWorlds` | **Off by default, and not finished: there is no way to make a world smaller yet.** Will allow worlds to be saved in a smaller format, which only opens with MikeFix. | Singleplayer/host/server |
 | `ShareHandbookDummyInventory` | One shared hidden smelting inventory instead of one per block and item (~165k). | Client/host |
 | `StripJsonLineInfo` | Stops Newtonsoft from keeping line/column records on every parsed JSON value. | Client/host |
 | `ShareDisplaySelectionBoxes` | Shelf-type blocks with identical final selection boxes share one array. Done after loading, by content, so mods that adjust boxes per block are respected. | Both |

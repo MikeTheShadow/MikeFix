@@ -196,6 +196,12 @@ public class MikeFixConfig
     public bool NoticePauseSooner = true;
 
     /// <summary>
+    /// Allows worlds to be made smaller. Off: no world is. One that is small already opens either way, since the game can't open it without MikeFix.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool SmallWorlds = false;
+
+    /// <summary>
     /// The handbook behavior on every block and item builds its own hidden smelting inventory.
     /// Use one shared inventory per side instead.
     /// </summary>

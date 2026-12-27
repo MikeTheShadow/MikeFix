@@ -1,0 +1,210 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Microsoft.Data.Sqlite;
+using Vintagestory.API.Common;
+using Vintagestory.API.Config;
+using Vintagestory.API.MathTools;
+using Vintagestory.Common.Database;
+
+namespace MikeFix.SmallWorlds;
+
+/// <summary>
+/// What the game talks to instead of its own connection, once a small world is open. Every answer is the one the game's own connection would give.
+/// </summary>
+/// <param name="tell">Tells all players something, after so many milliseconds</param>
+internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action<string, int> tell) : IGameDbConnection
+{
+    const int UpkeepEveryMs = 2000, AfterTheGame = 1000;
+
+    Timer? upkeep;
+    int busy;
+
+    public bool IsReadOnly => false;
+
+    /// <summary>Called on any thread when saving or reading gets into trouble or out of it, with the reason.</summary>
+    public event Action<Trouble, string>? Trouble
+    {
+        add => store.Changed += value;
+        remove => store.Changed -= value;
+    }
+
+    /// <summary>From now on, waiting saves are tried again and a long log is folded, in the background.</summary>
+    public void StartUpkeep() => upkeep = new Timer(_ => Upkeep(), null, UpkeepEveryMs, UpkeepEveryMs);
+
+    public void Upkeep()
+    {
+        // Folding can take longer than the pause between two calls.
+        if (Interlocked.Exchange(ref busy, 1) != 0) return;
+        try
+        {
+            store.Retry();
+            if (store.LogSize > WorldStore.FoldAbove) store.Fold();
+        }
+        catch (ObjectDisposedException) { }
+        catch (Exception e)
+        {
+            // An exception on this thread would end the whole game. What it means for the world is known to the store.
+            log.Error("The world file: {0}", e);
+        }
+        finally
+        {
+            Volatile.Write(ref busy, 0);
+        }
+    }
+
+    /// <summary>The end of the session: the last saves, and one complete file.</summary>
+    public void Dispose()
+    {
+        upkeep?.Dispose();
+        var before = store.State;
+        bool whole = store.Close();
+        if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them", store.Unsaved);
+        else if (whole) log.Notification("The small world is saved and closed");
+        else log.Warning("The small world is saved, but its log could not be folded ({0}). Keep {1}-wal beside it: it holds the newest part", before, Path.GetFileName(store.Path));
+    }
+
+    // ---- chunks, map chunks, map regions
+
+    static long Place(ulong position) => unchecked((long)position);
+
+    public bool ChunkExists(ulong position) => store.Exists(RecordKind.Chunk, Place(position));
+    public bool MapChunkExists(ulong position) => store.Exists(RecordKind.MapChunk, Place(position));
+    public bool MapRegionExists(ulong position) => store.Exists(RecordKind.MapRegion, Place(position));
+
+    public byte[] GetChunk(ulong position) => store.Read(RecordKind.Chunk, Place(position))!;
+    public byte[] GetMapChunk(ulong position) => store.Read(RecordKind.MapChunk, Place(position))!;
+    public byte[] GetMapRegion(ulong position) => store.Read(RecordKind.MapRegion, Place(position))!;
+
+    public void SetChunks(IEnumerable<DbChunk> chunks) => Save(RecordKind.Chunk, chunks);
+    public void SetMapChunks(IEnumerable<DbChunk> mapchunks) => Save(RecordKind.MapChunk, mapchunks);
+    public void SetMapRegions(IEnumerable<DbChunk> mapregions) => Save(RecordKind.MapRegion, mapregions);
+
+    public void DeleteChunks(IEnumerable<ChunkPos> positions) => Delete(RecordKind.Chunk, positions);
+    public void DeleteMapChunks(IEnumerable<ChunkPos> positions) => Delete(RecordKind.MapChunk, positions);
+    public void DeleteMapRegions(IEnumerable<ChunkPos> positions) => Delete(RecordKind.MapRegion, positions);
+
+    void Save(RecordKind kind, IEnumerable<DbChunk> records)
+    {
+        var rows = new List<(long, byte[]?)>();
+        foreach (var record in records)
+        {
+            // As the game does it.
+            if (kind != RecordKind.Chunk) record.Position.Y = 0;
+            if (record.Data == null) throw new ArgumentException($"A {kind} at {record.Position} has no content", nameof(records));
+            rows.Add((Place(record.Position.ToChunkIndex()), record.Data));
+        }
+        store.Save(kind, rows);
+    }
+
+    void Delete(RecordKind kind, IEnumerable<ChunkPos> positions) => store.Save(kind, positions.Select(position => (Place(position.ToChunkIndex()), (byte[]?)null)).ToList());
+
+    public IEnumerable<DbChunk> GetAllChunks() => All(RecordKind.Chunk);
+    public IEnumerable<DbChunk> GetAllMapChunks() => All(RecordKind.MapChunk);
+    public IEnumerable<DbChunk> GetAllMapRegions() => All(RecordKind.MapRegion);
+
+    public void ForAllChunks(Action<DbChunk> action)
+    {
+        foreach (var chunk in All(RecordKind.Chunk)) action(chunk);
+    }
+
+    IEnumerable<DbChunk> All(RecordKind kind)
+    {
+        foreach (long position in store.Positions(kind).Order())
+        {
+            // Deleted since the question was asked.
+            if (store.Read(kind, position) is not { } data) continue;
+            yield return new DbChunk(ChunkPos.FromChunkIndex_saveGamev2(unchecked((ulong)position)), data);
+        }
+    }
+
+    // ---- players and game data
+
+    public byte[] GetPlayerData(string playeruid) => store.Player(playeruid)!;
+    public void SetPlayerData(string playeruid, byte[] data) => store.SavePlayer(playeruid, data);
+    public byte[] GetGameData() => store.GameData()!;
+    public void StoreGameData(byte[] data) => store.SaveGameData(data);
+
+    // ---- the file
+
+    public bool QuickCorrectSaveGameVersionTest() => true;
+
+    /// <summary>For the game's own file this makes missing tables.</summary>
+    public void UpgradeToWriteAccess() { }
+
+    public bool OpenOrCreate(string filename, ref string errorMessage, bool requireWriteAccess, bool corruptionProtection, bool doIntegrityCheck) =>
+        throw new NotSupportedException("A small world is opened by MikeFix");
+
+    /// <summary>A command of the game that makes the file smaller. Here, folding is what comes closest.</summary>
+    public void Vacuum() => store.Fold();
+
+    public bool IntegrityCheck()
+    {
+        var result = WorldCheck.Check(store.Path);
+        foreach (var problem in result.Problems) log.Error("The world file: {0}", problem);
+        return result.Verdict == Verdict.Sound;
+    }
+
+    /// <summary>The game says "Backup complete!" whatever happens, and an exception here would end it. So a failure is told right after that.</summary>
+    public void CreateBackup(string backupFilename)
+    {
+        try
+        {
+            store.CopyTo(Path.Combine(GamePaths.Backups, backupFilename));
+        }
+        catch (Exception e)
+        {
+            NoBackup(e.Message);
+        }
+    }
+
+    public void BackupPartial(string backupFileName, Vec2i start, Vec2i end, int mapSizeYinChunks) =>
+        NoBackup("part of a world can't be copied while the world is small. Use /db backup for all of it");
+
+    void NoBackup(string why)
+    {
+        log.Error("The backup was NOT made: {0}", why);
+        tell("The backup was NOT made: " + why, AfterTheGame);
+    }
+}
+
+/// <summary>
+/// Takes the place of the connection when a small world may not be opened, so that nothing can reach the file until the server has stopped.
+/// </summary>
+internal sealed class RefusedConnection(string why) : IGameDbConnection
+{
+    InvalidOperationException Refused => new(why);
+
+    public bool IsReadOnly => true;
+    public void Dispose() { }
+
+    public bool OpenOrCreate(string filename, ref string errorMessage, bool requireWriteAccess, bool corruptionProtection, bool doIntegrityCheck) => throw Refused;
+    public void CreateBackup(string backupFilename) => throw Refused;
+    public void Vacuum() => throw Refused;
+    public IEnumerable<DbChunk> GetAllChunks() => throw Refused;
+    public IEnumerable<DbChunk> GetAllMapChunks() => throw Refused;
+    public IEnumerable<DbChunk> GetAllMapRegions() => throw Refused;
+    public void ForAllChunks(Action<DbChunk> action) => throw Refused;
+    public byte[] GetPlayerData(string playeruid) => throw Refused;
+    public void SetPlayerData(string playeruid, byte[] data) => throw Refused;
+    public bool ChunkExists(ulong position) => throw Refused;
+    public bool MapChunkExists(ulong position) => throw Refused;
+    public bool MapRegionExists(ulong position) => throw Refused;
+    public byte[] GetChunk(ulong coord) => throw Refused;
+    public byte[] GetMapChunk(ulong coord) => throw Refused;
+    public byte[] GetMapRegion(ulong coord) => throw Refused;
+    public void SetChunks(IEnumerable<DbChunk> chunks) => throw Refused;
+    public void SetMapChunks(IEnumerable<DbChunk> mapchunks) => throw Refused;
+    public void SetMapRegions(IEnumerable<DbChunk> mapregions) => throw Refused;
+    public void DeleteChunks(IEnumerable<ChunkPos> chunkpositions) => throw Refused;
+    public void DeleteMapChunks(IEnumerable<ChunkPos> chunkpositions) => throw Refused;
+    public void DeleteMapRegions(IEnumerable<ChunkPos> chunkpositions) => throw Refused;
+    public byte[] GetGameData() => throw Refused;
+    public void StoreGameData(byte[] data) => throw Refused;
+    public bool QuickCorrectSaveGameVersionTest() => throw Refused;
+    public void UpgradeToWriteAccess() => throw Refused;
+    public bool IntegrityCheck() => throw Refused;
+    public void BackupPartial(string backupFileName, Vec2i start, Vec2i end, int mapSizeYinChunks) => throw Refused;
+}

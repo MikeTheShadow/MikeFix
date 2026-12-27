@@ -1,0 +1,158 @@
+using System;
+using System.IO;
+using System.Linq;
+using HarmonyLib;
+using Microsoft.Data.Sqlite;
+using Vintagestory.API.Common;
+using Vintagestory.API.Config;
+using Vintagestory.API.Server;
+using Vintagestory.Common;
+using Vintagestory.Common.Database;
+using Vintagestory.Server;
+
+namespace MikeFix.SmallWorlds;
+
+/// <summary>
+/// The game has opened the world before any mod is loaded. If it is a small one, this checks all of it and then takes the place of the game's
+/// connection. No patch is involved, so another mod that removes patches can't undo it in the middle of a session.
+/// </summary>
+internal static class SmallWorldStart
+{
+    /// <summary>
+    /// Another version may expect something else from the world file. So on any other version a small world stays closed, untouched, until MikeFix has
+    /// been tested with it.
+    /// </summary>
+    public static readonly string[] TestedVersions = ["1.22.8"];
+
+    public static void Begin(ICoreServerAPI api, ILogger log)
+    {
+        if (api.World is not ServerMain server) return;
+        if (AccessTools.Field(typeof(ServerMain), "chunkThread")?.GetValue(server) is not { } thread
+            || AccessTools.Field(thread.GetType(), "gameDatabase")?.GetValue(thread) is not GameDatabase database)
+        {
+            // A small world is locked against the game itself, so nothing happens to it.
+            log.Error("This version of the game keeps its world file elsewhere. Small worlds can't be opened");
+            return;
+        }
+
+        string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small);
+        if (refused != null)
+        {
+            server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
+            return;
+        }
+        if (small == null) return;
+        small.Trouble += (trouble, why) => OnTrouble(api, server, log, Tell, trouble, why);
+        small.StartUpkeep();
+
+        void Tell(string text, int afterMs)
+        {
+            api.Event.EnqueueMainThreadTask(() =>
+            {
+                if (afterMs == 0) Send();
+                else api.Event.RegisterCallback(_ => Send(), afterMs);
+            }, "mikefix-tell");
+            void Send() => api.BroadcastMessageToAllGroups("[MikeFix] " + text, EnumChatType.Notification);
+        }
+    }
+
+    static void OnTrouble(ICoreServerAPI api, ServerMain server, ILogger log, Action<string, int> tell, Trouble trouble, string why)
+    {
+        switch (trouble)
+        {
+            case Trouble.None:
+                log.Notification("The world file can be written again, and everything is saved");
+                break;
+            case Trouble.Waiting:
+                log.Warning("The world file can't be written right now. Saves wait in memory and are tried again: {0}", why);
+                break;
+            case Trouble.Lasting:
+                log.Fatal("The world file can't be written for more than a minute, so the server stops: {0}", why);
+                Stop("The world can't be saved: " + why, EnumExitMode.SoftExit);
+                break;
+            case Trouble.Damaged:
+                log.Fatal("The world file is damaged, so the server stops. Everything new is saved beside it: {0}", why);
+                Stop("The world file is damaged: " + why, EnumExitMode.SoftExit);
+                break;
+            case Trouble.Stopped:
+                log.Fatal("The world file is damaged. Nothing more is written to it, and the server stops: {0}", why);
+                Stop("The world file is damaged: " + why, EnumExitMode.HardExit);
+                break;
+        }
+
+        // Not from here: this can be any thread, and stopping waits for all of them.
+        void Stop(string reason, EnumExitMode mode)
+        {
+            tell(reason, 0);
+            api.Event.EnqueueMainThreadTask(() => server.Stop(reason, mode), "mikefix-stop");
+        }
+    }
+
+    /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
+    public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small)
+    {
+        small = null;
+        var place = AccessTools.Field(typeof(GameDatabase), "conn");
+        if (place?.GetValue(database) is not SQLiteDbConnectionv2 theirs) return null;
+        if (AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(theirs) is not SqliteConnection connection) return null;
+        try
+        {
+            if (!WorldCheck.IsSmall(connection)) return null;
+        }
+        catch (SqliteException)
+        {
+            // The game deals with its own broken worlds. A small one is locked in any case.
+            return null;
+        }
+
+        // From here on, nothing of the game reaches the file.
+        string path = database.DatabaseFilename, name = Path.GetFileName(path);
+        place.SetValue(database, new RefusedConnection("The small world isn't open"));
+        string reason;
+        try
+        {
+            WorldCheck.NoFoldingOnClose(connection);
+            theirs.Dispose();
+            if (!TestedVersions.Contains(gameVersion))
+            {
+                reason = $"{name} was made smaller by MikeFix, and this version of MikeFix has only been tested with Vintage Story {string.Join(", ", TestedVersions)}, not with {gameVersion}. "
+                    + "Wait for an update of MikeFix, or go back to the version of the game you had before.";
+            }
+            else
+            {
+                var time = System.Diagnostics.Stopwatch.StartNew();
+                var store = WorldStore.Open(path);
+                small = new SmallWorldConnection(store, log, tell);
+                place.SetValue(database, small);
+                log.Notification("Small world opened: all of it is sound, checked in {0} ms", time.ElapsedMilliseconds);
+                return null;
+            }
+        }
+        catch (WorldRefusedException e)
+        {
+            foreach (var problem in e.Result.Problems) log.Error("The world file: {0}", problem);
+            reason = Explain(name, e.Result);
+        }
+        catch (Exception e)
+        {
+            log.Error("The world file: {0}", e);
+            reason = $"{name} could not be opened: {e.Message}.";
+        }
+        reason += " Nothing was changed.";
+        place.SetValue(database, new RefusedConnection(reason));
+        return reason;
+    }
+
+    static string Explain(string name, Result result)
+    {
+        string first = result.Problems.FirstOrDefault() ?? "", more = result.Problems.Count > 1 ? $" and {result.Problems.Count - 1} more, see the log" : "";
+        return result.Verdict switch
+        {
+            Verdict.UnknownFormat => $"{first}. Update MikeFix to open {name}.",
+            Verdict.Unavailable => $"{name} can't be used right now: {first}. Close other programs that use it, and look at the disk and at who may write to the file.",
+            Verdict.BadLog => $"{name} is sound by itself, but {name}-wal beside it doesn't fit ({first}). If you put an older copy of the world back, that file is from the newer one: move it somewhere else and keep it. "
+                + "If you didn't, it holds what was saved last and is damaged: make a copy of both files before you try anything.",
+            _ => $"{name} is damaged: {first}{more}. Make a copy of the world and the files beside it before you try anything."
+        };
+    }
+}

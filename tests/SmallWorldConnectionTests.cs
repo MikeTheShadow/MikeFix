@@ -1,0 +1,292 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds;
+using Vintagestory.API.Common;
+using Vintagestory.API.Config;
+using Vintagestory.API.MathTools;
+using Vintagestory.Common;
+using Vintagestory.Common.Database;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+[Collection("config")]
+public sealed class SmallWorldConnectionTests : IDisposable
+{
+    sealed class Lines : LoggerBase
+    {
+        public readonly List<string> All = [];
+        protected override void LogImpl(EnumLogType logType, string format, params object[] args)
+        {
+            lock (All) All.Add(logType + ": " + string.Format(format, args));
+        }
+    }
+
+    readonly SmallWorldFiles files = new();
+    readonly Lines log = new();
+    readonly List<string> told = [];
+    public void Dispose() => files.Dispose();
+
+    static byte[] Bytes(int seed, int length = 100) => SmallWorldFiles.Bytes(seed, length);
+
+    SmallWorldConnection Small(string name) => new(WorldStore.CreateNew(files.At(name)), log, (text, _) => told.Add(text));
+
+    SQLiteDbConnectionv2 Plain(string name)
+    {
+        var plain = new SQLiteDbConnectionv2(log);
+        string error = "";
+        Assert.True(plain.OpenOrCreate(files.At(name), ref error, true, true, false), error);
+        return plain;
+    }
+
+    /// <summary>The same calls on both, and after each of them the same answers.</summary>
+    [Fact]
+    public void Every_call_of_the_game_gives_what_its_own_connection_gives()
+    {
+        using var plain = Plain("plain");
+        using var small = Small("small");
+        IGameDbConnection[] both = [plain, small];
+        var random = new Random(3);
+        ChunkPos Place() => new(random.Next(3) * 700_000 + random.Next(3), random.Next(3) * 255, random.Next(3) * 900_000 + random.Next(3), random.Next(3) * 40);
+
+        for (int i = 0; i < 600; i++)
+        {
+            var places = Enumerable.Range(0, random.Next(1, 5)).Select(_ => Place()).ToList();
+            var contents = places.Select((_, n) => Bytes(i * 10 + n, random.Next(4) == 0 ? 0 : random.Next(300))).ToList();
+            string player = "player" + random.Next(4);
+            int what = random.Next(9);
+            foreach (var one in both)
+            {
+                var rows = places.Zip(contents, (place, data) => new DbChunk(place, data)).ToList();
+                switch (what)
+                {
+                    case 0 or 1: one.SetChunks(rows); break;
+                    case 2: one.SetMapChunks(rows); break;
+                    case 3: one.SetMapRegions(rows); break;
+                    case 4: one.DeleteChunks(places); break;
+                    case 5: one.DeleteMapChunks(places.Select(Flat)); break;
+                    case 6: one.DeleteMapRegions(places.Select(Flat)); break;
+                    case 7: one.SetPlayerData(player, i % 5 == 0 ? null! : contents[0]); break;
+                    case 8: one.StoreGameData(contents[0]); break;
+                }
+            }
+            foreach (var place in places)
+            {
+                ulong at = place.ToChunkIndex(), flat = Flat(place).ToChunkIndex();
+                Same(x => x.GetChunk(at));
+                Same(x => x.GetMapChunk(flat));
+                Same(x => x.GetMapRegion(flat));
+                Assert.Equal(plain.ChunkExists(at), small.ChunkExists(at));
+                Assert.Equal(plain.MapChunkExists(flat), small.MapChunkExists(flat));
+                Assert.Equal(plain.MapRegionExists(flat), small.MapRegionExists(flat));
+            }
+            Same(x => x.GetPlayerData(player));
+            Same(x => x.GetGameData());
+        }
+        SameList(x => x.GetAllChunks());
+        SameList(x => x.GetAllMapChunks());
+        SameList(x => x.GetAllMapRegions());
+        SameList(x =>
+        {
+            var all = new List<DbChunk>();
+            x.ForAllChunks(all.Add);
+            return all;
+        });
+        Assert.True(small.QuickCorrectSaveGameVersionTest());
+        Assert.True(small.IntegrityCheck());
+        Assert.False(small.IsReadOnly);
+        small.UpgradeToWriteAccess();
+        small.Vacuum();
+
+        void Same(System.Func<IGameDbConnection, byte[]> question) => Assert.Equal(question(plain), question(small));
+        void SameList(System.Func<IGameDbConnection, IEnumerable<DbChunk>> question)
+        {
+            var expected = question(plain).ToList();
+            var found = question(small).ToList();
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected.Select(x => x.Position.ToChunkIndex()), found.Select(x => x.Position.ToChunkIndex()));
+            Assert.Equal(expected.Select(x => x.Data), found.Select(x => x.Data));
+        }
+        static ChunkPos Flat(ChunkPos place) => new(place.X, 0, place.Z, place.Dimension);
+    }
+
+    /// <summary>Deleting has calls of its own. Content that is missing by mistake must not delete what is there.</summary>
+    [Fact]
+    public void Missing_content_is_an_error_and_deletes_nothing()
+    {
+        using var small = Small("small");
+        var place = new ChunkPos(1, 0, 1, 0);
+        small.SetChunks([new DbChunk(place, Bytes(1))]);
+        Assert.Throws<ArgumentException>(() => small.SetChunks([new DbChunk(place, null)]));
+        Assert.Throws<ArgumentNullException>(() => small.StoreGameData(null!));
+        Assert.Equal(Bytes(1), small.GetChunk(place.ToChunkIndex()));
+    }
+
+    [Fact]
+    public void Closing_leaves_one_file()
+    {
+        using (var small = Small("small")) small.StoreGameData(Bytes(1));
+        Assert.Equal([files.At("small")], Directory.GetFiles(files.Folder));
+    }
+
+    [Fact]
+    public void A_refused_connection_lets_nothing_through()
+    {
+        IGameDbConnection refused = new RefusedConnection("because of this");
+        int checked_ = 0;
+        foreach (var method in typeof(IGameDbConnection).GetMethods())
+        {
+            var arguments = method.GetParameters().Select(p => p.ParameterType.IsValueType ? Activator.CreateInstance(p.ParameterType) : null).ToArray();
+            if (method.Name == "get_IsReadOnly") continue;
+            var error = Assert.Throws<TargetInvocationException>(() => method.Invoke(refused, arguments)).InnerException;
+            Assert.IsType<InvalidOperationException>(error);
+            Assert.Contains("because of this", error!.Message);
+            checked_++;
+        }
+        Assert.True(checked_ > 25);
+        refused.Dispose();
+    }
+
+    [Fact]
+    public void The_backup_command_makes_a_checked_copy_or_says_that_it_did_not()
+    {
+        string before = GamePaths.DataPath;
+        GamePaths.DataPath = files.Folder;
+        try
+        {
+            Directory.CreateDirectory(GamePaths.Backups);
+            using var small = Small("small");
+            small.StoreGameData(Bytes(1));
+            small.CreateBackup("copy.vcdbs");
+            Assert.Equal(Verdict.Sound, WorldCheck.Check(Path.Combine(GamePaths.Backups, "copy.vcdbs")).Verdict);
+            Assert.Empty(told);
+
+            Directory.Delete(GamePaths.Backups, true);
+            small.CreateBackup("copy.vcdbs");
+            Assert.Contains("NOT", Assert.Single(told));
+            small.BackupPartial("part.vcdbs", new Vec2i(0, 0), new Vec2i(1, 1), 8);
+            Assert.Equal(2, told.Count);
+            Assert.Contains("NOT", told[1]);
+        }
+        finally
+        {
+            GamePaths.DataPath = before;
+        }
+    }
+
+    [Fact]
+    public void Upkeep_saves_what_waited_and_folds_a_long_log()
+    {
+        string world = files.At("small");
+        using var small = Small("small");
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin immediate");
+            small.StoreGameData(Bytes(1));
+        }
+        small.Upkeep();
+        using (var other = SmallWorldFiles.Connect(world)) Assert.Equal(Bytes(1), SmallWorldFiles.Run(other, "select data from gamedata"));
+
+        for (int i = 0; i < 70; i++) small.SetChunks([new DbChunk(new ChunkPos(i, 0, 0, 0), Bytes(i, 1_000_000))]);
+        Assert.True(new FileInfo(world + "-wal").Length > WorldStore.FoldAbove);
+        small.Upkeep();
+        Assert.Equal(0, new FileInfo(world + "-wal").Length);
+    }
+
+    // ---- taking over
+
+    GameDatabase Opened(string name)
+    {
+        var database = new GameDatabase(log);
+        Assert.True(database.OpenConnection(files.At(name), 2, true, false));
+        database.UpgradeToWriteAccess();
+        return database;
+    }
+
+    static IGameDbConnection Inside(GameDatabase database) => (IGameDbConnection)AccessTools.Field(typeof(GameDatabase), "conn").GetValue(database)!;
+
+    [Fact]
+    public void A_small_world_is_taken_over()
+    {
+        files.Make("world");
+        using (var database = Opened("world"))
+        {
+            Assert.Null(SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small));
+            Assert.Same(small, Inside(database));
+            Assert.Equal(Bytes(402, 700), database.GetPlayerData("player2"));
+            database.SetPlayerData("player2", Bytes(1));
+        }
+        Assert.Equal([files.At("world")], Directory.GetFiles(files.Folder));
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(files.At("world")).Verdict);
+    }
+
+    [Fact]
+    public void A_plain_world_is_left_alone()
+    {
+        using var database = Opened("plain");
+        database.SetPlayerData("a", Bytes(1));
+        var before = Inside(database);
+        Assert.Null(SmallWorldStart.TakeOver(database, "9.99.9", log, (_, _) => { }, out var small));
+        Assert.Null(small);
+        Assert.Same(before, Inside(database));
+        database.SetPlayerData("a", Bytes(2));
+        Assert.Equal(Bytes(2), database.GetPlayerData("a"));
+    }
+
+    [Theory]
+    [InlineData("9.99.9", "1.22.8", null)]
+    [InlineData("1.22.8", "gamedata is damaged", "update mf_state set writer=1; update gamedata set data=x'00'; update mf_state set writer=0")]
+    [InlineData("1.22.8", "format 7", "update mf_state set format=7, readable_from=7")]
+    public void A_world_that_is_refused_is_not_touched_and_says_why(string version, string why, string? damage)
+    {
+        string world = files.Make("world");
+        if (damage != null)
+        {
+            using var other = SmallWorldFiles.Connect(world);
+            SmallWorldFiles.Run(other, damage);
+        }
+        using (var database = Opened("world"))
+        {
+            byte[] before = File.ReadAllBytes(world);
+            string? reason = SmallWorldStart.TakeOver(database, version, log, (_, _) => { }, out var small);
+            Assert.Null(small);
+            Assert.Contains(why, reason);
+            Assert.Contains("Nothing was changed", reason);
+            Assert.IsType<RefusedConnection>(Inside(database));
+            Assert.Throws<InvalidOperationException>(() => database.GetChunk(5, 0, 5));
+            Assert.Throws<InvalidOperationException>(() => database.SetPlayerData("player1", Bytes(1)));
+            Assert.Equal(before, File.ReadAllBytes(world));
+        }
+    }
+
+    /// <summary>The game has the file open already, and would fold the wrong log into the world when its connection is closed.</summary>
+    [Fact]
+    public void A_log_of_another_copy_is_refused_and_kept()
+    {
+        string world = files.Make("world"), other = files.At("other");
+        File.Copy(world, other);
+        string log1 = files.At("log");
+        using (var connection = SmallWorldFiles.Connect(other))
+        {
+            SmallWorldFiles.Run(connection, "update mf_chunk set data=x'01' where position=0");
+            File.Copy(other + "-wal", log1);
+        }
+        File.Move(log1, world + "-wal", true);
+        File.Delete(world + "-shm");
+        byte[] main = File.ReadAllBytes(world), wal = File.ReadAllBytes(world + "-wal");
+        using (var database = Opened("world"))
+        {
+            Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _));
+        }
+        Assert.Equal(main, File.ReadAllBytes(world));
+        Assert.Equal(wal, File.ReadAllBytes(world + "-wal"));
+    }
+
+    [Fact]
+    public void Small_worlds_are_off_unless_chosen() => Assert.False(new MikeFixConfig().SmallWorlds);
+}
