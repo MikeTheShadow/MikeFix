@@ -181,7 +181,11 @@ internal static class WorldCheck
 
             foreach (var row in Rows("pragma integrity_check"))
             {
-                if (row.GetString(0) != "ok") Problem(row.GetString(0));
+                // One row can hold many lines, below a heading.
+                string text = row.GetString(0);
+                if (text == "ok") continue;
+                if (text.StartsWith("***", StringComparison.Ordinal) && text.Split('\n', 2) is [_, var rest]) text = rest;
+                foreach (var line in text.Split('\n')) Problem(line);
             }
             GameData(game);
             Players();

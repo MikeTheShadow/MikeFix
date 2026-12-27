@@ -47,6 +47,29 @@ public sealed class SmallWorldLogTests : IDisposable
         Assert.Equal(log, File.ReadAllBytes(world + "-wal"));
     }
 
+    /// <summary>SQLite puts a heading in front of what it finds, and that would be all a player gets to see.</summary>
+    [Fact]
+    public void The_first_problem_says_what_is_wrong()
+    {
+        string world = files.Make("world"), newer = files.At("newer");
+        using (var store = WorldStore.Open(world)) store.Close();
+        File.Copy(world, newer);
+        using (var store = WorldStore.Open(newer))
+        {
+            for (int i = 0; i < 40; i++) store.Save(RecordKind.MapRegion, [(i, SmallWorldFiles.Bytes(i, 7000))]);
+            Assert.True(store.Close());
+        }
+        using (var store = WorldStore.Open(newer))
+        {
+            for (int i = 0; i < 9; i++) store.SavePlayer("p" + i, SmallWorldFiles.Bytes(i, 9000));
+            File.Copy(newer + "-wal", world + "-wal");
+        }
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.BadLog, result.Verdict);
+        Assert.DoesNotContain("***", result.Problems[0]);
+        Assert.DoesNotContain("\n", result.Problems[0]);
+    }
+
     /// <summary>Any part of the last step may be missing after a power cut.</summary>
     [Fact]
     public void A_last_step_that_was_cut_off_is_not_damage()
