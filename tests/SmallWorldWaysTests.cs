@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds;
+using MikeFix.SmallWorlds.Outside;
+using Vintagestory.API.Common;
+using Vintagestory.Common.Database;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+/// <summary>The ways out for a world that doesn't open, or that shall be a normal one again. Each only prepares a file, and says what it is.</summary>
+public sealed class SmallWorldWaysTests : IDisposable
+{
+    readonly SmallWorldFiles files = new();
+    public void Dispose() => files.Dispose();
+
+    string World => files.At("world.vcdbs");
+
+    void Untouched(Action work)
+    {
+        string[] State() => [.. Directory.GetFiles(files.Folder).Where(file => new FileInfo(file).Length > 0 && !file.EndsWith("-shm") && !file.EndsWith(Exchange.New)).Order()
+            .Select(file => file + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))))];
+        var before = State();
+        work();
+        Assert.Equal(before, State());
+    }
+
+    void Refused(Action work, params string[] words)
+    {
+        string text = "";
+        Untouched(() => text = Assert.Throws<NotPossibleException>(work).Message);
+        foreach (var word in words) Assert.Contains(word, text);
+        Assert.False(File.Exists(World + Exchange.New));
+    }
+
+    /// <summary>Ten saves in the log. Each writes the same chunk again and one of its own.</summary>
+    long[] MakeWithTenSaves()
+    {
+        files.Make("world.vcdbs");
+        var ends = new List<long>();
+        using var store = WorldStore.Open(World);
+        for (int i = 1; i <= 10; i++)
+        {
+            store.Save(RecordKind.Chunk, [(77, [(byte)i]), (1000 + i, SmallWorldFiles.Bytes(i, 9000))]);
+            ends.Add(store.LogSize);
+        }
+        return [.. ends];
+    }
+
+    // ---- without the damaged rest of the log
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(2)]
+    [InlineData(1)]
+    public void Without_the_rest_it_is_the_world_after_the_last_sound_save(int damaged)
+    {
+        long[] ends = MakeWithTenSaves();
+        SmallWorldFiles.Flip(World + "-wal", damaged == 1 ? 32 + 24 + 700 : ends[damaged - 2] + 24 + 700);
+        Assert.Equal(Verdict.DamagedLog, WorldCheck.Check(World).Verdict);
+        Loss? loss = null;
+        Untouched(() => loss = Ways.WithoutRest(World));
+        Assert.Equal(damaged - 1, loss!.Kept);
+        Assert.Equal(ends[9] - (damaged == 1 ? 32 : ends[damaged - 2]), loss.Bytes);
+        using var store = WorldStore.Open(World + Exchange.New);
+        Assert.Equal(damaged == 1 ? null : [(byte)(damaged - 1)], store.Read(RecordKind.Chunk, 77));
+        for (int i = 1; i <= 10; i++) Assert.Equal(i < damaged, store.Exists(RecordKind.Chunk, 1000 + i));
+        Assert.Equal(SmallWorldFiles.Bytes(0, 3000), store.Read(RecordKind.Chunk, 0));
+    }
+
+    /// <summary>All that a damaged header held can be found again, and its checksum says if it's right.</summary>
+    [Fact]
+    public void A_damaged_header_of_the_log_costs_nothing()
+    {
+        MakeWithTenSaves();
+        byte[] sound = File.ReadAllBytes(World + "-wal");
+        for (int at = 0; at < 32; at++)
+        {
+            File.WriteAllBytes(World + "-wal", sound);
+            SmallWorldFiles.Flip(World + "-wal", at, 1 << at % 8);
+            Untouched(() => Assert.True(Ways.WithoutRest(World) is { Kept: 10, Bytes: 0 }, $"byte {at}"));
+            using (var store = WorldStore.Open(World + Exchange.New)) Assert.Equal([10], store.Read(RecordKind.Chunk, 77));
+            foreach (var file in Directory.GetFiles(files.Folder, "*" + Exchange.New + "*")) File.Delete(file);
+        }
+    }
+
+    /// <summary>An older copy was put back and the log of the newer one is still there. Alone, the copy is sound.</summary>
+    [Fact]
+    public void A_log_that_belongs_to_another_time_is_left_out_as_a_whole()
+    {
+        files.Make("world.vcdbs");
+        File.Copy(World, files.At("older"));
+        using (var store = WorldStore.Open(World))
+        {
+            // On pages of its own, which the log of the next save doesn't have.
+            store.Save(RecordKind.Chunk, [(77, SmallWorldFiles.Bytes(1, 90_000))]);
+            store.Close();
+        }
+        using (var store = WorldStore.Open(World)) store.Save(RecordKind.Chunk, [(78, [2])]);
+        File.Copy(files.At("older"), World, true);
+        Assert.Equal(Verdict.BadLog, WorldCheck.Check(World).Verdict);
+        Untouched(() => Assert.Equal(0, Ways.WithoutRest(World).Kept));
+        using var opened = WorldStore.Open(World + Exchange.New);
+        Assert.Null(opened.Read(RecordKind.Chunk, 78));
+        Assert.Equal(SmallWorldFiles.Bytes(0, 3000), opened.Read(RecordKind.Chunk, 0));
+    }
+
+    [Fact]
+    public void Nothing_is_left_out_of_a_sound_world_or_of_one_that_is_damaged_itself()
+    {
+        MakeWithTenSaves();
+        Refused(() => Ways.WithoutRest(World), "sound");
+        using (var other = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        Refused(() => Ways.WithoutRest(World), "backup");
+    }
+
+    // ---- restoring a backup
+
+    [Fact]
+    public void A_backup_is_checked_and_copied()
+    {
+        MakeWithTenSaves();
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        SmallWorldFiles.Flip(World, 9000);
+        Untouched(() => Ways.Restore(World, files.At("backup")));
+        using var restored = WorldStore.Open(World + Exchange.New);
+        Assert.Equal([10], restored.Read(RecordKind.Chunk, 77));
+    }
+
+    [Fact]
+    public void An_old_world_with_its_log_can_be_put_back_like_a_backup()
+    {
+        MakeWithTenSaves();
+        foreach (var end in new[] { "", "-wal" }) File.Move(World + end, files.At("kept") + end);
+        Untouched(() => Ways.Restore(World, files.At("kept")));
+        using var restored = WorldStore.Open(World + Exchange.New);
+        Assert.Equal([10], restored.Read(RecordKind.Chunk, 77));
+    }
+
+    [Theory]
+    [InlineData("damaged")]
+    [InlineData("missing")]
+    [InlineData("itself")]
+    [InlineData("with a log of another")]
+    public void A_backup_that_is_not_sound_is_refused(string how)
+    {
+        MakeWithTenSaves();
+        string backup = files.At("backup");
+        if (how != "missing") using (var store = WorldStore.Open(World)) store.CopyTo(backup);
+        if (how == "damaged") using (var other = SmallWorldFiles.Connect(backup)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        if (how == "with a log of another") File.Copy(World + "-wal", backup + "-wal");
+        Refused(() => Ways.Restore(World, how == "itself" ? World : backup));
+    }
+
+    // ---- a normal world again
+
+    [Fact]
+    public void A_normal_world_again_gives_the_game_the_same_answers()
+    {
+        MakeWithTenSaves();
+        using (var store = WorldStore.Open(World))
+        {
+            store.Save(RecordKind.Chunk, [(1003, null)]);
+            store.SavePlayer("player2", null);
+            store.SavePlayer("nobody", []);
+        }
+        int records = 0;
+        Untouched(() => records = Ways.ToNormal(World));
+        string normal = World + Exchange.New, error = "";
+        var log = new NoLog();
+        using var small = new SmallWorldConnection(WorldStore.Open(World), log, (_, _) => { });
+        using var game = new SQLiteDbConnectionv2(log);
+        Assert.True(game.OpenOrCreate(normal, ref error, true, true, true), error);
+        Assert.True(game.QuickCorrectSaveGameVersionTest());
+
+        static List<string> Rows(IEnumerable<DbChunk> rows) => [.. rows.Select(row => row.Position.ToChunkIndex() + " " + Convert.ToHexString(row.Data)).Order(StringComparer.Ordinal)];
+        Assert.Equal(Rows(small.GetAllChunks()), Rows(game.GetAllChunks()));
+        Assert.Equal(Rows(small.GetAllMapChunks()), Rows(game.GetAllMapChunks()));
+        Assert.Equal(Rows(small.GetAllMapRegions()), Rows(game.GetAllMapRegions()));
+        Assert.Equal(small.GetGameData(), game.GetGameData());
+        foreach (var uid in new[] { "player1", "player2", "player3", "nobody", "never here" }) Assert.Equal(small.GetPlayerData(uid), game.GetPlayerData(uid));
+        // 40 chunks and 10 of the saves and 77, but not the deleted one; 20 map chunks, 3 regions, 3 players, game data.
+        Assert.Equal(40 + 10 + 20 + 3 + 3 + 1, records);
+    }
+
+    [Fact]
+    public void A_normal_world_again_looks_as_if_the_game_had_made_it()
+    {
+        MakeWithTenSaves();
+        Ways.ToNormal(World);
+        static string[] Look(string file)
+        {
+            using var connection = SmallWorldFiles.Connect(file);
+            using var command = connection.CreateCommand();
+            command.CommandText = "select type || name || coalesce(sql,'') from sqlite_master where name not like 'sqlite_stat%' order by 1";
+            using var row = command.ExecuteReader();
+            var lines = new List<string>();
+            while (row.Read()) lines.Add(row.GetString(0));
+            foreach (var pragma in new[] { "page_size", "auto_vacuum", "user_version", "encoding", "application_id" }) lines.Add(pragma + SmallWorldFiles.Run(connection, "pragma " + pragma));
+            return [.. lines];
+        }
+        string error = "";
+        using (var game = new SQLiteDbConnectionv2(new NoLog())) game.OpenOrCreate(files.At("game.vcdbs"), ref error, true, true, false);
+        Assert.Equal(Look(files.At("game.vcdbs")), Look(World + Exchange.New));
+        using var normal = SmallWorldFiles.Connect(World + Exchange.New);
+        // The next player gets a number nobody has had.
+        Assert.Equal(3L, SmallWorldFiles.Run(normal, "select seq from sqlite_sequence where name='playerdata'"));
+        Assert.Equal(3L, SmallWorldFiles.Run(normal, "select playerid from playerdata where playeruid='player3'"));
+    }
+
+    [Fact]
+    public void Only_a_sound_world_is_turned_back()
+    {
+        MakeWithTenSaves();
+        SmallWorldFiles.Flip(World + "-wal", 32 + 24 + 700);
+        Refused(() => Ways.ToNormal(World), "without-rest");
+    }
+
+    // ---- damaged records from a backup
+
+    [Fact]
+    public void Damaged_records_come_back_from_a_backup_if_they_are_the_same()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        // Played on, and then the disk damages things that haven't changed since.
+        using (var store = WorldStore.Open(World)) store.Save(RecordKind.Chunk, [(77, [1])]);
+        using (var other = SmallWorldFiles.Connect(World))
+        {
+            SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position in (0, $1)", SmallWorldFiles.Chunk(3, 0));
+            SmallWorldFiles.Run(other, "update mf_mapregion set data=null where position=1");
+            SmallWorldFiles.Run(other, "update mf_state set writer=1");
+            SmallWorldFiles.Run(other, "update playerdata set data=x'01' where playerid=2");
+            SmallWorldFiles.Run(other, "update gamedata set data=x'01'");
+            SmallWorldFiles.Run(other, "update mf_state set writer=0");
+            SmallWorldFiles.Run(other, "update mf_list set bits=zeroblob(128) where key=(select min(key) from mf_list)");
+        }
+        IReadOnlyList<string> found = [];
+        Untouched(() => found = Ways.Rescue(World, files.At("backup")));
+        Assert.Equal(6, found.Count);
+        using var opened = WorldStore.Open(World + Exchange.New);
+        Assert.Equal([1], opened.Read(RecordKind.Chunk, 77));
+        Assert.Equal(SmallWorldFiles.Bytes(3, 3003), opened.Read(RecordKind.Chunk, SmallWorldFiles.Chunk(3, 0)));
+        Assert.Equal(SmallWorldFiles.Bytes(402, 700), opened.Player("player2"));
+    }
+
+    /// <summary>An older record would be a hole in time: a chest from yesterday beside a player from today.</summary>
+    [Fact]
+    public void A_record_that_has_changed_since_the_backup_is_not_taken()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        using (var store = WorldStore.Open(World)) store.Save(RecordKind.Chunk, [(0, [1])]);
+        using (var other = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        Refused(() => Ways.Rescue(World, files.At("backup")), "mf_chunk 0");
+    }
+
+    [Fact]
+    public void Records_whose_checksums_can_not_be_trusted_are_not_replaced()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        using (var other = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00', sum=5 where position=0");
+        Refused(() => Ways.Rescue(World, files.At("backup")));
+    }
+
+    [Fact]
+    public void Nothing_is_rescued_for_a_sound_world()
+    {
+        files.Make("world.vcdbs");
+        using (var store = WorldStore.Open(World)) store.CopyTo(files.At("backup"));
+        Refused(() => Ways.Rescue(World, files.At("backup")), "sound");
+    }
+
+    sealed class NoLog : LoggerBase
+    {
+        protected override void LogImpl(EnumLogType logType, string format, params object[] args) { }
+    }
+}

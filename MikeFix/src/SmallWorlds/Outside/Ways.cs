@@ -1,0 +1,292 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Microsoft.Data.Sqlite;
+
+namespace MikeFix.SmallWorlds.Outside;
+
+/// <summary>Why something can't be done, in words for the player. Nothing has been changed.</summary>
+internal sealed class NotPossibleException(string message) : Exception(message);
+
+/// <param name="Kept">Saves of the log that are in the new file</param>
+/// <param name="Bytes">Of the log, that are not</param>
+internal sealed record Loss(int Kept, long Bytes);
+
+/// <summary>
+/// The ways out for a world that doesn't open any more, or that shall be a normal one again. Each makes a complete, checked file beside the world, with
+/// <see cref="Exchange.New"/> behind the name, for <see cref="Exchange.Put"/>. The world, its log and the backups are only read.
+/// </summary>
+internal static class Ways
+{
+    const string Work = ".mikefix-work";
+
+    /// <param name="backup">A copy of the world, or an old one that was kept with its log</param>
+    public static void Restore(string world, string backup) => Prepare(world, 1, backup, () =>
+    {
+        if (!File.Exists(backup)) throw new NotPossibleException($"There is no file {backup}");
+        backup = SafeFiles.Real(backup);
+        if (string.Equals(backup, world, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) throw new NotPossibleException("That is the world itself, not a backup of it");
+        if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } result) throw new NotPossibleException($"This backup can't be used, it is not sound: {result.Problems[0]}");
+        WorldStore.CopyChecked(backup, world + Exchange.New);
+        return true;
+    });
+
+    /// <summary>The world with the saves of its log up to the damage, or without that log if it doesn't belong there.</summary>
+    public static Loss WithoutRest(string world) => Prepare(world, 2, world, () =>
+    {
+        var result = WorldCheck.Check(world);
+        if (result.Verdict == Verdict.Sound) throw new NotPossibleException("The world and its log are sound. There is nothing to leave out");
+        if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
+        long length = new FileInfo(world + "-wal") is { Exists: true } log ? log.Length : 0;
+        if (length > 0 && result.Verdict is Verdict.BadLog or Verdict.DamagedLog or Verdict.Damaged)
+        {
+            SafeFiles.Copy(world, world + Work);
+            var part = WorldLog.SoundPart(world, PageSize(world + Work));
+            foreach (var (header, end, steps) in part.Steps > 0 ? new[] { part, default } : [default])
+            {
+                if (steps > 0) CopyStart(world + "-wal", header!, end, world + Work + "-wal");
+                else RemoveWork(world, "-wal", "-shm");
+                if (WorldCheck.Check(world + Work).Verdict != Verdict.Sound) continue;
+                WorldStore.CopyChecked(world + Work, world + Exchange.New);
+                return new Loss(steps, length - (steps > 0 ? end : WorldLog.HeaderBytes));
+            }
+        }
+        throw new NotPossibleException($"The world itself is damaged, so leaving out a part of the log doesn't help ({result.Problems[0]}). Use a backup");
+    });
+
+    static void CopyStart(string log, byte[] header, long end, string target)
+    {
+        using var from = File.OpenRead(log);
+        using var to = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
+        to.Write(header);
+        from.Position = header.Length;
+        var part = new byte[1 << 20];
+        for (long left = end - header.Length; left > 0;)
+        {
+            int read = from.Read(part, 0, (int)Math.Min(left, part.Length));
+            if (read == 0) throw new EndOfStreamException($"{log} has become shorter");
+            to.Write(part, 0, read);
+            left -= read;
+        }
+    }
+
+    // ---- a normal world
+
+    // Word for word as the game makes them.
+    static readonly string[] theirTables =
+    [
+        "CREATE TABLE chunk (position integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE mapchunk (position integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE mapregion (position integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)",
+        "CREATE INDEX index_playeruid on playerdata(playeruid)"
+    ];
+
+    /// <summary>What has to be the same in both. Rows without content are what is left of deleted records; the game has no such rows.</summary>
+    static readonly (string small, string normal, string insert)[] sameRows =
+    [
+        ("select position, data from mf_chunk where data is not null order by position", "select position, data from chunk order by position", "insert into chunk values($1,$2)"),
+        ("select position, data from mf_mapchunk where data is not null order by position", "select position, data from mapchunk order by position", "insert into mapchunk values($1,$2)"),
+        ("select position, data from mf_mapregion where data is not null order by position", "select position, data from mapregion order by position", "insert into mapregion values($1,$2)"),
+        ("select savegameid, data from gamedata order by 1", "select savegameid, data from gamedata order by 1", "insert into gamedata values($1,$2)"),
+        ("select playerid, playeruid, data from playerdata order by 1", "select playerid, playeruid, data from playerdata order by 1", "insert into playerdata values($1,$2,$3)")
+    ];
+
+    /// <summary>A file as the game makes it, without anything of MikeFix. Works with every version of the game.</summary>
+    /// <returns>How many records are in it. All have been compared</returns>
+    public static int ToNormal(string world) => Prepare(world, 1, world, () =>
+    {
+        var result = WorldCheck.Check(world);
+        if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
+        if (result.Verdict is Verdict.BadLog or Verdict.DamagedLog) throw new NotPossibleException($"The log beside the world is damaged or belongs to another copy ({result.Problems[0]}). Use without-rest first");
+        if (result.Verdict != Verdict.Sound) throw new NotPossibleException($"The world has to be sound for this, and it is not: {result.Problems[0]}");
+
+        string unfinished = world + Exchange.New + SafeFiles.Unfinished;
+        int records = 0;
+        using (var small = WorldCheck.Open(world, SqliteOpenMode.ReadOnly))
+        // One state of it from the first row to the last comparison.
+        using (var state = small.BeginTransaction(deferred: true))
+        {
+            using (var normal = WorldCheck.Open(unfinished, SqliteOpenMode.ReadWriteCreate))
+            {
+                // It counts only once it is flushed as a whole and compared.
+                Run(normal, null, "pragma journal_mode=memory");
+                Run(normal, null, "pragma synchronous=off");
+                using var step = normal.BeginTransaction();
+                foreach (var table in theirTables) Run(normal, step, table);
+                foreach (var (from, _, insert) in sameRows)
+                {
+                    using var write = normal.CreateCommand();
+                    write.Transaction = step;
+                    write.CommandText = insert;
+                    foreach (var row in Rows(small, state, from))
+                    {
+                        write.Parameters.Clear();
+                        for (int i = 0; i < row.Length; i++) write.Parameters.AddWithValue("$" + (i + 1), row[i]);
+                        write.ExecuteNonQuery();
+                    }
+                }
+                // The number for the next player, also if the last one was deleted.
+                Run(normal, step, "delete from sqlite_sequence");
+                foreach (var row in Rows(small, state, "select name, seq from sqlite_sequence")) Run(normal, step, "insert into sqlite_sequence values($1,$2)", row);
+                step.Commit();
+            }
+            SafeFiles.Flush(unfinished);
+
+            using var again = WorldCheck.Open(unfinished, SqliteOpenMode.ReadOnly);
+            if (Rows(again, null, "pragma integrity_check").Select(row => (string)row[0]).ToList() is not ["ok"]) throw new IOException("The new file is damaged. Look at the disk");
+            foreach (var (from, to, _) in sameRows)
+            {
+                using var other = Rows(again, null, to).GetEnumerator();
+                foreach (var row in Rows(small, state, from))
+                {
+                    if (!other.MoveNext() || !IsSame(row, other.Current)) throw new IOException($"The new file is not the same ({to[..40]}…, {row[0]}). Look at the disk");
+                    records++;
+                }
+                if (other.MoveNext()) throw new IOException("The new file has more in it than the world");
+            }
+        }
+        SafeFiles.Replace(unfinished, world + Exchange.New);
+        return records;
+    });
+
+    static bool IsSame(object[] one, object[] other) =>
+        one.Length == other.Length && one.Zip(other).All(pair => pair is (byte[] a, byte[] b) ? a.AsSpan().SequenceEqual(b) : pair.First.Equals(pair.Second));
+
+    // ---- damaged records
+
+    /// <summary>
+    /// Takes damaged records from a backup, but only if they are exactly what was saved last: the checksum of the content is stored apart from it, and
+    /// the total says if those checksums can be trusted. So nothing older gets into the world.
+    /// </summary>
+    /// <returns>What was replaced</returns>
+    public static IReadOnlyList<string> Rescue(string world, string backup) => Prepare(world, 2, world, () =>
+    {
+        var result = WorldCheck.Check(world);
+        if (result.Verdict == Verdict.Sound) throw new NotPossibleException("The world is sound. There is nothing to replace");
+        if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
+        if (result.Verdict is Verdict.BadLog or Verdict.DamagedLog) throw new NotPossibleException("Here the log is what is damaged. Use without-rest");
+        if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } other) throw new NotPossibleException($"This backup can't be used, it is not sound: {other.Problems[0]}");
+
+        SafeFiles.Copy(world, world + Work);
+        if (new FileInfo(world + "-wal") is { Exists: true, Length: > 0 }) SafeFiles.Copy(world + "-wal", world + Work + "-wal");
+        var replaced = new List<string>();
+        var missing = new List<string>();
+        using (var from = WorldCheck.Open(backup, SqliteOpenMode.ReadOnly))
+        using (var to = WorldCheck.Open(world + Work, SqliteOpenMode.ReadWrite))
+        using (var step = to.BeginTransaction())
+        {
+            var state = Rows(to, step, "select total, game, world from mf_state").Single();
+            long total = unchecked(WorldLayout.Sum("mf_state", 1, state[2] as byte[]) + (long)state[1]);
+            foreach (var table in new[] { "mf_chunk", "mf_mapchunk", "mf_mapregion", "mf_list", "mf_player" })
+            foreach (var row in Rows(to, step, $"select sum from {table}")) total = unchecked(total + (long)row[0]);
+            if (total != (long)state[0]) throw new NotPossibleException("Checksums or whole records are missing in this world, so nobody can say which content would be the right one. Use a backup");
+
+            Run(to, step, "update mf_state set writer=1");
+            foreach (var (table, key, content) in new[] { ("mf_chunk", "position", "data"), ("mf_mapchunk", "position", "data"), ("mf_mapregion", "position", "data"), ("mf_list", "key", "bits") })
+            {
+                foreach (var row in Rows(to, step, $"select {key}, sum, {content} from {table}").Where(row => WorldLayout.Sum(table, (long)row[0], row[2] as byte[]) != (long)row[1]).ToList())
+                {
+                    var found = Rows(from, null, $"select {content} from {table} where {key}=$1", row[0]).FirstOrDefault();
+                    if (Note($"{table} {row[0]}", found != null && WorldLayout.Sum(table, (long)row[0], found[0] as byte[]) == (long)row[1])) Run(to, step, $"update {table} set {content}=$2 where {key}=$1", row[0], found![0]);
+                }
+            }
+            foreach (var row in Rows(to, step, "select m.playerid, m.sum, p.playeruid, p.data from mf_player m left join playerdata p not indexed on p.playerid=m.playerid").Where(row => PlayerSum(row[0], row[2], row[3]) != (long)row[1]).ToList())
+            {
+                var found = Rows(from, null, "select playeruid, data from playerdata not indexed where playerid=$1", row[0]).FirstOrDefault();
+                if (Note($"player number {row[0]}", found != null && PlayerSum(row[0], found[0], found[1]) == (long)row[1])) Run(to, step, "insert or replace into playerdata values($1,$2,$3)", row[0], found![0], found[1]);
+            }
+            if (Rows(to, step, "select data from gamedata where savegameid=1").FirstOrDefault() is var game && (long)state[1] != 0 && (game == null || WorldLayout.Sum("gamedata", 1, game[0] as byte[]) != (long)state[1]))
+            {
+                var found = Rows(from, null, "select data from gamedata where savegameid=1").FirstOrDefault();
+                if (Note("gamedata", found != null && WorldLayout.Sum("gamedata", 1, found[0] as byte[]) == (long)state[1])) Run(to, step, "insert or replace into gamedata values(1,$1)", found![0]);
+            }
+            Run(to, step, "update mf_state set writer=0");
+            if (missing.Count > 0) throw new NotPossibleException($"This backup doesn't have what was saved last of: {string.Join(", ", missing.Take(10))}{(missing.Count > 10 ? $" and {missing.Count - 10} more" : "")}. Try another backup, or restore one as a whole");
+            step.Commit();
+        }
+        if (WorldCheck.Check(world + Work) is { Verdict: not Verdict.Sound } still) throw new NotPossibleException($"More is damaged than single records: {still.Problems[0]}. Restore a backup as a whole");
+        WorldStore.CopyChecked(world + Work, world + Exchange.New);
+        return (IReadOnlyList<string>)replaced;
+
+        bool Note(string name, bool found)
+        {
+            (found ? replaced : missing).Add(name);
+            return found;
+        }
+        static long PlayerSum(object number, object uid, object data) => WorldLayout.PlayerSum((long)number, uid as string, data as byte[]);
+    });
+
+    // ---- for all of them
+
+    /// <param name="times">How often the size of the source is needed on the disk</param>
+    static T Prepare<T>(string world, int times, string source, Func<T> work)
+    {
+        world = SafeFiles.Real(world);
+        if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
+        if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
+        RemoveWork(world);
+        foreach (var end in new[] { "", "-journal", "-wal", "-shm" }) File.Delete(world + Exchange.New + end);
+        long need = (Size(source) + Size(source + "-wal")) * times + Size(world + "-wal") + (16L << 20);
+        long free = new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace;
+        if (free < need) throw new NotPossibleException($"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}");
+        try
+        {
+            return work();
+        }
+        catch (Exception e)
+        {
+            foreach (var end in new[] { "", SafeFiles.Unfinished }) File.Delete(world + Exchange.New + end);
+            if (e is WorldDamagedException || WorldCheck.IsDamage(e) || e is InvalidCastException or InvalidOperationException) throw new NotPossibleException($"Too much is damaged for this: {e.Message}");
+            if (e is SqliteException) throw new IOException(e.Message, e);
+            throw;
+        }
+        finally
+        {
+            RemoveWork(world);
+        }
+    }
+
+    static long Size(string file) => Report.Size(file);
+
+    static void RemoveWork(string world, params string[] ends)
+    {
+        foreach (var end in ends is [] ? ["", "-wal", "-shm", "-journal", SafeFiles.Unfinished, "-wal" + SafeFiles.Unfinished] : ends) File.Delete(world + Work + end);
+    }
+
+    static int PageSize(string world)
+    {
+        using var file = File.OpenRead(world);
+        var start = new byte[18];
+        file.ReadExactly(start);
+        // 65536 doesn't fit in there and is written as 1.
+        return (start[16] << 8 | start[17]) is var size && size == 1 ? 65536 : size;
+    }
+
+    static void Run(SqliteConnection connection, SqliteTransaction? step, string sql, params object[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = step;
+        command.CommandText = sql;
+        for (int i = 0; i < values.Length; i++) command.Parameters.AddWithValue("$" + (i + 1), values[i]);
+        command.ExecuteNonQuery();
+    }
+
+    static IEnumerable<object[]> Rows(SqliteConnection connection, SqliteTransaction? step, string sql, params object[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = step;
+        command.CommandTimeout = 0;
+        command.CommandText = sql;
+        for (int i = 0; i < values.Length; i++) command.Parameters.AddWithValue("$" + (i + 1), values[i]);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var row = new object[reader.FieldCount];
+            reader.GetValues(row);
+            yield return row;
+        }
+    }
+}

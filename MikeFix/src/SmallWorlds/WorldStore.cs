@@ -326,7 +326,7 @@ internal sealed class WorldStore : IDisposable
 
     void CopyAlone(string file)
     {
-        string target = SafeFiles.Real(file), unfinished = target + SafeFiles.Unfinished;
+        string target = SafeFiles.Real(file);
         foreach (var end in new[] { "-wal", "-shm", "-journal" })
         {
             if (target.EndsWith(end, StringComparison.OrdinalIgnoreCase)) throw new IOException($"A copy can't have a name that ends with {end}: SQLite uses those for the files beside a world");
@@ -340,31 +340,38 @@ internal sealed class WorldStore : IDisposable
         lock (folding)
         {
             if (!Locked(() => MayFold)) throw new IOException("The world can't be copied right now: saves are waiting, or it is damaged");
-            Remove(unfinished);
-            try
+            CopyChecked(Path, target);
+        }
+    }
+
+    /// <summary>Copies a world with its log into one file, reads that back, and gives it its name only if it is sound.</summary>
+    public static void CopyChecked(string from, string target)
+    {
+        string unfinished = target + SafeFiles.Unfinished;
+        Remove(unfinished);
+        try
+        {
+            using (var own = WorldCheck.Open(from, SqliteOpenMode.ReadOnly, 5))
+            using (var copy = own.CreateCommand())
             {
-                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly, 5))
-                using (var copy = own.CreateCommand())
-                {
-                    copy.CommandTimeout = 0;
-                    copy.CommandText = "vacuum into $1";
-                    copy.Parameters.AddWithValue("$1", unfinished);
-                    copy.ExecuteNonQuery();
-                }
-                SafeFiles.Flush(unfinished);
-                var result = WorldCheck.Check(unfinished);
-                if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
-                if (result.Verdict != Verdict.Sound) throw new WorldDamagedException("The copy is not sound: " + string.Join("; ", result.Problems.Take(5)));
-                SafeFiles.Replace(unfinished, target);
+                copy.CommandTimeout = 0;
+                copy.CommandText = "vacuum into $1";
+                copy.Parameters.AddWithValue("$1", unfinished);
+                copy.ExecuteNonQuery();
             }
-            catch (Exception e)
-            {
-                try { Remove(unfinished); }
-                catch (Exception other) when (other is IOException or UnauthorizedAccessException) { }
-                if (WorldCheck.IsDamage(e)) throw new WorldDamagedException(e.Message, e);
-                if (e is SqliteException) throw new IOException(e.Message, e);
-                throw;
-            }
+            SafeFiles.Flush(unfinished);
+            var result = WorldCheck.Check(unfinished);
+            if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
+            if (result.Verdict != Verdict.Sound) throw new WorldDamagedException("The copy is not sound: " + string.Join("; ", result.Problems.Take(5)));
+            SafeFiles.Replace(unfinished, target);
+        }
+        catch (Exception e)
+        {
+            try { Remove(unfinished); }
+            catch (Exception other) when (other is IOException or UnauthorizedAccessException) { }
+            if (WorldCheck.IsDamage(e)) throw new WorldDamagedException(e.Message, e);
+            if (e is SqliteException) throw new IOException(e.Message, e);
+            throw;
         }
     }
 

@@ -15,7 +15,8 @@ namespace MikeFix.SmallWorlds;
 /// </summary>
 internal static class WorldLog
 {
-    const int HeaderBytes = 32, PageHeaderBytes = 24;
+    public const int HeaderBytes = 32;
+    const int PageHeaderBytes = 24;
     const uint Magic = 0x377f0682, Version = 3007000;
 
     readonly record struct Checksum(uint A, uint B)
@@ -32,6 +33,12 @@ internal static class WorldLog
         }
 
         static uint Word(ReadOnlySpan<byte> data, bool bigEndian) => bigEndian ? BinaryPrimitives.ReadUInt32BigEndian(data) : BinaryPrimitives.ReadUInt32LittleEndian(data);
+
+        public void Write(Span<byte> target)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(target, A);
+            BinaryPrimitives.WriteUInt32BigEndian(target[4..], B);
+        }
 
         public static Checksum At(ReadOnlySpan<byte> data) => new(Number(data), Number(data[4..]));
     }
@@ -80,6 +87,68 @@ internal static class WorldLog
             endsStep = Number(page.AsSpan(4)) != 0;
             before = stored;
             numberBefore = own;
+        }
+        return false;
+    }
+
+    /// <summary>What can be used of a damaged log: a sound header, where the last complete save before the damage ends, and how many there are.</summary>
+    public static (byte[]? Header, long End, int Steps) SoundPart(string world, int pageSize)
+    {
+        using var file = new FileStream(world + "-wal", FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20);
+        var header = new byte[HeaderBytes];
+        var page = new byte[PageHeaderBytes + pageSize];
+        if (file.ReadAtLeast(header, HeaderBytes, false) < HeaderBytes || file.ReadAtLeast(page, page.Length, false) < page.Length) return default;
+        if (!Fits(header, page, pageSize) && !Mend(header, page, pageSize)) return default;
+
+        bool bigEndian = Number(header) == (Magic | 1);
+        var before = Checksum.At(header.AsSpan(24));
+        long end = 0;
+        int steps = 0;
+        do
+        {
+            var stored = Checksum.At(page.AsSpan(16));
+            if (Number(page) == 0 || !page.AsSpan(8, 8).SequenceEqual(header.AsSpan(16, 8)) || before.Of(page.AsSpan(0, 8), bigEndian).Of(page.AsSpan(PageHeaderBytes), bigEndian) != stored) break;
+            before = stored;
+            if (Number(page.AsSpan(4)) == 0) continue;
+            end = file.Position;
+            steps++;
+        }
+        while (file.ReadAtLeast(page, page.Length, false) == page.Length);
+        return (header, end, steps);
+    }
+
+    static bool Fits(byte[] header, byte[] page, int pageSize)
+    {
+        if ((Number(header) | 1) != (Magic | 1) || Number(header.AsSpan(4)) != Version || Number(header.AsSpan(8)) != pageSize) return false;
+        bool bigEndian = Number(header) == (Magic | 1);
+        var own = Checksum.At(header.AsSpan(24));
+        return new Checksum().Of(header.AsSpan(0, 24), bigEndian) == own && own.Of(page.AsSpan(0, 8), bigEndian).Of(page.AsSpan(PageHeaderBytes), bigEndian) == Checksum.At(page.AsSpan(16));
+    }
+
+    /// <summary>
+    /// Everything in the header is known or is somewhere else, too; only how often a log was started has to be tried out. The first page says if it's right:
+    /// its checksum goes on from the one of the header.
+    /// </summary>
+    static bool Mend(byte[] header, byte[] page, int pageSize)
+    {
+        var mended = new byte[HeaderBytes];
+        BinaryPrimitives.WriteUInt32BigEndian(mended.AsSpan(4), Version);
+        BinaryPrimitives.WriteUInt32BigEndian(mended.AsSpan(8), (uint)pageSize);
+        page.AsSpan(8, 8).CopyTo(mended.AsSpan(16));
+        foreach (uint magic in new[] { Magic, Magic | 1 })
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(mended, magic);
+            for (int times = -1; times < 1_000_000; times++)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(mended.AsSpan(12), times < 0 ? Number(header.AsSpan(12)) : (uint)times);
+                var sum = new Checksum().Of(mended.AsSpan(0, 24), magic != Magic);
+                // Of the two, one is damaged at most. Without this, each try would have to read the whole page.
+                if (times >= 0 && sum != Checksum.At(header.AsSpan(24))) continue;
+                sum.Write(mended.AsSpan(24));
+                if (!Fits(mended, page, pageSize)) continue;
+                mended.CopyTo(header, 0);
+                return true;
+            }
         }
         return false;
     }
