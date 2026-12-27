@@ -26,6 +26,8 @@ internal static class Exchange
     /// <summary>What the complete, checked file has to be called: the name of the world with this behind it.</summary>
     public const string New = ".mikefix-new";
     public const string Note = ".mikefix-exchange";
+    /// <summary>For copies that are needed while a new file is made.</summary>
+    public const string Work = ".mikefix-work";
     const string Old = ".mikefix-old", StubName = ".mikefix-stub", LockName = ".mikefix-lock", Log = "-wal", Index = "-shm";
     const string Title = "MikeFix exchange 1", Begun = "begun", Ready = "ready";
 
@@ -49,11 +51,12 @@ internal static class Exchange
     /// <param name="oldName">What is put behind the name of the old world. A number follows</param>
     /// <param name="before">Called before each step that changes a file</param>
     /// <param name="made">How the world was when the new file was made from it. If it isn't like that any more, someone has played meanwhile</param>
+    /// <param name="alone">If the caller holds <see cref="Alone"/> already</param>
     /// <returns>The lasting name of the old world</returns>
-    public static string Put(string world, string oldName, Action? before = null, State? made = null)
+    public static string Put(string world, string oldName, Action? before = null, State? made = null, bool alone = false)
     {
         world = SafeFiles.Real(world);
-        using var alone = Alone(world);
+        using var own = alone ? null : Alone(world);
         if (File.Exists(world + Note)) throw new IOException("Another world was being put in this place, and that isn't finished yet");
         if (!File.Exists(world + New)) throw new IOException($"{world + New} is missing");
         if (Size(world + New + Log) > 0) throw new IOException($"{world + New} has a log beside it");
@@ -86,16 +89,15 @@ internal static class Exchange
     }
 
     /// <summary>Finishes what was cut off.</summary>
-    public static Outcome Continue(string world, Action? before = null)
+    public static Outcome Continue(string world, Action? before = null, bool alone = false)
     {
         world = SafeFiles.Real(world);
+        using var own = alone ? null : Alone(world);
         if (!File.Exists(world + Note))
         {
-            // Prepared, but not begun.
-            foreach (var part in new[] { New, New + SafeFiles.Unfinished, Note + SafeFiles.Unfinished }) File.Delete(world + part);
+            RemovePrepared(world);
             return Outcome.Nothing;
         }
-        using var alone = Alone(world);
         var plan = Read(world);
         bool there = File.Exists(world);
         if (there && plan.Phase == Begun)
@@ -249,9 +251,19 @@ internal static class Exchange
         RemoveNote(world);
     }
 
+    /// <summary>What was made for an exchange that hasn't begun.</summary>
+    public static void RemovePrepared(string world)
+    {
+        foreach (var part in new[] { New, Work, Work + Log })
+        foreach (var end in new[] { "", SafeFiles.Unfinished })
+        foreach (var beside in new[] { "", Log, Index, "-journal" }) File.Delete(world + part + end + beside);
+        File.Delete(world + Note + SafeFiles.Unfinished);
+    }
+
     static void RemoveNote(string world)
     {
-        foreach (var part in new[] { StubName, Old + Index, Note + SafeFiles.Unfinished }) File.Delete(world + part);
+        foreach (var part in new[] { StubName, Old + Index }) File.Delete(world + part);
+        RemovePrepared(world);
         // All others have to be gone for good before the note is.
         SafeFiles.FlushFolderOf(world);
         File.Delete(world + Note);
@@ -336,8 +348,9 @@ internal static class Exchange
     }
 
     /// <summary>So that the program doesn't do this twice at the same time.</summary>
-    static FileStream Alone(string world)
+    public static FileStream Alone(string world)
     {
+        world = SafeFiles.Real(world);
         try
         {
             return new(world + LockName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);

@@ -349,6 +349,33 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
         Assert.Contains(Directory.GetFiles(files.Folder), file => new FileInfo(file).Length < 100 && File.ReadAllText(file) == "something of the player");
     }
 
+    /// <summary>They can be as big as the world.</summary>
+    [Fact]
+    public void Half_finished_files_don_t_stay()
+    {
+        Make(Before.WithLog);
+        var before = Directory.GetFiles(files.Folder).Order().ToArray();
+        foreach (var end in new[] { ".mikefix-new", ".mikefix-new.unfinished", ".mikefix-new.unfinished-journal", ".mikefix-work", ".mikefix-work-wal", ".mikefix-work-wal.unfinished", ".mikefix-work.unfinished", ".mikefix-exchange.unfinished", ".mikefix-lock" }) File.WriteAllText(World + end, "x");
+        Assert.Equal(Exchange.Outcome.Nothing, Exchange.Continue(World));
+        Assert.Equal(before, Directory.GetFiles(files.Folder).Order());
+    }
+
+    /// <summary>Otherwise the file that one of them has made could be put in place by the other, which has asked about something else.</summary>
+    [Fact]
+    public void Only_one_program_at_a_time_works_on_a_world()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        using (Exchange.Alone(World))
+        {
+            Assert.Throws<IOException>(() => Exchange.Continue(World));
+            Assert.Throws<IOException>(() => Exchange.Put(World, "before-test"));
+            Assert.True(File.Exists(NewFile));
+            Exchange.Put(World, "before-test", alone: true);
+        }
+        Assert.Contains("only in the new one", Content(World)!);
+    }
+
     [Fact]
     public void Without_a_note_nothing_happens()
     {

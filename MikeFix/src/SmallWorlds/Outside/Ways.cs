@@ -19,8 +19,6 @@ internal sealed record Loss(int Kept, long Bytes);
 /// </summary>
 internal static class Ways
 {
-    const string Work = ".mikefix-work";
-
     /// <param name="backup">A copy of the world, or an old one that was kept with its log</param>
     public static void Restore(string world, string backup) => Prepare(world, 1, backup, () =>
     {
@@ -41,14 +39,14 @@ internal static class Ways
         long length = new FileInfo(world + "-wal") is { Exists: true } log ? log.Length : 0;
         if (length > 0 && result.Verdict is Verdict.BadLog or Verdict.DamagedLog or Verdict.Damaged)
         {
-            SafeFiles.Copy(world, world + Work);
-            var part = WorldLog.SoundPart(world, PageSize(world + Work));
+            SafeFiles.Copy(world, world + Exchange.Work);
+            var part = WorldLog.SoundPart(world, PageSize(world + Exchange.Work));
             foreach (var (header, end, steps) in part.Steps > 0 ? new[] { part, default } : [default])
             {
-                if (steps > 0) CopyStart(world + "-wal", header!, end, world + Work + "-wal");
+                if (steps > 0) CopyStart(world + "-wal", header!, end, world + Exchange.Work + "-wal");
                 else RemoveWork(world, "-wal", "-shm");
-                if (WorldCheck.Check(world + Work).Verdict != Verdict.Sound) continue;
-                WorldStore.CopyChecked(world + Work, world + Exchange.New);
+                if (WorldCheck.Check(world + Exchange.Work).Verdict != Verdict.Sound) continue;
+                WorldStore.CopyChecked(world + Exchange.Work, world + Exchange.New);
                 return new Loss(steps, length - (steps > 0 ? end : WorldLog.HeaderBytes));
             }
         }
@@ -170,12 +168,12 @@ internal static class Ways
         if (result.Verdict is Verdict.BadLog or Verdict.DamagedLog) throw new NotPossibleException("Here the log is what is damaged. Use without-rest");
         if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } other) throw new NotPossibleException($"This backup can't be used, it is not sound: {other.Problems[0]}");
 
-        SafeFiles.Copy(world, world + Work);
-        if (new FileInfo(world + "-wal") is { Exists: true, Length: > 0 }) SafeFiles.Copy(world + "-wal", world + Work + "-wal");
+        SafeFiles.Copy(world, world + Exchange.Work);
+        if (new FileInfo(world + "-wal") is { Exists: true, Length: > 0 }) SafeFiles.Copy(world + "-wal", world + Exchange.Work + "-wal");
         var replaced = new List<string>();
         var missing = new List<string>();
         using (var from = WorldCheck.Open(backup, SqliteOpenMode.ReadOnly))
-        using (var to = WorldCheck.Open(world + Work, SqliteOpenMode.ReadWrite))
+        using (var to = WorldCheck.Open(world + Exchange.Work, SqliteOpenMode.ReadWrite))
         using (var step = to.BeginTransaction())
         {
             var state = Rows(to, step, "select total, game, world from mf_state").Single();
@@ -207,8 +205,8 @@ internal static class Ways
             if (missing.Count > 0) throw new NotPossibleException($"This backup doesn't have what was saved last of: {string.Join(", ", missing.Take(10))}{(missing.Count > 10 ? $" and {missing.Count - 10} more" : "")}. Try another backup, or restore one as a whole");
             step.Commit();
         }
-        if (WorldCheck.Check(world + Work) is { Verdict: not Verdict.Sound } still) throw new NotPossibleException($"More is damaged than single records: {still.Problems[0]}. Restore a backup as a whole");
-        WorldStore.CopyChecked(world + Work, world + Exchange.New);
+        if (WorldCheck.Check(world + Exchange.Work) is { Verdict: not Verdict.Sound } still) throw new NotPossibleException($"More is damaged than single records: {still.Problems[0]}. Restore a backup as a whole");
+        WorldStore.CopyChecked(world + Exchange.Work, world + Exchange.New);
         return (IReadOnlyList<string>)replaced;
 
         bool Note(string name, bool found)
@@ -241,8 +239,7 @@ internal static class Ways
         world = SafeFiles.Real(world);
         if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
         if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
-        RemoveWork(world);
-        foreach (var end in new[] { "", "-journal", "-wal", "-shm" }) File.Delete(world + Exchange.New + end);
+        Exchange.RemovePrepared(world);
         long need = (Size(source) + Size(source + "-wal")) * times + Size(world + "-wal") + (16L << 20);
         long free = new DriveInfo(Path.GetDirectoryName(world)!).AvailableFreeSpace;
         if (free < need) throw new NotPossibleException($"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}");
@@ -252,14 +249,14 @@ internal static class Ways
         }
         catch (Exception e)
         {
-            foreach (var end in new[] { "", SafeFiles.Unfinished }) File.Delete(world + Exchange.New + end);
+            Exchange.RemovePrepared(world);
             if (e is WorldDamagedException || WorldCheck.IsDamage(e) || e is InvalidCastException or InvalidOperationException) throw new NotPossibleException($"Too much is damaged for this: {e.Message}");
             if (e is SqliteException) throw new IOException(e.Message, e);
             throw;
         }
         finally
         {
-            RemoveWork(world);
+            RemoveWork(world, "", "-wal", "-shm", "-journal");
         }
     }
 
@@ -267,7 +264,7 @@ internal static class Ways
 
     static void RemoveWork(string world, params string[] ends)
     {
-        foreach (var end in ends is [] ? ["", "-wal", "-shm", "-journal", SafeFiles.Unfinished, "-wal" + SafeFiles.Unfinished] : ends) File.Delete(world + Work + end);
+        foreach (var end in ends) File.Delete(world + Exchange.Work + end);
     }
 
     static int PageSize(string world)

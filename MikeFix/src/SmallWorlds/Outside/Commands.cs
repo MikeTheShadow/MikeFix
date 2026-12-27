@@ -69,14 +69,16 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
     int Change(string world, string oldName, Action prepare)
     {
         world = SafeFiles.Real(world);
-        if (Exchange.Continue(world) != Exchange.Outcome.Nothing) return Say("Something from last time was cut off, and is finished now. Look at the world with check, and start again if you still want this", CouldNot);
+        // Until the end: nobody else may put anything there while the player thinks about the question.
+        using var alone = Exchange.Alone(world);
+        if (Exchange.Continue(world, alone: true) != Exchange.Outcome.Nothing) return Say("Something from last time was cut off, and is finished now. Look at the world with check, and start again if you still want this", CouldNot);
         var made = Exchange.StateOf(world);
         output.WriteLine("This can take a while. The world itself isn't touched yet.");
         try
         {
             prepare();
             if (!Agreed()) return Say("Nothing was changed.", CouldNot);
-            string old = Exchange.Put(world, oldName, made: made);
+            string old = Exchange.Put(world, oldName, made: made, alone: true);
             return Say($"Done. {(File.Exists(old) ? $"The old world is kept as {Path.GetFileName(old)}, beside it. Delete it when you are sure that all is well" : "")}", Good);
         }
         catch (NotPossibleException e)
@@ -85,8 +87,8 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes)
         }
         finally
         {
-            // If it is still there, it wasn't used.
-            if (!File.Exists(world + Exchange.Note)) File.Delete(world + Exchange.New);
+            // If anything is still there, it wasn't used.
+            if (!File.Exists(world + Exchange.Note)) Exchange.RemovePrepared(world);
         }
     }
 
