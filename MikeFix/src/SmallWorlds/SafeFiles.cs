@@ -110,6 +110,14 @@ internal static class SafeFiles
         Replace(unfinished, to);
     }
 
+    /// <summary>A second name for the same file, or a copy on a disk that doesn't know that. The other name must be free.</summary>
+    public static void LinkOrCopy(string from, string to)
+    {
+        if (File.Exists(to)) throw new IOException($"{to} exists already");
+        if (OperatingSystem.IsWindows() ? CreateHardLinkW(to, from, 0) : link(from, to) == 0) FlushFolderOf(to);
+        else Copy(from, to);
+    }
+
     /// <summary>Gives a flushed file the name of another, in one step: at every moment there is either the old file or the new one.</summary>
     public static void Replace(string from, string to)
     {
@@ -143,7 +151,9 @@ internal static class SafeFiles
     [DllImport("libc", SetLastError = true)] static extern int open(string path, int flags);
     [DllImport("libc", SetLastError = true)] static extern int fsync(int handle);
     [DllImport("libc", SetLastError = true)] static extern int fcntl(int handle, int command);
+    [DllImport("libc", SetLastError = true)] static extern int link(string from, string to);
     [DllImport("libc")] static extern int close(int handle);
     [DllImport("kernel32", SetLastError = true)] static extern bool FlushFileBuffers(Microsoft.Win32.SafeHandles.SafeFileHandle file);
+    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateHardLinkW(string to, string from, nint security);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, int flags);
 }
