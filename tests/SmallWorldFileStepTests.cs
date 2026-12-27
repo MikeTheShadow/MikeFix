@@ -73,7 +73,9 @@ public sealed class SmallWorldFileStepTests : IDisposable
         int open = 0;
         foreach (var handle in Directory.GetFiles("/proc/self/fd"))
         {
-            if (File.ResolveLinkTarget(handle, false)?.FullName.StartsWith(folder) == true) open++;
+            // Other tests run beside this one and close files of theirs meanwhile.
+            try { if (File.ResolveLinkTarget(handle, false)?.FullName.StartsWith(folder) == true) open++; }
+            catch (IOException) { }
         }
         Assert.Equal(0, open);
     }
