@@ -51,12 +51,22 @@ internal static class WorldLog
         bool bigEndian = magic == (Magic | 1);
         bool sound = (magic | 1) == (Magic | 1) && Number(header.AsSpan(4)) == Version
             && new Checksum().Of(header.AsSpan(0, 24), bigEndian) == Checksum.At(header.AsSpan(24));
-        bool headerSound = sound;
+        if (sound) return HasSavesAfterDamage(file, header, pageSize, true, bigEndian);
+        // The order of the bytes may be what is damaged.
+        if (HasSavesAfterDamage(file, header, pageSize, false, false)) return true;
+        file.Position = HeaderBytes;
+        return HasSavesAfterDamage(file, header, pageSize, false, true);
+    }
+
+    static bool HasSavesAfterDamage(FileStream file, byte[] header, int pageSize, bool headerSound, bool bigEndian)
+    {
+        bool sound = headerSound;
 
         // Every start of a new log has another number, in the header and at each page. Without a sound header, the pages only have to agree with each other.
-        ulong number = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(16)), numberBefore = 0;
+        ulong number = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(16)), numberBefore = number;
         var before = Checksum.At(header.AsSpan(24));
-        bool endsStep = false;
+        // SQLite flushes the header before it writes the first page. So a page that fits a damaged header was saved.
+        bool endsStep = !headerSound;
         var page = new byte[PageHeaderBytes + pageSize];
         while (file.ReadAtLeast(page, page.Length, false) == page.Length)
         {

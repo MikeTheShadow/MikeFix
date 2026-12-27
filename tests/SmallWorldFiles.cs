@@ -28,13 +28,13 @@ public sealed class SmallWorldFiles : IDisposable
     }
 
     /// <summary>Flips one bit.</summary>
-    public static void Flip(string file, long at)
+    public static void Flip(string file, long at, int bit = 4)
     {
         using var stream = File.Open(file, FileMode.Open);
         stream.Position = at;
         int value = stream.ReadByte();
         stream.Position = at;
-        stream.WriteByte((byte)(value ^ 4));
+        stream.WriteByte((byte)(value ^ bit));
     }
 
     public static object? Run(SqliteConnection connection, string sql, params object?[] values)

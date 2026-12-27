@@ -69,7 +69,8 @@ public sealed class SmallWorldConnectionTests : IDisposable
                     case 2: one.SetMapChunks(rows); break;
                     case 3: one.SetMapRegions(rows); break;
                     case 4: one.DeleteChunks(places); break;
-                    case 5: one.DeleteMapChunks(places.Select(Flat)); break;
+                    // With a height there is no such map chunk, and nothing is deleted.
+                    case 5: one.DeleteMapChunks(i % 3 == 0 ? places : places.Select(Flat)); break;
                     case 6: one.DeleteMapRegions(places.Select(Flat)); break;
                     case 7: one.SetPlayerData(player, i % 5 == 0 ? null! : contents[0]); break;
                     case 8: one.StoreGameData(contents[0]); break;
@@ -289,4 +290,92 @@ public sealed class SmallWorldConnectionTests : IDisposable
 
     [Fact]
     public void Small_worlds_are_off_unless_chosen() => Assert.False(new MikeFixConfig().SmallWorlds);
+
+    /// <summary>The game would read the small world through the log of a plain one, take it for plain, and fold that log into it.</summary>
+    [Fact]
+    public void A_log_of_a_plain_world_beside_a_small_one_is_refused_and_kept()
+    {
+        string world = files.Make("world");
+        using (var plain = Plain("plain"))
+        {
+            for (int i = 0; i < 200; i++) plain.SetPlayerData("player" + i, Bytes(i, 3000));
+            File.Copy(files.At("plain") + "-wal", world + "-wal", true);
+        }
+        byte[] main = File.ReadAllBytes(world), wal = File.ReadAllBytes(world + "-wal");
+        using (var database = Opened("world"))
+        {
+            Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small));
+            Assert.Null(small);
+        }
+        Assert.Equal(main, File.ReadAllBytes(world));
+        Assert.Equal(wal, File.ReadAllBytes(world + "-wal"));
+    }
+
+    /// <summary>A backup runs on a thread where an exception ends the game. That may be when the server is half gone already.</summary>
+    [Fact]
+    public void Not_being_able_to_tell_does_not_end_the_game()
+    {
+        using var small = new SmallWorldConnection(WorldStore.CreateNew(files.At("small")), log, (_, _) => throw new InvalidOperationException("the server is gone"));
+        small.BackupPartial("part.vcdbs", new Vec2i(0, 0), new Vec2i(1, 1), 8);
+        small.CreateBackup("no/such/folder/copy.vcdbs");
+        Assert.Equal(2, log.All.Count(line => line.Contains("NOT")));
+    }
+
+    [Fact]
+    public void Closing_with_unsaved_calls_says_to_keep_the_log()
+    {
+        string world = files.Make("world");
+        var small = new SmallWorldConnection(WorldStore.Open(world), log, (_, _) => { });
+        small.SetPlayerData("player1", Bytes(1));
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin immediate");
+            small.SetPlayerData("player2", Bytes(2));
+            SmallWorldFiles.Run(other, "delete from mf_player where playerid=2");
+            SmallWorldFiles.Run(other, "commit");
+            small.Dispose();
+        }
+        string fatal = Assert.Single(log.All, line => line.StartsWith("Fatal"));
+        Assert.Contains("Keep world-wal", fatal);
+    }
+
+    [Fact]
+    public void Damage_found_by_the_check_of_the_game_stops_folding()
+    {
+        string world = files.Make("world");
+        using var small = new SmallWorldConnection(WorldStore.Open(world), log, (_, _) => { });
+        var found = new List<Trouble>();
+        small.Trouble += (trouble, _) => found.Add(trouble);
+        Assert.True(small.IntegrityCheck());
+        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
+        Assert.False(small.IntegrityCheck());
+        Assert.Equal([Trouble.Damaged], found);
+    }
+
+    /// <summary>The log belongs to this world and holds its newest saves. Nobody may be told to take it away.</summary>
+    [Fact]
+    public void For_a_damaged_log_nobody_is_told_to_move_it()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world)) store.Close();
+        using (var store = WorldStore.Open(world))
+        {
+            for (int i = 0; i < 5; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 9000))]);
+        }
+        SmallWorldFiles.Flip(world + "-wal", 32 + 24 + 500);
+        using var database = Opened("world");
+        string reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _)!;
+        Assert.Contains("copy", reason);
+        Assert.DoesNotContain("move", reason);
+    }
+
+    [Fact]
+    public void A_world_behind_a_link_is_named_as_the_real_file()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        files.Make("real");
+        File.CreateSymbolicLink(files.At("link"), files.At("real"));
+        using var database = Opened("link");
+        Assert.Contains("real was made", SmallWorldStart.TakeOver(database, "9.99.9", log, (_, _) => { }, out _));
+    }
 }

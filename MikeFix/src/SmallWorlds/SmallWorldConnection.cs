@@ -47,7 +47,7 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
         catch (Exception e)
         {
             // An exception on this thread would end the whole game. What it means for the world is known to the store.
-            log.Error("The world file: {0}", e);
+            Quietly(() => log.Error("The world file: {0}", e));
         }
         finally
         {
@@ -59,11 +59,11 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
     public void Dispose()
     {
         upkeep?.Dispose();
-        var before = store.State;
         bool whole = store.Close();
-        if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them", store.Unsaved);
+        string keep = whole || store.LogSize == 0 ? "" : $" Keep {Path.GetFileName(store.Path)}-wal beside it: it holds the newest part.";
+        if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them.{1}", store.Unsaved, keep);
         else if (whole) log.Notification("The small world is saved and closed");
-        else log.Warning("The small world is saved, but its log could not be folded ({0}). Keep {1}-wal beside it: it holds the newest part", before, Path.GetFileName(store.Path));
+        else log.Warning("The small world is saved, but its log could not be folded ({0}).{1}", store.State, keep);
     }
 
     // ---- chunks, map chunks, map regions
@@ -99,7 +99,9 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
         store.Save(kind, rows);
     }
 
-    void Delete(RecordKind kind, IEnumerable<ChunkPos> positions) => store.Save(kind, positions.Select(position => (Place(position.ToChunkIndex()), (byte[]?)null)).ToList());
+    /// <summary>There are no map chunks and regions with a height. The game's own connection finds nothing to delete there.</summary>
+    void Delete(RecordKind kind, IEnumerable<ChunkPos> positions) =>
+        store.Save(kind, positions.Where(position => kind == RecordKind.Chunk || position.Y == 0).Select(position => (Place(position.ToChunkIndex()), (byte[]?)null)).ToList());
 
     public IEnumerable<DbChunk> GetAllChunks() => All(RecordKind.Chunk);
     public IEnumerable<DbChunk> GetAllMapChunks() => All(RecordKind.MapChunk);
@@ -142,7 +144,7 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
 
     public bool IntegrityCheck()
     {
-        var result = WorldCheck.Check(store.Path);
+        var result = store.Check();
         foreach (var problem in result.Problems) log.Error("The world file: {0}", problem);
         return result.Verdict == Verdict.Sound;
     }
@@ -165,8 +167,15 @@ internal sealed class SmallWorldConnection(WorldStore store, ILogger log, Action
 
     void NoBackup(string why)
     {
-        log.Error("The backup was NOT made: {0}", why);
-        tell("The backup was NOT made: " + why, AfterTheGame);
+        Quietly(() => log.Error("The backup was NOT made: {0}", why));
+        Quietly(() => tell("The backup was NOT made: " + why, AfterTheGame));
+    }
+
+    /// <summary>The server may be half gone already, and an exception on a background thread ends the program.</summary>
+    static void Quietly(Action tellSomeone)
+    {
+        try { tellSomeone(); }
+        catch (Exception) { }
     }
 }
 

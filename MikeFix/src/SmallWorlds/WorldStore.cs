@@ -75,6 +75,8 @@ internal sealed class WorldStore : IDisposable
         Pragma(connection, "journal_mode", "wal", "wal");
         using var names = Command("select playeruid from playerdata where playeruid is not null").ExecuteReader();
         while (names.Read()) players.Add(names.GetString(0));
+        // The log has its name now, and nothing is saved before that name is on the disk. SQLite flushes the folder too, but doesn't say if that failed.
+        SafeFiles.FlushFolderOf(path);
     }
 
     /// <summary>A new, empty world. A file that is there already stays as it is.</summary>
@@ -89,9 +91,7 @@ internal sealed class WorldStore : IDisposable
         try
         {
             WorldLayout.Create(connection);
-            var store = new WorldStore(path, connection, clock);
-            SafeFiles.FlushFolderOf(path);
-            return store;
+            return new WorldStore(path, connection, clock);
         }
         catch
         {
@@ -184,7 +184,7 @@ internal sealed class WorldStore : IDisposable
                 using var own = WorldCheck.Open(Path, SqliteOpenMode.ReadWrite, 1);
                 SetSafe(own);
                 // The rest is done while the game waits, so it has to be short.
-                if (Checkpoint(own, "passive", out long left) && left > MostLeft) return false;
+                if (!Checkpoint(own, "passive", out long left) || left > MostLeft) return false;
             }
             catch (Exception e) when (WorldCheck.IsUnavailable(e))
             {
@@ -256,6 +256,9 @@ internal sealed class WorldStore : IDisposable
     {
         try
         {
+            // Before waiting for a copy that is being made: that can take minutes, and the program may be ended meanwhile.
+            try { Retry(); }
+            catch (Exception e) when (e is WorldDamagedException or ObjectDisposedException) { }
             return CloseAlone(patience ?? TimeSpan.FromSeconds(10));
         }
         finally
@@ -287,7 +290,7 @@ internal sealed class WorldStore : IDisposable
                     closedWell = command.ExecuteScalar() as string == "delete";
                 }
             }
-            catch (Exception e) when (e is SqliteException or IOException or WorldDamagedException or UnauthorizedAccessException)
+            catch (Exception)
             {
                 // What was saved is in the log.
             }
@@ -309,11 +312,15 @@ internal sealed class WorldStore : IDisposable
     public void CopyTo(string file)
     {
         string target = SafeFiles.Real(file), unfinished = target + SafeFiles.Unfinished;
+        foreach (var end in new[] { "-wal", "-shm", "-journal" })
+        {
+            if (target.EndsWith(end, StringComparison.OrdinalIgnoreCase)) throw new IOException($"A copy can't have a name that ends with {end}: SQLite uses those for the files beside a world");
+        }
         if (SafeFiles.IsSame(target, Path)) throw new IOException("A world can't be copied onto itself");
         foreach (var beside in new[] { "-wal", "-journal" })
         {
             // SQLite would apply it to the new copy.
-            if (new FileInfo(target + beside) is { Exists: true, Length: > 0 }) throw new IOException($"{target + beside} belongs to another copy and has to be moved away first");
+            if (new FileInfo(target + beside) is { Exists: true, Length: > 0 }) throw new IOException($"{target} has a file {beside} beside it, which holds the newest part of that copy. Choose another name");
         }
         lock (folding)
         {
@@ -343,6 +350,34 @@ internal sealed class WorldStore : IDisposable
                 if (e is SqliteException) throw new IOException(e.Message, e);
                 throw;
             }
+        }
+    }
+
+    /// <summary>Checks the world while it is in use. If something is damaged, nothing is folded from then on.</summary>
+    public Result Check()
+    {
+        try
+        {
+            lock (folding)
+            {
+                Result result;
+                // Not the log by itself: it grows while this reads.
+                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly)) result = WorldCheck.Check(own);
+                if (result.Verdict is Verdict.Damaged or Verdict.UnknownFormat) Locked(() =>
+                {
+                    Set(ref reading, Trouble.Damaged, result.Problems[0]);
+                    return true;
+                });
+                return result;
+            }
+        }
+        catch (Exception e) when (WorldCheck.IsUnavailable(e))
+        {
+            return new(Verdict.Unavailable, [e.Message]);
+        }
+        finally
+        {
+            Tell();
         }
     }
 
@@ -418,6 +453,8 @@ internal sealed class WorldStore : IDisposable
                 telling = true;
             }
             try { Changed?.Invoke(next.trouble, next.why); }
+            // What was saved is saved, whatever happens to those who listen.
+            catch (Exception) { }
             finally
             {
                 lock (gate) telling = false;

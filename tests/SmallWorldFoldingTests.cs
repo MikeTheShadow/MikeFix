@@ -303,4 +303,77 @@ public sealed class SmallWorldFoldingTests : IDisposable
         Assert.Equal(Trouble.Stopped, told);
         Assert.True(free);
     }
+
+    /// <summary>Whoever listens must not turn a save that is safe into one that failed, nor keep the next news from being told.</summary>
+    [Fact]
+    public void A_listener_that_throws_changes_nothing()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        var told = new List<Trouble>();
+        store.Changed += (trouble, _) =>
+        {
+            told.Add(trouble);
+            throw new InvalidOperationException("from the listener");
+        };
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin immediate");
+            store.SaveGameData(Bytes(1));
+        }
+        store.Retry();
+        Assert.Equal([Trouble.Waiting, Trouble.None], told);
+        Assert.True(store.Close());
+    }
+
+    /// <summary>A copy of a large world takes minutes, and whoever closes the game may not wait that long.</summary>
+    [Fact]
+    public void Closing_during_a_copy_first_writes_what_waits()
+    {
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        using (var other = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(other, "begin immediate");
+            store.SaveGameData(Bytes(1));
+        }
+        Assert.Equal(1, store.Unsaved);
+        object folding = typeof(WorldStore).GetField("folding", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(store)!;
+        var closing = new Thread(() => store.Close());
+        lock (folding)
+        {
+            closing.Start();
+            Assert.True(SpinWait.SpinUntil(() => store.Unsaved == 0, 5000));
+        }
+        closing.Join();
+        using var after = SmallWorldFiles.Connect(world);
+        Assert.Equal(Bytes(1), SmallWorldFiles.Run(after, "select data from gamedata"));
+    }
+
+    [Theory]
+    [InlineData("-wal")]
+    [InlineData("-shm")]
+    [InlineData("-journal")]
+    public void A_copy_never_takes_the_name_of_a_file_beside_a_world(string end)
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            store.SaveGameData(Bytes(1));
+            Assert.Throws<IOException>(() => store.CopyTo(world + end));
+        }
+        using var again = WorldStore.Open(world);
+        Assert.Equal(Bytes(1), again.GameData());
+    }
+
+    [Fact]
+    public void Other_capitals_are_another_file_where_the_system_says_so()
+    {
+        File.WriteAllText(files.At("probe"), "");
+        if (File.Exists(files.At("PROBE"))) return;
+        string world = files.Make("world");
+        using var store = WorldStore.Open(world);
+        store.CopyTo(files.At("World"));
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(files.At("World")).Verdict);
+    }
 }

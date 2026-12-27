@@ -15,6 +15,8 @@ internal enum Verdict
     /// holds what was saved last.
     /// </summary>
     BadLog,
+    /// <summary>The log belongs to this world, but is damaged in the middle: whole saves come after a spot that SQLite can't get past.</summary>
+    DamagedLog,
     UnknownFormat,
     /// <summary>It can't be read right now: in use, not allowed, missing, or the disk doesn't answer. That says nothing about the world.</summary>
     Unavailable
@@ -22,7 +24,8 @@ internal enum Verdict
 
 internal sealed record Result(Verdict Verdict, IReadOnlyList<string> Problems);
 
-/// <summary>Reads a whole small world and compares it with its checksums, its list and its total. Never changes anything.</summary>
+/// <summary>Reads a whole small world and compares it with its checksums, its list and its total. Changes nothing itself; only SQLite takes
+/// back a step that was cut off while the world file itself was being changed.</summary>
 internal static class WorldCheck
 {
     const int MostProblems = 1000;
@@ -73,6 +76,13 @@ internal static class WorldCheck
         return Convert.ToInt64(command.ExecuteScalar()) != 0;
     }
 
+    /// <summary>If the world file by itself, without the log beside it, is a small world.</summary>
+    public static bool IsSmallWithoutLog(string path)
+    {
+        using var connection = OpenSource(WithoutLog(SafeFiles.Real(path)), SqliteOpenMode.ReadOnly, 1);
+        return IsSmall(connection);
+    }
+
     /// <summary>If SQLite says that the file itself is broken, or isn't a database.</summary>
     public static bool IsDamage(Exception e) =>
         e is SqliteException { SqliteErrorCode: raw.SQLITE_CORRUPT or raw.SQLITE_NOTADB } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_SHORT_READ };
@@ -119,7 +129,7 @@ internal static class WorldCheck
         using var command = connection.CreateCommand();
         command.CommandText = "pragma page_size";
         return WorldLog.HasSavesAfterDamage(path, Convert.ToInt32(command.ExecuteScalar()))
-            ? new(Verdict.BadLog, ["The log is damaged in the middle, and more was saved after that"])
+            ? new(Verdict.DamagedLog, ["The log is damaged in the middle, and more was saved after that"])
             : new(Verdict.Sound, []);
     }
 

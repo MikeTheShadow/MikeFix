@@ -502,7 +502,7 @@ public sealed class SmallWorldStoreTests : IDisposable
         }
         Assert.Equal(Verdict.Sound, WorldCheck.Check(link).Verdict);
         SmallWorldFiles.Flip(world + "-wal", 40);
-        Assert.Equal(Verdict.BadLog, WorldCheck.Check(link).Verdict);
+        Assert.Equal(Verdict.DamagedLog, WorldCheck.Check(link).Verdict);
     }
 
     /// <summary>Closing leaves a file that says it has no log. SQLite applies one all the same.</summary>

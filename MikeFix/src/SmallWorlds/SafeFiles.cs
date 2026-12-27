@@ -25,7 +25,7 @@ internal static class SafeFiles
     /// <summary>If both names lead to the same place, also through a linked folder or with other capitals where the system doesn't tell them apart.</summary>
     public static bool IsSame(string one, string other)
     {
-        if (string.Equals(one, other, StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(one, other, StringComparison.Ordinal)) return true;
         string mark = ".same-" + Guid.NewGuid().ToString("N");
         File.WriteAllBytes(one + mark, []);
         try { return File.Exists(other + mark); }
@@ -57,11 +57,11 @@ internal static class SafeFiles
             catch (Exception e) when (OperatingSystem.IsWindows() && (e is IOException or UnauthorizedAccessException) && waited.Elapsed.TotalSeconds <= 10)
             {
                 error = e.HResult & 0xFFFF;
-                if (error is not (AccessDenied or SharingViolation)) throw;
+                if (error is not (AccessDenied or SharingViolation or LockViolation)) throw;
             }
-            if (error is not (AccessDenied or SharingViolation) || waited.Elapsed.TotalSeconds > 10)
+            if (error is not (AccessDenied or SharingViolation or LockViolation) || waited.Elapsed.TotalSeconds > 10)
             {
-                throw new IOException($"Could not replace {file} (error {error})", unchecked((int)0x80070000 | error));
+                throw new IOException($"Could not change {file} (error {error})", unchecked((int)0x80070000 | error));
             }
             Thread.Sleep(200);
         }
@@ -118,17 +118,23 @@ internal static class SafeFiles
         FlushFolderOf(to);
     }
 
-    const int AccessDenied = 5, SharingViolation = 32;
+    const int AccessDenied = 5, SharingViolation = 32, LockViolation = 33, Interrupted = 4;
 
     static void FlushHandle(int handle, string name)
     {
         // On a Mac, fsync leaves the data in the memory of the drive. Some drives in a network only know fsync, though.
         if (OperatingSystem.IsMacOS())
         {
-            if (fcntl(handle, FullFlush) != -1) return;
+            int full;
+            do full = fcntl(handle, FullFlush);
+            while (full == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+            if (full != -1) return;
             if (Marshal.GetLastPInvokeError() is var error and not (NotSupported or Invalid or NotForThis)) throw new IOException($"Could not flush {name} (error {error})");
         }
-        if (fsync(handle) != 0) throw new IOException($"Could not flush {name} (error {Marshal.GetLastPInvokeError()})");
+        while (fsync(handle) != 0)
+        {
+            if (Marshal.GetLastPInvokeError() is var error and not Interrupted) throw new IOException($"Could not flush {name} (error {error})");
+        }
     }
 
     const int FullFlush = 51, NotSupported = 45, Invalid = 22, NotForThis = 25;

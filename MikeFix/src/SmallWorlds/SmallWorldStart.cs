@@ -52,7 +52,12 @@ internal static class SmallWorldStart
                 if (afterMs == 0) Send();
                 else api.Event.RegisterCallback(_ => Send(), afterMs);
             }, "mikefix-tell");
-            void Send() => api.BroadcastMessageToAllGroups("[MikeFix] " + text, EnumChatType.Notification);
+            void Send()
+            {
+                // The console has shown something else from the game by now.
+                if (afterMs > 0) log.Error("{0}", text);
+                api.BroadcastMessageToAllGroups("[MikeFix] " + text, EnumChatType.Notification);
+            }
         }
     }
 
@@ -95,18 +100,12 @@ internal static class SmallWorldStart
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
         if (place?.GetValue(database) is not SQLiteDbConnectionv2 theirs) return null;
         if (AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(theirs) is not SqliteConnection connection) return null;
-        try
-        {
-            if (!WorldCheck.IsSmall(connection)) return null;
-        }
-        catch (SqliteException)
-        {
-            // The game deals with its own broken worlds. A small one is locked in any case.
-            return null;
-        }
+        string path = SafeFiles.Real(database.DatabaseFilename), name = Path.GetFileName(path);
+        // The log beside the world may belong to another one and hide what the file itself is. So both are asked. The game deals with its own broken
+        // worlds, and a small one is locked in any case.
+        if (!Is(() => WorldCheck.IsSmallWithoutLog(path)) && !Is(() => WorldCheck.IsSmall(connection))) return null;
 
         // From here on, nothing of the game reaches the file.
-        string path = database.DatabaseFilename, name = Path.GetFileName(path);
         place.SetValue(database, new RefusedConnection("The small world isn't open"));
         string reason;
         try
@@ -143,6 +142,12 @@ internal static class SmallWorldStart
         return reason;
     }
 
+    static bool Is(Func<bool> question)
+    {
+        try { return question(); }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException) { return false; }
+    }
+
     static string Explain(string name, Result result)
     {
         string first = result.Problems.FirstOrDefault() ?? "", more = result.Problems.Count > 1 ? $" and {result.Problems.Count - 1} more, see the log" : "";
@@ -150,8 +155,9 @@ internal static class SmallWorldStart
         {
             Verdict.UnknownFormat => $"{first}. Update MikeFix to open {name}.",
             Verdict.Unavailable => $"{name} can't be used right now: {first}. Close other programs that use it, and look at the disk and at who may write to the file.",
-            Verdict.BadLog => $"{name} is sound by itself, but {name}-wal beside it doesn't fit ({first}). If you put an older copy of the world back, that file is from the newer one: move it somewhere else and keep it. "
-                + "If you didn't, it holds what was saved last and is damaged: make a copy of both files before you try anything.",
+            Verdict.BadLog => $"{name} is sound by itself, but {name}-wal beside it doesn't fit ({first}). Make a copy of both files before you try anything. If you put an older copy of the world back, "
+                + $"{name}-wal is from the newer one: move it somewhere else and keep it. If you didn't, it holds what was saved last and is damaged.",
+            Verdict.DamagedLog => $"{name}-wal belongs to {name} and holds what was saved last, but it is damaged in the middle. Make a copy of both files before you try anything, and leave them beside each other.",
             _ => $"{name} is damaged: {first}{more}. Make a copy of the world and the files beside it before you try anything."
         };
     }

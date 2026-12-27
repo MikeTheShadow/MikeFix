@@ -41,8 +41,8 @@ public sealed class SmallWorldLogTests : IDisposable
         string world = WithLog();
         SmallWorldFiles.Flip(world + "-wal", at);
         byte[] main = File.ReadAllBytes(world), log = File.ReadAllBytes(world + "-wal");
-        Assert.Equal(Verdict.BadLog, WorldCheck.Check(world).Verdict);
-        Assert.Equal(Verdict.BadLog, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
+        Assert.Equal(Verdict.DamagedLog, WorldCheck.Check(world).Verdict);
+        Assert.Equal(Verdict.DamagedLog, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
         Assert.Equal(main, File.ReadAllBytes(world));
         Assert.Equal(log, File.ReadAllBytes(world + "-wal"));
     }
@@ -98,7 +98,7 @@ public sealed class SmallWorldLogTests : IDisposable
     {
         string world = WithLog(1);
         byte[] log = File.ReadAllBytes(world + "-wal");
-        foreach (int at in new[] { 0, 20, Header + 9, Header + Frame + 700 })
+        foreach (int at in new[] { Header + 9, Header + Frame + 700 })
         {
             var torn = (byte[])log.Clone();
             torn[at] ^= 8;
@@ -125,5 +125,22 @@ public sealed class SmallWorldLogTests : IDisposable
         }
         Assert.True(new FileInfo(copy + "-wal").Length > 10 * Frame);
         Assert.Equal(Verdict.Sound, WorldCheck.Check(copy).Verdict);
+    }
+
+    /// <summary>One bit in the header says in which order the bytes of all checksums are. SQLite skips the whole log if the header isn't right.</summary>
+    [Theory]
+    [InlineData(5, 32)]
+    // Of a single step only as long as the numbers that connect it with the header are there.
+    [InlineData(1, 16)]
+    public void No_bit_of_the_header_can_hide_the_log(int saves, int bytes)
+    {
+        string world = WithLog(saves);
+        for (int bit = 0; bit < bytes * 8; bit++)
+        {
+            SmallWorldFiles.Flip(world + "-wal", bit / 8, 1 << bit % 8);
+            Assert.True(Verdict.DamagedLog == WorldCheck.Check(world).Verdict, $"bit {bit}");
+            SmallWorldFiles.Flip(world + "-wal", bit / 8, 1 << bit % 8);
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
     }
 }
