@@ -241,7 +241,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
     [Theory]
     [InlineData("9.99.9", "1.22.8", null)]
     [InlineData("1.22.8", "gamedata is damaged", "update mf_state set writer=1; update gamedata set data=x'00'; update mf_state set writer=0")]
-    [InlineData("1.22.8", "format 7", "update mf_state set format=7, readable_from=7")]
+    [InlineData("1.22.8", "format 7", "update mf_state set format=7")]
     public void A_world_that_is_refused_is_not_touched_and_says_why(string version, string why, string? damage)
     {
         string world = files.Make("world");

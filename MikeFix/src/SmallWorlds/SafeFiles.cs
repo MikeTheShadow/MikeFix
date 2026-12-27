@@ -53,7 +53,8 @@ internal static class SafeFiles
             }
             catch
             {
-                File.Delete(unfinished);
+                try { File.Delete(unfinished); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
                 throw;
             }
         }

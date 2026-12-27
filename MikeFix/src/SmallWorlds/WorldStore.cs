@@ -105,7 +105,8 @@ internal sealed class WorldStore : IDisposable
             connection = WorldCheck.Open(path, SqliteOpenMode.ReadWrite, 1);
             var result = WorldCheck.Check(connection);
             // Looks at the log separately, too.
-            if (result.Verdict == Verdict.Damaged) result = WorldCheck.Check(path) is { Verdict: not Verdict.Sound } closer ? closer : result;
+            if (result.Verdict is Verdict.Damaged or Verdict.UnknownFormat) result = WorldCheck.Check(path) is { Verdict: not Verdict.Sound } closer ? closer : result;
+            else if (result.Verdict == Verdict.Sound) result = WorldCheck.CheckLog(path);
             if (result.Verdict != Verdict.Sound) throw new WorldRefusedException(result);
             // SQLite opens a file that may not be changed without a word, and would only fail at the first save.
             if (raw.sqlite3_db_readonly(connection.Handle!, "main") != 0) throw new UnauthorizedAccessException($"{path} is read-only");

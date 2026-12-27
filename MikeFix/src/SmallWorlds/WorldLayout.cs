@@ -18,6 +18,9 @@ internal static class WorldLayout
     public const int Format = 1;
     public const string LockMessage = "This world was made smaller by the mod MikeFix and can only be opened with it. Nothing was changed.";
 
+    /// <summary>The text isn't JSON, so json(lock) is an error whenever someone reads one of the locked views.</summary>
+    public const string Lock = "needs MikeFix";
+
     /// <summary>Bytes in a row of the list.</summary>
     public const int ListBytes = 32 * 32 / 8;
 
@@ -43,16 +46,19 @@ internal static class WorldLayout
             command.ExecuteNonQuery();
         }
 
-        Run("create table mf_state(id integer primary key check(id=1), format integer not null, readable_from integer not null, writer integer not null, total integer not null, game integer not null, lock text not null)");
-        // The text isn't JSON, so json(lock) is an error whenever someone reads one of the views below.
-        Run($"insert into mf_state values(1,{Format},{Format},0,0,0,'needs MikeFix')");
-        Run("create table mf_list(key integer primary key, bits blob not null, sum integer not null)");
+        // Strict, because a number would silently lose its last digits otherwise, and a text could take the place of a number.
+        Run($"create table mf_state(id integer primary key check(id=1), format integer not null, writer integer not null check(writer in (0,1)), total integer not null, game integer not null, lock text not null check(lock='{Lock}')) strict");
+        Run($"insert into mf_state values(1,{Format},0,0,0,'{Lock}')");
+        // Without this row the views would be empty instead of locked.
+        Run("create trigger mf_lock_state_delete before delete on mf_state begin select raise(abort,'mf_state always has one row'); end");
+        Run("create trigger mf_lock_state_insert before insert on mf_state begin select raise(abort,'mf_state always has one row'); end");
+        Run("create table mf_list(key integer primary key, bits blob not null check(length(bits)=128), sum integer not null) strict");
         // Beside the game's own table of players, which has no room for a checksum.
-        Run("create table mf_player(playerid integer primary key, sum integer not null)");
+        Run("create table mf_player(playerid integer primary key, sum integer not null) strict");
         foreach (var kind in Enum.GetValues<RecordKind>())
         {
             string table = TableOf(kind), locked = table["mf_".Length..];
-            Run($"create table {table}(position integer primary key, data blob, sum integer not null)");
+            Run($"create table {table}(position integer primary key, data blob, sum integer not null) strict");
             // Also in the condition: otherwise count(*) wouldn't look at it.
             Run($"create view {locked} as select json(lock) as position, json(lock) as data from mf_state where json(lock) is not null");
             foreach (var operation in operations)
@@ -68,12 +74,15 @@ internal static class WorldLayout
         foreach (var table in new[] { "gamedata", "playerdata" })
         foreach (var operation in operations)
         {
-            Run($"create trigger mf_lock_{table}_{operation} before {operation} on {table} when (select writer from mf_state)=0 begin select raise(abort,'{LockMessage}'); end");
+            Run($"create trigger mf_lock_{table}_{operation} before {operation} on {table} when (select writer from mf_state) is not 1 begin select raise(abort,'{LockMessage}'); end");
         }
         transaction.Commit();
     }
 
-    const int MapChunkLayer = 512, MapRegionLayer = 513;
+    /// <summary>Far above the heights, so that there is room if the game ever makes worlds higher.</summary>
+    const int Heights = 512, MapChunkLayer = 0x10000, MapRegionLayer = 0x10001;
+
+    public static bool FitsList(long key) => key >= 0 && key >> 44 is < Heights or MapChunkLayer or MapRegionLayer;
 
     /// <summary>
     /// If a record with this position can be saved. A position is x (22 bits), dimension (5), z (22), dimension (5) and height (9); map chunks and
@@ -113,12 +122,15 @@ internal static class WorldLayout
     public static long Sum(string table, long position, byte[]? data)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes(table));
-        Span<byte> place = stackalloc byte[10];
-        place[0] = 0;
-        BinaryPrimitives.WriteInt64LittleEndian(place[1..], position);
-        place[9] = data == null ? (byte)0 : (byte)1;
-        hash.AppendData(place);
+        byte[] name = Encoding.UTF8.GetBytes(table);
+        Span<byte> number = stackalloc byte[8];
+        // Its length first, so that no name can look like another name and a place.
+        BinaryPrimitives.WriteInt32LittleEndian(number, name.Length);
+        hash.AppendData(number[..4]);
+        hash.AppendData(name);
+        BinaryPrimitives.WriteInt64LittleEndian(number, position);
+        hash.AppendData(number);
+        hash.AppendData([data == null ? (byte)0 : (byte)1]);
         if (data != null) hash.AppendData(data);
         Span<byte> result = stackalloc byte[32];
         hash.GetHashAndReset(result);
@@ -146,6 +158,8 @@ internal static class WorldLayout
         }
         foreach (var name in found.Keys)
         {
+            // Statistics, which some database tools leave behind.
+            if (name.StartsWith("table sqlite_stat", StringComparison.Ordinal)) continue;
             if (!expected.Value.ContainsKey(name)) return $"{name} is unknown";
         }
         return null;

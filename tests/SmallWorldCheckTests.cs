@@ -126,6 +126,11 @@ public sealed class SmallWorldCheckTests : IDisposable
     [InlineData("mf_list", "insert into mf_list(key) values(99)")]
     [InlineData("mf_player", "insert into mf_player(playerid) values(99)")]
     [InlineData("mf_state", "update mf_state set total=null")]
+    [InlineData("mf_state", "update mf_state set total=1.5e18")]
+    [InlineData("mf_state", "update mf_state set writer=''")]
+    [InlineData("mf_state", "update mf_state set format=0")]
+    [InlineData("mf_state", "update mf_state set lock='1'")]
+    [InlineData("mf_list", "insert into mf_list values(-5, zeroblob(128), 0)")]
     public void Rows_that_cannot_exist_are_damage(string table, string sql)
     {
         string world = files.Make("world");
@@ -152,12 +157,15 @@ public sealed class SmallWorldCheckTests : IDisposable
         using (var connection = SmallWorldFiles.Connect(other))
         {
             SmallWorldFiles.Run(connection, "update mf_mapregion set data=x'01', sum=$1 where position=0", WorldLayout.Sum("mf_mapregion", 0, [1]));
-            SmallWorldFiles.Run(connection, "update mf_state set total=total+$1", unchecked(WorldLayout.Sum("mf_mapregion", 0, [1]) - WorldLayout.Sum("mf_mapregion", 0, SmallWorldFiles.Bytes(300, 6000))));
+            SmallWorldFiles.AddToTotal(connection, unchecked(WorldLayout.Sum("mf_mapregion", 0, [1]) - WorldLayout.Sum("mf_mapregion", 0, SmallWorldFiles.Bytes(300, 6000))));
             File.Copy(other + "-wal", world + "-wal.new");
         }
         // The world itself moves on, so that the log no longer belongs to it.
-        Change(world, "update mf_mapregion set data=x'02', sum=" + WorldLayout.Sum("mf_mapregion", 2, [2]) + " where position=2",
-            "update mf_state set total=total+(" + unchecked(WorldLayout.Sum("mf_mapregion", 2, [2]) - WorldLayout.Sum("mf_mapregion", 2, SmallWorldFiles.Bytes(302, 6000))) + ")");
+        using (var connection = SmallWorldFiles.Connect(world))
+        {
+            SmallWorldFiles.Run(connection, "update mf_mapregion set data=x'02', sum=$1 where position=2", WorldLayout.Sum("mf_mapregion", 2, [2]));
+            SmallWorldFiles.AddToTotal(connection, unchecked(WorldLayout.Sum("mf_mapregion", 2, [2]) - WorldLayout.Sum("mf_mapregion", 2, SmallWorldFiles.Bytes(302, 6000))));
+        }
         Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
         File.Move(world + "-wal.new", world + "-wal", true);
         File.Delete(world + "-shm");
@@ -167,7 +175,7 @@ public sealed class SmallWorldCheckTests : IDisposable
     public void A_newer_format_is_refused()
     {
         string world = files.Make("world");
-        Change(world, "update mf_state set format=2, readable_from=2");
+        Change(world, "update mf_state set format=2");
         Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(world).Verdict);
     }
 
@@ -195,6 +203,77 @@ public sealed class SmallWorldCheckTests : IDisposable
         Assert.Equal(Verdict.Unavailable, WorldCheck.Check(files.At("missing")).Verdict);
         Assert.False(File.Exists(files.At("missing")));
     }
+
+    /// <summary>Database tools may leave statistics. They change nothing.</summary>
+    [Fact]
+    public void Statistics_are_not_damage()
+    {
+        string world = files.Make("world");
+        Change(world, "analyze");
+        Assert.Empty(WorldCheck.Check(world).Problems);
+    }
+
+    [Fact]
+    public void A_row_of_the_list_for_an_impossible_place_is_found()
+    {
+        string world = files.Make("world");
+        using (var connection = SmallWorldFiles.Connect(world))
+        {
+            long key = 600L << 44, sum = WorldLayout.Sum("mf_list", key, new byte[128]);
+            SmallWorldFiles.Run(connection, "insert into mf_list values($1,zeroblob(128),$2)", key, sum);
+            SmallWorldFiles.AddToTotal(connection, sum);
+        }
+        Assert.Contains("mf_list", Assert.Single(WorldCheck.Check(world).Problems));
+    }
+
+    [Theory]
+    [InlineData(10, 522, false)]
+    [InlineData(10, 266, true)]
+    [InlineData(15, 15, true)]
+    [InlineData(11, 11, false)]
+    public void Only_what_can_pass_by_itself_is_unavailable(int code, int extended, bool unavailable)
+    {
+        var e = new SqliteException("", code, extended);
+        Assert.Equal(unavailable, WorldCheck.IsUnavailable(e));
+        Assert.Equal(!unavailable, WorldCheck.IsDamage(e));
+    }
+
+    [Fact]
+    public void Numbers_for_new_players_that_ran_out_are_found()
+    {
+        string world = files.Make("world");
+        Change(world, "update sqlite_sequence set seq=9223372036854775807");
+        Assert.Contains("number", Assert.Single(WorldCheck.Check(world).Problems));
+    }
+
+    [Fact]
+    public void A_file_cut_short_is_damaged()
+    {
+        string world = files.Make("world");
+        using (var file = File.Open(world, FileMode.Open)) file.SetLength(file.Length / 4096 / 2 * 4096 - 1000);
+        Assert.Equal(Verdict.Damaged, WorldCheck.Check(world).Verdict);
+    }
+
+    /// <summary>The log of a plain world beside a small one: together they are no small world.</summary>
+    [Fact]
+    public void A_log_of_a_plain_world_is_a_bad_log()
+    {
+        string world = files.Make("world"), plain = files.At("plain");
+        using (var connection = SmallWorldFiles.Connect(plain))
+        {
+            SmallWorldFiles.Run(connection, "pragma journal_mode=wal");
+            SmallWorldFiles.Run(connection, "create table chunk(position integer primary key, data blob)");
+            File.Copy(plain + "-wal", world + "-wal", true);
+        }
+        File.Delete(world + "-shm");
+        Assert.Equal(Verdict.BadLog, WorldCheck.Check(world).Verdict);
+    }
+
+    [Theory]
+    [InlineData("/home/a b/w#1?.vcdbs", "file:///home/a b/w%231%3F.vcdbs?immutable=1")]
+    [InlineData("C:/Users/50%/w.vcdbs", "file:///C:/Users/50%25/w.vcdbs?immutable=1")]
+    [InlineData("//server/share/w.vcdbs", "file:////server/share/w.vcdbs?immutable=1")]
+    public void The_address_without_the_log_fits_every_system(string path, string address) => Assert.Equal(address, WorldCheck.WithoutLog(path));
 
     /// <summary>The power went off while SQLite was writing to the file itself. It has noted beside it how to undo that.</summary>
     [Fact]

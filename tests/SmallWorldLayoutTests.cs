@@ -47,6 +47,16 @@ public sealed class SmallWorldLayoutTests : IDisposable
         Assert.Contains(WorldLayout.LockMessage, Assert.Throws<SqliteException>(() => Run(sql)).Message);
     }
 
+    /// <summary>Without its row the views would be empty, and the game would make new land.</summary>
+    [Theory]
+    [InlineData("delete from mf_state")]
+    [InlineData("update mf_state set lock='1'")]
+    [InlineData("update mf_state set writer=2")]
+    [InlineData("update mf_state set total=total+0.5")]
+    [InlineData("insert or replace into mf_state values(2,1,0,0,0,'needs MikeFix')")]
+    [InlineData("insert into mf_list values(1,x'00',1)")]
+    public void The_lock_itself_cannot_be_opened_by_mistake(string sql) => Assert.Throws<SqliteException>(() => Run(sql));
+
     /// <summary>The game prepares these while it opens a world, before any mod is loaded. If that failed, the world would look broken.</summary>
     [Theory]
     [InlineData("INSERT OR REPLACE INTO chunk (position, data) VALUES (@position,@data)")]
@@ -75,6 +85,15 @@ public sealed class SmallWorldLayoutTests : IDisposable
         Assert.Null(WorldLayout.Unexpected(world, null));
     }
 
+    /// <summary>Two different places must not add up to the same text.</summary>
+    [Fact]
+    public void Odd_names_cannot_imitate_another_place()
+    {
+        byte[] inner = [1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 7];
+        Assert.NotEqual(WorldLayout.PlayerSum(1, "a", [1, 0, 0, 0, 0, 0, 0, 0, 1, 7]), WorldLayout.PlayerSum(1, "a\0\u0001\0\0\0\0\0\0\0\u0001", [7]));
+        Assert.NotEqual(WorldLayout.Sum("a", 1, inner), WorldLayout.Sum("a\0", 1, inner));
+    }
+
     [Fact]
     public void Nothing_and_zero_bytes_have_different_sums() => Assert.NotEqual(WorldLayout.Sum("mf_chunk", 1, null), WorldLayout.Sum("mf_chunk", 1, []));
 
@@ -88,7 +107,7 @@ public sealed class SmallWorldLayoutTests : IDisposable
 
     /// <summary>Files have to stay readable: this number must never change.</summary>
     [Fact]
-    public void The_sum_is_the_one_in_the_files() => Assert.Equal(-2500987995016288448L, WorldLayout.Sum("mf_chunk", 0x0102030405060708, [9, 10]));
+    public void The_sum_is_the_one_in_the_files() => Assert.Equal(-7442895581306621420L, WorldLayout.Sum("mf_chunk", 0x0102030405060708, [9, 10]));
 
     [Fact]
     public void Every_position_has_a_place_of_its_own_in_the_list()

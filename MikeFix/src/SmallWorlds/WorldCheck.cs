@@ -29,9 +29,9 @@ internal static class WorldCheck
 
     /// <summary>A connection that leaves the log alone when it is closed.</summary>
     /// <param name="wait">How many seconds to wait if someone else is using the world</param>
-    public static SqliteConnection Open(string path, SqliteOpenMode mode, int wait = 5) => Open(path, path, mode, wait);
+    public static SqliteConnection Open(string path, SqliteOpenMode mode, int wait = 5) => OpenSource(Path.GetFullPath(path), mode, wait);
 
-    static SqliteConnection Open(string path, string source, SqliteOpenMode mode, int wait)
+    static SqliteConnection OpenSource(string source, SqliteOpenMode mode, int wait)
     {
         var text = new SqliteConnectionStringBuilder { DataSource = source, Mode = mode, Pooling = false, DefaultTimeout = wait };
         var connection = new SqliteConnection(text.ConnectionString);
@@ -65,19 +65,21 @@ internal static class WorldCheck
         }
     }
 
-    public static bool IsSmall(SqliteConnection connection)
+    public static bool IsSmall(SqliteConnection connection, SqliteTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "select exists(select 1 from sqlite_master where name like 'mf\\_%' escape '\\')";
         return Convert.ToInt64(command.ExecuteScalar()) != 0;
     }
 
     /// <summary>If SQLite says that the file itself is broken, or isn't a database.</summary>
-    public static bool IsDamage(Exception e) => e is SqliteException { SqliteErrorCode: raw.SQLITE_CORRUPT or raw.SQLITE_NOTADB };
+    public static bool IsDamage(Exception e) =>
+        e is SqliteException { SqliteErrorCode: raw.SQLITE_CORRUPT or raw.SQLITE_NOTADB } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_SHORT_READ };
 
-    public static bool IsUnavailable(Exception e) => e is IOException or UnauthorizedAccessException or SqliteException
+    public static bool IsUnavailable(Exception e) => !IsDamage(e) && e is IOException or UnauthorizedAccessException or SqliteException
     {
-        SqliteErrorCode: raw.SQLITE_PERM or raw.SQLITE_BUSY or raw.SQLITE_LOCKED or raw.SQLITE_NOMEM or raw.SQLITE_READONLY or raw.SQLITE_IOERR or raw.SQLITE_FULL
+        SqliteErrorCode: raw.SQLITE_PERM or raw.SQLITE_ABORT or raw.SQLITE_INTERRUPT or raw.SQLITE_PROTOCOL or raw.SQLITE_NOLFS or raw.SQLITE_BUSY or raw.SQLITE_LOCKED or raw.SQLITE_NOMEM or raw.SQLITE_READONLY or raw.SQLITE_IOERR or raw.SQLITE_FULL
             or raw.SQLITE_CANTOPEN or raw.SQLITE_AUTH
     };
 
@@ -88,30 +90,36 @@ internal static class WorldCheck
         {
             // A journal is there if a step was cut off that changed the world file itself. SQLite undoes that step, and has to write for it.
             var mode = Length(path + "-journal") > 0 ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly;
-            using var connection = Open(path, mode);
-            result = Check(connection);
+            using (var connection = Open(path, mode)) result = Check(connection);
+            if (result.Verdict == Verdict.Sound) return CheckLog(path);
+            if (result.Verdict == Verdict.Unavailable || Length(path + "-wal") == 0) return result;
         }
         catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
         {
-            result = Failed(e);
+            return Failed(e);
         }
-        if (result.Verdict != Verdict.Damaged || Length(path + "-wal") == 0) return result;
 
         try
         {
             // "immutable" makes SQLite read the world file as if there were no log.
-            string alone = new UriBuilder("file", "") { Path = Escaped(path), Query = "immutable=1" }.Uri.AbsoluteUri;
-            using var connection = Open(path, alone, SqliteOpenMode.ReadOnly, 5);
+            using var connection = OpenSource(WithoutLog(Path.GetFullPath(path)), SqliteOpenMode.ReadOnly, 5);
             if (Check(connection).Verdict == Verdict.Sound) return result with { Verdict = Verdict.BadLog };
         }
         catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException) { }
         return result;
     }
 
-    static string Escaped(string path)
+    /// <summary>For a world file that is sound together with its log, as SQLite reads it.</summary>
+    public static Result CheckLog(string path) => WorldLog.HasSavesAfterDamage(path)
+        ? new(Verdict.BadLog, ["The log is damaged in the middle, and more was saved after that"])
+        : new(Verdict.Sound, []);
+
+    /// <summary>The address of a world file for SQLite, as a file that can't change and so has no log.</summary>
+    public static string WithoutLog(string fullPath)
     {
-        string full = Path.GetFullPath(path).Replace('\\', '/');
-        return string.Join('/', Array.ConvertAll(full.Split('/'), Uri.EscapeDataString));
+        string path = OperatingSystem.IsWindows() ? fullPath.Replace('\\', '/') : fullPath;
+        path = path.Replace("%", "%25").Replace("?", "%3F").Replace("#", "%23");
+        return (path.StartsWith('/') ? "file://" : "file:///") + path + "?immutable=1";
     }
 
     static long Length(string file) => new FileInfo(file) is { Exists: true } info ? info.Length : 0;
@@ -124,7 +132,7 @@ internal static class WorldCheck
         try
         {
             using var transaction = connection.BeginTransaction(deferred: true);
-            if (!IsSmallIn(connection, transaction)) return new(Verdict.UnknownFormat, ["This is not a world that was made smaller"]);
+            if (!IsSmall(connection, transaction)) return new(Verdict.UnknownFormat, ["This is not a world that was made smaller"]);
             return new Reading(connection, transaction, problems).All();
         }
         // Rows in a broken page can be of any shape, and each shape is an exception of its own.
@@ -137,14 +145,6 @@ internal static class WorldCheck
         }
     }
 
-    static bool IsSmallIn(SqliteConnection connection, SqliteTransaction transaction)
-    {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "select exists(select 1 from sqlite_master where name='mf_state')";
-        return Convert.ToInt64(command.ExecuteScalar()) != 0;
-    }
-
     sealed class Reading(SqliteConnection connection, SqliteTransaction transaction, List<string> problems)
     {
         long total;
@@ -153,12 +153,18 @@ internal static class WorldCheck
         {
             long expected = 0, game = 0;
             int states = 0;
-            foreach (var state in Rows("select format, readable_from, writer, total, game from mf_state"))
+            // By itself, because in another format the rest may look different.
+            foreach (var state in Rows("select format from mf_state"))
             {
-                if (state.GetInt64(1) > WorldLayout.Format) return new(Verdict.UnknownFormat, [$"The world has format {state.GetInt64(0)}, and this version of MikeFix only knows {WorldLayout.Format}"]);
-                if (state.GetInt64(2) != 0) Problem("mf_state is half written");
-                expected = state.GetInt64(3);
-                game = state.GetInt64(4);
+                if (state.GetInt64(0) > WorldLayout.Format) return new(Verdict.UnknownFormat, [$"The world has format {state.GetInt64(0)}, and this version of MikeFix only knows {WorldLayout.Format}"]);
+                if (state.GetInt64(0) != WorldLayout.Format) Problem($"mf_state has the format {state.GetInt64(0)}");
+            }
+            foreach (var state in Rows("select writer is 0, total, game, lock from mf_state"))
+            {
+                if (state.GetInt64(0) != 1) Problem("mf_state is half written");
+                expected = state.GetInt64(1);
+                game = state.GetInt64(2);
+                if (state.GetString(3) != WorldLayout.Lock) Problem("mf_state is not locked");
                 states++;
             }
             if (states != 1) Problem($"mf_state has {states} rows");
@@ -224,6 +230,7 @@ internal static class WorldCheck
                 else if (WorldLayout.PlayerSum(number, uid, Blob(row, 2)) != sum) Problem($"player number {number} ({uid}) is damaged");
             }
             foreach (long number in sums.Keys) Problem($"player number {number} is lost");
+            foreach (var row in Rows($"select seq from sqlite_sequence where seq > {long.MaxValue / 2}")) Problem($"the number for the next player is {row.GetInt64(0)}");
         }
 
         void Records()
@@ -235,8 +242,8 @@ internal static class WorldCheck
                 long key = row.GetInt64(0), sum = row.GetInt64(2);
                 byte[]? bits = Blob(row, 1);
                 AddToTotal(sum);
-                if (bits?.Length != WorldLayout.ListBytes || WorldLayout.Sum("mf_list", key, bits) != sum) Problem($"mf_list {key} is damaged");
-                if (bits?.Length == WorldLayout.ListBytes) list[key] = bits;
+                if (bits?.Length != WorldLayout.ListBytes || !WorldLayout.FitsList(key) || WorldLayout.Sum("mf_list", key, bits) != sum) Problem($"mf_list {key} is damaged");
+                if (bits?.Length == WorldLayout.ListBytes && WorldLayout.FitsList(key)) list[key] = bits;
             }
             foreach (var kind in Enum.GetValues<RecordKind>())
             {

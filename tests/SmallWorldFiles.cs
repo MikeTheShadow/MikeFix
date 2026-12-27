@@ -27,6 +27,16 @@ public sealed class SmallWorldFiles : IDisposable
         return connection;
     }
 
+    /// <summary>Flips one bit.</summary>
+    public static void Flip(string file, long at)
+    {
+        using var stream = File.Open(file, FileMode.Open);
+        stream.Position = at;
+        int value = stream.ReadByte();
+        stream.Position = at;
+        stream.WriteByte((byte)(value ^ 4));
+    }
+
     public static object? Run(SqliteConnection connection, string sql, params object?[] values)
     {
         using var command = connection.CreateCommand();
@@ -81,10 +91,11 @@ public sealed class SmallWorldFiles : IDisposable
         {
             rules = (string)Run(connection, "select sql from sqlite_master where name=$1", table)!;
             Run(connection, "pragma writable_schema=on");
-            Run(connection, "update sqlite_master set sql=replace(sql, ' not null', '') where name=$1", table);
+            Run(connection, "update sqlite_master set sql=replace(replace(sql, ' not null', ''), ' strict', '') where name=$1", table);
         }
         using (var connection = Connect(world))
         {
+            Run(connection, "pragma ignore_check_constraints=on");
             Run(connection, sql);
             Run(connection, "pragma writable_schema=on");
             Run(connection, "update sqlite_master set sql=$2 where name=$1", table, rules);
@@ -112,7 +123,7 @@ public sealed class SmallWorldFiles : IDisposable
         AddToTotal(world, sum);
     }
 
-    static void AddToTotal(SqliteConnection world, long sum)
+    public static void AddToTotal(SqliteConnection world, long sum)
     {
         long total = (long)Run(world, "select total from mf_state")!;
         Run(world, "update mf_state set total=$1", unchecked(total + sum));
