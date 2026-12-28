@@ -87,7 +87,11 @@ internal static partial class Ways
         }
         SafeFiles.Flush(unfinished);
         note?.Invoke("packed. Comparing all of it with the world as it was");
-        int records = Compare(world, unfinished, plain, state);
+        if (WorldCheck.Check(unfinished) is { Verdict: not Verdict.Sound } result) throw new IOException($"The new file is not sound ({result.Problems[0]}). Look at the disk");
+        int records;
+        // As the game will read it.
+        using (var made = WorldCheck.Open(unfinished, SqliteOpenMode.ReadOnly))
+        using (var madeState = made.BeginTransaction(deferred: true)) records = Compare(world, plain, state, unfinished, made, madeState);
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;
     });
@@ -283,35 +287,38 @@ internal static partial class Ways
         }
     }
 
-    /// <summary>Reads the finished file as the game will, on connections of its own, and compares each record with the world as it was.</summary>
-    static int Compare(string world, string made, SqliteConnection plain, SqliteTransaction state)
+    /// <summary>Compares each record of a world of the game with a small one, whichever was made from the other, on connections of its own.</summary>
+    /// <returns>How many there are</returns>
+    static int Compare(string plainWorld, SqliteConnection plain, SqliteTransaction plainState, string smallWorld, SqliteConnection small, SqliteTransaction smallState)
     {
         const string different = "The new file is not the same", look = "Look at the disk";
-        if (WorldCheck.Check(made) is { Verdict: not Verdict.Sound } result) throw new IOException($"The new file is not sound ({result.Problems[0]}). {look}");
         int records = 0;
-        using var small = WorldCheck.Open(made, SqliteOpenMode.ReadOnly);
-        using var smallState = small.BeginTransaction(deferred: true);
         using (var land = LandReader.On(small, smallState))
+        using (var readers = new Readers(smallWorld))
         {
             foreach (var kind in Enum.GetValues<RecordKind>())
             {
-                var positions = Rows(plain, state, $"select position from {TheirTable(kind)}").Select(row => (long)row[0]).ToHashSet();
+                var positions = Rows(plain, plainState, $"select position from {TheirTable(kind)}").Select(row => (long)row[0]).ToHashSet();
                 if (!positions.SetEquals(land.Positions(kind))) throw new IOException($"{different}: it has other records in {TheirTable(kind)}. {look}");
-                var sides = new ConcurrentBag<Side>();
+                var sides = new ConcurrentBag<SqliteConnection>();
                 try
                 {
                     OnThreads(LandReader.ColumnByColumn(positions).Chunk(ComparedAtOnce), () =>
                     {
-                        var side = new Side(world, made, kind);
-                        sides.Add(side);
-                        return part =>
+                        var theirs = WorldCheck.Open(plainWorld, SqliteOpenMode.ReadOnly);
+                        sides.Add(theirs);
+                        return part => readers.With(reader =>
                         {
+                            using var command = theirs.CreateCommand();
+                            command.CommandText = $"select data from {TheirTable(kind)} where position=$1";
                             foreach (long position in part)
                             {
-                                if (!side.IsSame(position)) throw new IOException($"{different} ({TheirTable(kind)} {position}). {look}");
+                                command.Parameters.Clear();
+                                command.Parameters.AddWithValue("$1", position);
+                                if (command.ExecuteScalar() is not byte[] data || !data.AsSpan().SequenceEqual(reader.Read(kind, position))) throw new IOException($"{different} ({TheirTable(kind)} {position}). {look}");
                             }
                             Interlocked.Add(ref records, part.Length);
-                        };
+                        });
                     });
                 }
                 finally
@@ -320,55 +327,46 @@ internal static partial class Ways
                 }
             }
         }
-        foreach (var (sql, _, _) in sameRows)
+        foreach (var (sql, _) in sameRows)
         {
             using var other = Rows(small, smallState, sql).GetEnumerator();
-            foreach (var row in Rows(plain, state, sql))
+            foreach (var row in Rows(plain, plainState, sql))
             {
                 if (!other.MoveNext() || !IsSame(row, other.Current)) throw new IOException($"{different} ({sql[..40]}…, {row[0]}). {look}");
                 records++;
             }
-            if (other.MoveNext()) throw new IOException("The new file has more in it than the world");
+            if (other.MoveNext()) throw new IOException($"{different}: one has more in it. {look}");
         }
         const string next = "select name, seq from sqlite_sequence order by name";
-        if (!Rows(plain, state, next).SelectMany(row => row).SequenceEqual(Rows(small, smallState, next).SelectMany(row => row))) throw new IOException($"The new file has another number for the next player. {look}");
+        if (!Rows(plain, plainState, next).SelectMany(row => row).SequenceEqual(Rows(small, smallState, next).SelectMany(row => row))) throw new IOException($"The new file has another number for the next player. {look}");
         return records;
     }
 
-    /// <summary>What one thread needs to compare records of both files.</summary>
-    sealed class Side : IDisposable
+    /// <summary>Readers of a small world, one for each thread that needs one at the same time.</summary>
+    sealed class Readers(string world) : IDisposable
     {
-        readonly SqliteConnection plain, small;
-        readonly SqliteTransaction state;
-        readonly SqliteCommand command;
-        readonly LandReader land;
-        readonly RecordKind kind;
+        readonly ConcurrentBag<(SqliteConnection connection, SqliteTransaction state, LandReader land)> free = [];
 
-        public Side(string world, string made, RecordKind kind)
+        public void With(Action<LandReader> work)
         {
-            this.kind = kind;
-            plain = WorldCheck.Open(world, SqliteOpenMode.ReadOnly);
-            small = WorldCheck.Open(made, SqliteOpenMode.ReadOnly);
-            state = small.BeginTransaction(deferred: true);
-            land = LandReader.On(small, state);
-            command = plain.CreateCommand();
-            command.CommandText = $"select data from {TheirTable(kind)} where position=$1";
-        }
-
-        public bool IsSame(long position)
-        {
-            command.Parameters.Clear();
-            command.Parameters.AddWithValue("$1", position);
-            return command.ExecuteScalar() is byte[] theirs && theirs.AsSpan().SequenceEqual(land.Read(kind, position));
+            if (!free.TryTake(out var one))
+            {
+                var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly);
+                var state = connection.BeginTransaction(deferred: true);
+                one = (connection, state, LandReader.On(connection, state));
+            }
+            try { work(one.land); }
+            finally { free.Add(one); }
         }
 
         public void Dispose()
         {
-            land.Dispose();
-            command.Dispose();
-            state.Dispose();
-            small.Dispose();
-            plain.Dispose();
+            while (free.TryTake(out var one))
+            {
+                one.land.Dispose();
+                one.state.Dispose();
+                one.connection.Dispose();
+            }
         }
     }
 }

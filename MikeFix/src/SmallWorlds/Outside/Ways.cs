@@ -82,10 +82,10 @@ internal static partial class Ways
     ];
 
     /// <summary>What has to be the same in both, besides the land.</summary>
-    static readonly (string small, string normal, string insert)[] sameRows =
+    static readonly (string select, string insert)[] sameRows =
     [
-        ("select savegameid, data from gamedata order by 1", "select savegameid, data from gamedata order by 1", "insert into gamedata values($1,$2)"),
-        ("select playerid, playeruid, data from playerdata order by 1", "select playerid, playeruid, data from playerdata order by 1", "insert into playerdata values($1,$2,$3)")
+        ("select savegameid, data from gamedata order by 1", "insert into gamedata values($1,$2)"),
+        ("select playerid, playeruid, data from playerdata order by 1", "insert into playerdata values($1,$2,$3)")
     ];
 
     /// <summary>A file as the game makes it, without anything of MikeFix. Works with every version of the game.</summary>
@@ -111,20 +111,30 @@ internal static partial class Ways
                 Run(normal, null, "pragma synchronous=off");
                 using var step = normal.BeginTransaction();
                 foreach (var table in theirTables) Run(normal, step, table);
+                using var readers = new Readers(world);
                 foreach (var kind in Enum.GetValues<RecordKind>())
                 {
                     using var write = normal.CreateCommand();
                     write.Transaction = step;
                     write.CommandText = $"insert into {TheirTable(kind)} values($1,$2)";
-                    foreach (long position in LandReader.ColumnByColumn(land.Positions(kind)))
+                    foreach (var part in LandReader.ColumnByColumn(land.Positions(kind)).Chunk(ComparedAtOnce * Threads * 4))
                     {
-                        write.Parameters.Clear();
-                        write.Parameters.AddWithValue("$1", position);
-                        write.Parameters.AddWithValue("$2", land.Read(kind, position));
-                        write.ExecuteNonQuery();
+                        var data = new byte[]?[part.Length];
+                        // Pieces of neighbours, so that a column isn't unpacked on several threads.
+                        OnThreads(Enumerable.Range(0, (part.Length + ComparedAtOnce - 1) / ComparedAtOnce), () => piece => readers.With(reader =>
+                        {
+                            for (int i = piece * ComparedAtOnce; i < Math.Min(part.Length, (piece + 1) * ComparedAtOnce); i++) data[i] = reader.Read(kind, part[i]);
+                        }));
+                        for (int i = 0; i < part.Length; i++)
+                        {
+                            write.Parameters.Clear();
+                            write.Parameters.AddWithValue("$1", part[i]);
+                            write.Parameters.AddWithValue("$2", data[i]);
+                            write.ExecuteNonQuery();
+                        }
                     }
                 }
-                foreach (var (from, _, insert) in sameRows)
+                foreach (var (from, insert) in sameRows)
                 {
                     using var write = normal.CreateCommand();
                     write.Transaction = step;
@@ -145,34 +155,9 @@ internal static partial class Ways
 
             using var again = WorldCheck.Open(unfinished, SqliteOpenMode.ReadOnly);
             if (Rows(again, null, "pragma integrity_check").Select(row => (string)row[0]).ToList() is not ["ok"]) throw new IOException("The new file is damaged. Look at the disk");
-            // Unpacked once more for this, by a reader that has nothing in memory from the first time.
-            using var landAgain = LandReader.On(small, state);
-            foreach (var kind in Enum.GetValues<RecordKind>())
-            {
-                using var read = again.CreateCommand();
-                read.CommandText = $"select data from {TheirTable(kind)} where position=$1";
-                var positions = landAgain.Positions(kind);
-                foreach (long position in LandReader.ColumnByColumn(positions))
-                {
-                    read.Parameters.Clear();
-                    read.Parameters.AddWithValue("$1", position);
-                    if (read.ExecuteScalar() is not byte[] there || !there.AsSpan().SequenceEqual(landAgain.Read(kind, position))) throw new IOException($"The new file is not the same ({TheirTable(kind)} {position}). Look at the disk");
-                    records++;
-                }
-                if ((long)Rows(again, null, $"select count(*) from {TheirTable(kind)}").Single()[0] != positions.Count) throw new IOException("The new file has more in it than the world");
-            }
-            foreach (var (from, to, _) in sameRows)
-            {
-                using var other = Rows(again, null, to).GetEnumerator();
-                foreach (var row in Rows(small, state, from))
-                {
-                    if (!other.MoveNext() || !IsSame(row, other.Current)) throw new IOException($"The new file is not the same ({to[..40]}…, {row[0]}). Look at the disk");
-                    records++;
-                }
-                if (other.MoveNext()) throw new IOException("The new file has more in it than the world");
-            }
-            const string next = "select name, seq from sqlite_sequence order by name";
-            if (!Rows(small, state, next).SelectMany(row => row).SequenceEqual(Rows(again, null, next).SelectMany(row => row))) throw new IOException("The new file has another number for the next player. Look at the disk");
+            using var stateAgain = again.BeginTransaction(deferred: true);
+            // Unpacked once more for this, by readers that have nothing in memory from the first time.
+            records = Compare(unfinished, again, stateAgain, world, small, state);
         }
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;
