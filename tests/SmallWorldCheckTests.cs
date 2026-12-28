@@ -148,7 +148,10 @@ public sealed class SmallWorldCheckTests : IDisposable
     {
         string world = files.Make("world");
         SmallWorldFiles.WriteImpossible(world, table, sql);
-        Assert.Equal(Verdict.Damaged, WorldCheck.Check(world).Verdict);
+        // It failed once, in a run of all tests, and nobody could tell why.
+        string there = string.Join(", ", Directory.GetFiles(files.Folder).Select(file => $"{Path.GetFileName(file)} {new FileInfo(file).Length}"));
+        var result = WorldCheck.Check(world);
+        Assert.True(result.Verdict == Verdict.Damaged, $"{result.Verdict}: {string.Join("; ", result.Problems)}. There was: {there}. Now alone: {WorldCheck.CheckWithoutLog(world)}, again: {WorldCheck.Check(world).Verdict}");
     }
 
     /// <summary>Someone puts an older copy back, but the log of the newer world still lies beside it. SQLite would mix both.</summary>

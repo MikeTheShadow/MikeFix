@@ -196,6 +196,8 @@ public sealed class SmallWorldFoldingTests : IDisposable
                 catch (Exception e) { lock (errors) errors.Add(e); }
             })).ToList();
             threads.ForEach(thread => thread.Start());
+            // On a busy computer, a thread may wait longer than that for its first turn.
+            Assert.True(SpinWait.SpinUntil(() => Enumerable.Range(0, 8).All(t => Volatile.Read(ref last[t]) > 0) || errors.Count > 0, 30_000));
             Thread.Sleep(300);
             Assert.True(store.Close());
             threads.ForEach(thread => thread.Join());

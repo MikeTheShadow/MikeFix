@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using MikeFix.SmallWorlds;
 
@@ -60,9 +61,17 @@ public sealed class SmallWorldFiles : IDisposable
     /// </summary>
     public string Make(string name)
     {
-        using var world = Connect(At(name));
-        Run(world, "pragma journal_mode=wal");
-        Fill(world);
+        using (var world = Connect(At(name)))
+        {
+            Run(world, "pragma journal_mode=wal");
+            Fill(world);
+        }
+        // Once, somebody found an empty world here, and nobody could tell why.
+        using (var again = Connect(At(name)))
+        {
+            if (Run(again, "select count(*) from sqlite_master where name='mf_state'") is not 1L)
+                throw new InvalidOperationException($"{name} is empty right after it was made: " + string.Join(", ", Directory.GetFiles(Folder).Select(file => $"{Path.GetFileName(file)} {new FileInfo(file).Length}")));
+        }
         return At(name);
     }
 

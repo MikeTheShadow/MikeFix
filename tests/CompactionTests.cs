@@ -26,9 +26,15 @@ public class CompactionTests
     [Fact]
     public void One_collection_keeps_what_a_finalizer_leads_to_and_a_full_one_does_not()
     {
-        var once = Closed();
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
-        Assert.True(once.IsAlive);
+        // Another test may collect at the same moment, and then it was more than one.
+        bool kept = false;
+        for (int i = 0; i < 20 && !kept; i++)
+        {
+            var once = Closed();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
+            kept = once.IsAlive;
+        }
+        Assert.True(kept);
 
         var fully = Closed();
         HeapCompactor.CompactFully("test", new Quiet());
