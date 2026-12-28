@@ -5,6 +5,8 @@
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
         <IsPackable>false</IsPackable>
+        <!-- One test starts this file by itself, with some commands of the processor switched off. -->
+        <GenerateProgramFile>false</GenerateProgramFile>
         <VINTAGE_STORY Condition="'$(VINTAGE_STORY)' == ''">/opt/vintagestory</VINTAGE_STORY>
     </PropertyGroup>
 
