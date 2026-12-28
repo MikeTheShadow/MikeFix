@@ -61,7 +61,7 @@ internal static class SmallWorldStart
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
             return;
         }
-        AddCommands(api, database.DatabaseFilename, id, small != null, pastUs);
+        AddCommands(api, server, log, database.DatabaseFilename, id, small, pastUs);
         if (small == null) return;
         small.Trouble += (trouble, why) => OnTrouble(api, server, log, Tell, trouble, why);
         small.StartUpkeep();
@@ -125,17 +125,29 @@ internal static class SmallWorldStart
         catch (ObjectDisposedException) { }
     }
 
-    /// <summary>With small worlds switched off, only a small world has them: it has to be possible to turn it back.</summary>
-    static void AddCommands(ICoreServerAPI api, string world, string id, bool isSmall, bool pastUs)
+    static void AddCommands(ICoreServerAPI api, ServerMain server, ILogger log, string world, string id, SmallWorldConnection? small, bool pastUs)
     {
-        if (!isSmall && !MF.Config.SmallWorlds) return;
+        bool isSmall = small != null;
+        if (!OldWorlds.NeedCommands(world, isSmall, MF.Config)) return;
+        var olds = new OldWorlds(world, id, () => small?.CheckAll() ?? OldWorlds.CheckNormal(world, () => server.exitState is { Exit: true }));
         SmallWorldTalk Talk() => new(world, id, isSmall, GameVersion.ShortGameVersion, pastUs, MF.Config);
         var words = api.ChatCommands.Parsers;
         api.ChatCommands.Create("smallworld").WithDescription("Makes this world take less room on the disk, or a normal one again (MikeFix)").RequiresPrivilege(Privilege.controlserver)
             .HandleWith(_ => TextCommandResult.Success(Talk().State()))
             .BeginSubCommand("enable").WithDescription("Makes the world smaller at its next start").WithArgs(words.OptionalWord("confirm")).HandleWith(args => TextCommandResult.Success(Talk().Enable(args[0] as string))).EndSubCommand()
             .BeginSubCommand("disable").WithDescription("Makes it a normal world again at its next start").WithArgs(words.OptionalWord("confirm")).HandleWith(args => TextCommandResult.Success(Talk().Disable(args[0] as string))).EndSubCommand()
-            .BeginSubCommand("cancel").WithDescription("The world stays as it is").HandleWith(_ => TextCommandResult.Success(Talk().Cancel())).EndSubCommand();
+            .BeginSubCommand("cancel").WithDescription("The world stays as it is").HandleWith(_ => TextCommandResult.Success(Talk().Cancel())).EndSubCommand()
+            .BeginSubCommand("cleanup").WithDescription("Deletes the old copies of this world that were kept").WithArgs(words.OptionalWord("confirm")).HandleWith(args => TextCommandResult.Success(olds.Cleanup(args[0] as string, text => Answer(args.Caller, text)))).EndSubCommand();
+
+        // Whoever asked may have left, so the log has it in any case.
+        void Answer(Caller caller, string text)
+        {
+            log.Notification("{0}", text);
+            api.Event.EnqueueMainThreadTask(() =>
+            {
+                if (caller.Player is IServerPlayer { ConnectionState: EnumClientState.Playing } player) player.SendMessage(caller.FromChatGroupId, "[MikeFix] " + text, EnumChatType.CommandSuccess);
+            }, "mikefix-cleanup");
+        }
     }
 
     /// <summary>Null if the player has switched it off.</summary>

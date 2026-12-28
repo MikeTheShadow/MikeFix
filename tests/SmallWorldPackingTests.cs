@@ -770,4 +770,49 @@ public sealed class SmallWorldPackingTests : IDisposable
         using var again = Open();
         CompareAll(again);
     }
+
+    /// <summary>Before the old world is deleted. The bytes fit their checksum here, so what is done at opening doesn't find it.</summary>
+    [Fact]
+    public void Land_that_can_not_be_unpacked_is_found_by_the_check_of_an_open_world()
+    {
+        using (var store = New(40))
+        {
+            PackAll(store);
+            Assert.True(store.Close());
+        }
+        long column = Column(7), sum, total;
+        byte[] data;
+        string world = files.At("world");
+        using (var file = SmallWorldFiles.Connect(world))
+        {
+            data = (byte[])SmallWorldFiles.Run(file, "select data from mf_column where position=$1", column)!;
+            sum = (long)SmallWorldFiles.Run(file, "select sum from mf_column where position=$1", column)!;
+            total = (long)SmallWorldFiles.Run(file, "select total from mf_state")!;
+        }
+        int found = 0;
+        for (int at = data.Length / 2; at < data.Length && found == 0; at += 11)
+        {
+            var spoiled = data.ToArray();
+            spoiled[at] ^= 16;
+            long other = WorldLayout.Sum(WorldLayout.Columns, column, spoiled);
+            using (var file = SmallWorldFiles.Connect(world))
+            {
+                SmallWorldFiles.Run(file, "update mf_column set data=$1, sum=$2 where position=$3", spoiled, other, column);
+                SmallWorldFiles.Run(file, "update mf_state set total=$1", unchecked(total - sum + other));
+            }
+            if (WorldCheck.Check(world).Verdict != Verdict.Sound) continue;
+            using var store = Open();
+            using var small = new SmallWorldConnection(store, new Quiet(), (_, _) => { });
+            Assert.Equal(Verdict.Sound, store.Check().Verdict);
+            Assert.Equal(Verdict.Damaged, small.CheckAll().Verdict);
+            Assert.Equal(Trouble.Damaged, store.State);
+            found++;
+        }
+        Assert.Equal(1, found);
+    }
+
+    sealed class Quiet : Vintagestory.API.Common.LoggerBase
+    {
+        protected override void LogImpl(Vintagestory.API.Common.EnumLogType logType, string format, params object[] args) { }
+    }
 }

@@ -199,7 +199,7 @@ internal static class Converting
             string old = Exchange.Put(path, aim == Aim.Small ? "before-mikefix" : "small", made: made, alone: true);
             log.Notification("Done in {0} s: {1} records, all compared", time.ElapsedMilliseconds / 1000, records);
             string is_ = aim == Aim.Small ? $"The world is small now: {Report.Readable(after)} instead of {Report.Readable(before)}" : $"The world is a normal one again, and opens without MikeFix: {Report.Readable(after)}";
-            return $"{is_}. The old one is kept as {Path.GetFileName(old)}, beside it. Delete it when you are sure that all is well";
+            return $"{is_}. The old one is kept as {Path.GetFileName(old)}, beside it. When you are sure that all is well, /smallworld cleanup deletes it";
         }
         finally
         {

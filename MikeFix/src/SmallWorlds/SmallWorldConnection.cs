@@ -220,6 +220,25 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         return result.Verdict == Verdict.Sound;
     }
 
+    /// <summary>Reads and unpacks all of the world, while the game goes on. Given up when the world is closed. For another thread than the game's.</summary>
+    public Result CheckAll()
+    {
+        const string ending = "the world is being closed";
+        try
+        {
+            if (closing) return new(Verdict.Unavailable, [ending]);
+            // What waits is in no file yet, so nobody could check it.
+            if (store.State != SmallWorlds.Trouble.None || store.Unsaved > 0) return new(Verdict.Unavailable, ["saves are waiting, or the world is damaged"]);
+            var result = store.Check(() => closing, deep: true);
+            foreach (var problem in result.Problems) Quietly(() => log.Error("The world file: {0}", problem));
+            return closing ? new(Verdict.Unavailable, [ending]) : result;
+        }
+        catch (ObjectDisposedException)
+        {
+            return new(Verdict.Unavailable, [ending]);
+        }
+    }
+
     /// <summary>The game says "Backup complete!" whatever happens, and an exception here would end it. So a failure is told right after that.</summary>
     public void CreateBackup(string backupFilename)
     {

@@ -86,9 +86,12 @@ internal static class WorldCheck
     /// <summary>If the world file by itself, without the log beside it, is a small world.</summary>
     public static bool IsSmallWithoutLog(string path)
     {
-        using var connection = OpenSource(WithoutLog(SafeFiles.Real(path)), SqliteOpenMode.ReadOnly, 1);
+        using var connection = OpenWithoutLog(path);
         return IsSmall(connection);
     }
+
+    /// <summary>For reading a world that nobody uses, without leaving anything beside it.</summary>
+    public static SqliteConnection OpenWithoutLog(string path) => OpenSource(WithoutLog(SafeFiles.Real(path)), SqliteOpenMode.ReadOnly, 1);
 
     /// <summary>If SQLite says that the file itself is broken, or isn't a database.</summary>
     public static bool IsDamage(Exception e) =>

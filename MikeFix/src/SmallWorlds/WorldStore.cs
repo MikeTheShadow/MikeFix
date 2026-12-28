@@ -475,7 +475,8 @@ internal sealed partial class WorldStore : IDisposable
     }
 
     /// <summary>Checks the world while it is in use. If something is damaged, nothing is folded from then on.</summary>
-    public Result Check(Func<bool>? stop = null)
+    /// <param name="deep">Also unpacks all that is packed</param>
+    public Result Check(Func<bool>? stop = null, bool deep = false)
     {
         try
         {
@@ -484,7 +485,7 @@ internal sealed partial class WorldStore : IDisposable
                 Locked(() => true);
                 Result result;
                 // Not the log by itself: it grows while this reads.
-                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly, stop: stop)) result = WorldCheck.Check(own);
+                using (var own = WorldCheck.Open(Path, SqliteOpenMode.ReadOnly, stop: stop)) result = WorldCheck.Check(own, deep);
                 if (result.Verdict is Verdict.Damaged or Verdict.UnknownFormat) Locked(() =>
                 {
                     Set(ref reading, Trouble.Damaged, result.Problems[0]);

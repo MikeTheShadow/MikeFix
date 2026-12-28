@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using MikeFix.SmallWorlds.Outside;
 
 namespace MikeFix.SmallWorlds;
@@ -10,7 +9,7 @@ namespace MikeFix.SmallWorlds;
 /// <param name="id">Of the savegame</param>
 /// <param name="isSmall">If the world that is open is a small one</param>
 /// <param name="readsPastUs">See <see cref="SmallWorldStart.ReadsPastUs"/></param>
-internal sealed partial class SmallWorldTalk(string world, string id, bool isSmall, string gameVersion, bool readsPastUs, MikeFixConfig config, Func<string, long?>? free = null)
+internal sealed class SmallWorldTalk(string world, string id, bool isSmall, string gameVersion, bool readsPastUs, MikeFixConfig config, Func<string, long?>? free = null)
 {
     const string Next = "at the next start of the world";
 
@@ -34,20 +33,16 @@ internal sealed partial class SmallWorldTalk(string world, string id, bool isSma
     {
         try
         {
-            string real = SafeFiles.Real(world), its = Path.GetFileName(real);
-            var old = Directory.GetFiles(Path.GetDirectoryName(real)!, its + ".*").Where(file => Old().IsMatch(Path.GetFileName(file)[its.Length..])).Order(StringComparer.Ordinal).ToList();
+            var old = OldWorlds.Beside(world);
             if (old.Count == 0) return "";
-            string size = Report.Readable(old.Sum(file => Report.Size(file) + Report.Size(file + "-wal")));
-            return $" Of earlier times, {string.Join(" and ", old.Select(Path.GetFileName))} {(old.Count == 1 ? "is" : "are")} kept beside it ({size}). Delete {(old.Count == 1 ? "it" : "them")} when you are sure that all is well.";
+            string size = Report.Readable(old.Sum(OldWorlds.SizeOf));
+            return $" Of earlier times, {string.Join(" and ", old.Select(Path.GetFileName))} {(old.Count == 1 ? "is" : "are")} kept beside it ({size}). When you are sure that all is well, /smallworld cleanup deletes {(old.Count == 1 ? "it" : "them")}.";
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return "";
         }
     }
-
-    [GeneratedRegex(@"^\.(before-mikefix|small)-\d+$")]
-    private static partial Regex Old();
 
     string Size() => Report.Readable(Report.Size(world) + Report.Size(world + "-wal"));
 
@@ -62,7 +57,7 @@ internal sealed partial class SmallWorldTalk(string world, string id, bool isSma
             {Name} takes {Size()}, and would take about a fifth of that.
             - It can then only be opened with MikeFix. /smallworld disable makes it a normal world again.
             - It happens {Next}, which takes some minutes once. Everything is compared before the new file counts.
-            - The old world is kept beside it. Delete it when you are sure that all is well.
+            - The old world is kept beside it, so at first both take room. When you are sure that all is well, /smallworld cleanup deletes the old one.
             - Programs that read worlds, and other mods that open the file themselves, can't read it any more.
             - Make backups. MikeFix can make them while you play: "SmallWorldBackups" in mikefix.json, off by default.
             If you want this: /smallworld enable confirm
@@ -75,7 +70,7 @@ internal sealed partial class SmallWorldTalk(string world, string id, bool isSma
         if (!isSmall) return "This is a normal world already." + (Wish.Read(world) is { aim: Aim.Small } ? " /smallworld cancel keeps it like that." : "");
         if (!IsConfirmed(word)) return $"""
             {Name} becomes a normal world again {Next}, which opens without MikeFix and takes about five times as much room.
-            The small one is kept beside it. Nothing that was built since is lost.
+            The small one is kept beside it until /smallworld cleanup. Nothing that was built since is lost.
             If you want this: /smallworld disable confirm
             """;
         return Leave(Aim.Normal, $"{Name} is made a normal world again {Next}. /smallworld cancel takes it back.");
@@ -94,7 +89,7 @@ internal sealed partial class SmallWorldTalk(string world, string id, bool isSma
         }
     }
 
-    static bool IsConfirmed(string? word) => "confirm".Equals(word?.Trim(), StringComparison.OrdinalIgnoreCase);
+    public static bool IsConfirmed(string? word) => "confirm".Equals(word?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     string Leave(Aim aim, string text)
     {
