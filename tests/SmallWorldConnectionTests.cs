@@ -482,6 +482,56 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.Contains("real was made", SmallWorldStart.TakeOver(database, "9.99.9", log, (_, _) => { }, out _));
     }
 
+    sealed class ChunkThreadOfStratum { public object? stratumReadPool; }
+
+    /// <summary>With a setting of its own, Stratum reads the file past every connection of the game, and finds only locked tables there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_server_that_reads_the_file_itself_is_refused(bool itself)
+    {
+        var thread = new ChunkThreadOfStratum { stratumReadPool = itself ? new object() : null };
+        Assert.Equal(itself, SmallWorldStart.ReadsPastUs(thread));
+        Assert.False(SmallWorldStart.ReadsPastUs(new object()));
+
+        string world = files.Make("world");
+        byte[] before = File.ReadAllBytes(world);
+        using var database = Opened("world");
+        string? reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small, pastUs: SmallWorldStart.ReadsPastUs(thread));
+        Assert.Equal(itself, small == null);
+        if (!itself)
+        {
+            Assert.Null(reason);
+            return;
+        }
+        Assert.Contains("ChunkIo", reason);
+        Assert.Contains("stratum-performance.json", reason);
+        Assert.Contains("Nothing was changed", reason);
+        Assert.Equal(before, File.ReadAllBytes(world));
+    }
+
+    /// <summary>The names of tables say nothing to a player. Whoever helps them finds the numbers in the log.</summary>
+    [Fact]
+    public void Damaged_land_is_named_in_words()
+    {
+        string world = files.Make("world");
+        long[] places = [SmallWorldFiles.Chunk(0, 0), SmallWorldFiles.Chunk(3, 0), SmallWorldFiles.Chunk(5, 0)];
+        foreach (long place in places) Damage(world, place);
+        using var database = Opened("world");
+        string reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _)!;
+        Assert.Contains("3 pieces of the world are damaged", reason);
+        Assert.DoesNotContain("mf_", reason);
+        foreach (long place in places) Assert.Contains(log.All, line => line.Contains($"mf_chunk {place} is damaged"));
+    }
+
+    [Theory]
+    [InlineData("1 piece of the world is damaged", "mf_mapregion 5 is lost")]
+    [InlineData("player number 3 (abc) is damaged", "player number 3 (abc) is damaged")]
+    [InlineData("2 pieces of the world are damaged, and also: gamedata is damaged", "mf_chunk 5 is lost", "gamedata is damaged", "mf_list 7 is damaged")]
+    [InlineData("gamedata is damaged, and 1 more", "gamedata is damaged", "player number 3 (abc) is lost")]
+    [InlineData("its own notes are damaged", "mf_state has the format 0")]
+    public void Every_kind_of_damage_has_words(string words, params string[] problems) => Assert.Equal(words, SmallWorldStart.InWords(problems));
+
     void Damage(string world, long position)
     {
         using var other = SmallWorldFiles.Connect(world);

@@ -36,6 +36,9 @@ internal static class Exchange
     const string Old = ".mikefix-old", StubName = ".mikefix-stub", LockName = ".mikefix-lock", Gone = ".mikefix-gone", Log = "-wal", Index = "-shm", Journal = "-journal";
     const string Title = "MikeFix exchange 1", None = "-";
 
+    /// <summary>For the player: the game only says that a stub is "possibly corrupted", and loads no mod that could say more.</summary>
+    public static string NoteOf(string world) => (world.EndsWith(".vcdbs", StringComparison.OrdinalIgnoreCase) ? world[..^".vcdbs".Length] : world) + " - NOT FINISHED, please read.txt";
+
     static readonly byte[] stub = Encoding.ASCII.GetBytes("MikeFix is putting another world in this place.".PadRight(64, '\n'));
 
     public enum Outcome
@@ -245,6 +248,19 @@ internal static class Exchange
     {
         if (File.Exists(world) && IsStub(world)) return;
         before?.Invoke();
+        // Useful, but no reason to stop.
+        Try(() => File.WriteAllText(NoteOf(world), $"""
+            MikeFix was putting another world in the place of "{Path.GetFileName(world)}", and was stopped in the middle.
+
+            Nothing is lost. The world is in the files beside this one, so don't delete, move or rename any of them.
+            Until this is finished, the game says that the world is corrupted. Don't let the game repair it.
+
+            To finish it, start this, and choose the world:
+              {WayIn.HowToStart ?? "the program of MikeFix, in the folder MikeFix of the game's data folder"}
+
+            This text goes away by itself when it is done.
+            """));
+        before?.Invoke();
         using (var file = new FileStream(world + StubName, FileMode.Create, FileAccess.Write, FileShare.None, 0))
         {
             file.Write(stub);
@@ -424,6 +440,7 @@ internal static class Exchange
 
     static void RemoveNote(string world)
     {
+        Try(() => File.Delete(NoteOf(world)));
         foreach (var part in new[] { StubName, Gone, Old + Index, Old + SafeFiles.Unfinished, Old + Log + SafeFiles.Unfinished, SafeFiles.Unfinished, Log + SafeFiles.Unfinished }) SafeFiles.Delete(world + part);
         foreach (var file in Directory.GetFiles(Path.GetDirectoryName(world)!, Path.GetFileName(world) + ".unknown-*" + SafeFiles.Unfinished)) SafeFiles.Delete(file);
         RemovePrepared(world);

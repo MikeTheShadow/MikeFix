@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using HarmonyLib;
@@ -38,7 +39,7 @@ internal static class SmallWorldStart
         string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small,
             (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
             world => RoomFor(MF.Config, world, Little),
-            world => WayIn.Make(Path.Combine(GamePaths.DataPath, "MikeFix"), world, why => log.Warning("{0}", why)));
+            world => WayIn.Make(Path.Combine(GamePaths.DataPath, "MikeFix"), world, why => log.Warning("{0}", why)), ReadsPastUs(thread));
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -117,10 +118,16 @@ internal static class SmallWorldStart
         }
     }
 
+    /// <summary>
+    /// Stratum, a changed server, can read chunks with connections of its own if its owner has switched that on. They find only locked tables in a small world.
+    /// </summary>
+    public static bool ReadsPastUs(object chunkThread) => AccessTools.Field(chunkThread.GetType(), "stratumReadPool")?.GetValue(chunkThread) != null;
+
+    /// <param name="pastUs">If this server reads the file past the game's connection</param>
     /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
     public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small,
         System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null, System.Func<string, DiskRoom?>? room = null,
-        System.Func<string, string?>? wayIn = null)
+        System.Func<string, string?>? wayIn = null, bool pastUs = false)
     {
         small = null;
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
@@ -143,6 +150,10 @@ internal static class SmallWorldStart
             {
                 reason = $"{name} was made smaller by MikeFix, and this version of MikeFix has only been tested with Vintage Story {string.Join(", ", TestedVersions)}, not with {gameVersion}. "
                     + "Wait for an update of MikeFix, or go back to the version of the game you had before.";
+            }
+            else if (pastUs)
+            {
+                reason = $"This server reads chunks past MikeFix, and {name} was made smaller by MikeFix. Set \"Enabled\" to false below \"ChunkIo\" in stratum-performance.json, and start the server again.";
             }
             else
             {
@@ -183,7 +194,7 @@ internal static class SmallWorldStart
 
     static string Explain(string name, Result result)
     {
-        string first = result.Problems.FirstOrDefault() ?? "", more = result.Problems.Count > 1 ? $" and {result.Problems.Count - 1} more, see the log" : "";
+        string first = result.Verdict is Verdict.UnknownFormat or Verdict.Unavailable ? result.Problems.FirstOrDefault() ?? "" : InWords(result.Problems);
         return result.Verdict switch
         {
             Verdict.UnknownFormat => $"{first}. Update MikeFix to open {name}.",
@@ -191,7 +202,20 @@ internal static class SmallWorldStart
             Verdict.BadLog => $"{name} is sound by itself, but {name}-wal beside it doesn't fit ({first}). Make a copy of both files before you try anything. If you put an older copy of the world back, "
                 + $"{name}-wal is from the newer one: move it somewhere else and keep it. If you didn't, it holds what was saved last and is damaged.",
             Verdict.DamagedLog => $"{name}-wal belongs to {name} and holds what was saved last, but it is damaged in the middle. Make a copy of both files before you try anything, and leave them beside each other.",
-            _ => $"{name} is damaged: {first}{more}. Make a copy of the world and the files beside it before you try anything."
+            _ => $"{name} is damaged: {first}. The log names every place. Make a copy of the world and the files beside it before you try anything."
         };
+    }
+
+    /// <summary>What is wrong, without the names of tables and numbers that say nothing to a player. Those are in the log.</summary>
+    public static string InWords(IReadOnlyList<string> problems)
+    {
+        string[] land = ["mf_chunk ", "mf_mapchunk ", "mf_mapregion ", "mf_list "];
+        int pieces = problems.Count(problem => land.Any(table => problem.StartsWith(table, StringComparison.Ordinal)));
+        var others = problems.Where(problem => !land.Any(table => problem.StartsWith(table, StringComparison.Ordinal)))
+            .Select(problem => problem.Contains("mf_", StringComparison.Ordinal) ? "its own notes are damaged" : problem).Distinct().ToList();
+        string first = others.Count == 0 ? "" : others[0] + (others.Count > 1 ? $", and {others.Count - 1} more" : "");
+        if (pieces == 0) return first;
+        string words = pieces == 1 ? "1 piece of the world is damaged" : $"{pieces} pieces of the world are damaged";
+        return first == "" ? words : $"{words}, and also: {first}";
     }
 }

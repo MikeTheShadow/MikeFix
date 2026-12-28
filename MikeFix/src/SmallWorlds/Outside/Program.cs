@@ -57,6 +57,7 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Do(List<string> words, bool yes)
     {
+        WayIn.HowToStart = WayIn.StarterIn(AppContext.BaseDirectory);
         var commands = new Commands(Console.In, Console.Out, yes, AppContext.BaseDirectory);
         try
         {

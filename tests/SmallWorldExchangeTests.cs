@@ -156,7 +156,7 @@ public abstract class SmallWorldExchange : IDisposable
                 string where = $"cut before step {first}, then {(cutSecond ? second : "never")}";
 
                 Assert.False(File.Exists(World + Exchange.Note), where);
-                Assert.Empty(Directory.GetFiles(files.Folder).Where(file => file.Contains(".mikefix-") || file.Contains("unfinished")));
+                Assert.Empty(Directory.GetFiles(files.Folder).Where(file => file.Contains(".mikefix-") || file.Contains("unfinished") || file.Contains("NOT FINISHED")));
                 string? now = Content(World);
                 bool same = File.ReadAllBytes(World).AsSpan().SequenceEqual(file0);
                 Assert.True(now != null || same, where + ": the world can't be read");
@@ -937,5 +937,50 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
         Assert.False(Exchange.HasNameByLength(first, name));
         File.WriteAllText(name, "");
         Assert.False(Exchange.HasNameByLength(first, name));
+    }
+
+    /// <summary>The game only says "possibly corrupted" for a stub, and loads no mod that could say more.</summary>
+    [Fact]
+    public void A_note_lies_beside_the_stub()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        WayIn.HowToStart = "/data/MikeFix/worlds.sh";
+        string note = files.At("my world - NOT FINISHED, please read.txt");
+        Assert.Equal(note, Exchange.NoteOf(World));
+        CutWhen(() => IsStub);
+        string text = File.ReadAllText(note);
+        Assert.Contains("my world", text);
+        Assert.Contains("/data/MikeFix/worlds.sh", text);
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
+        Assert.False(File.Exists(note));
+    }
+
+    /// <summary>At no moment is the stub there without the note.</summary>
+    [Fact]
+    public void As_long_as_the_stub_is_there_the_note_is()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        int seen = 0;
+        Exchange.Put(World, "before-test", () =>
+        {
+            if (!IsStub) return;
+            seen++;
+            Assert.True(File.Exists(Exchange.NoteOf(World)));
+        });
+        Assert.True(seen > 1);
+        Assert.False(File.Exists(Exchange.NoteOf(World)));
+    }
+
+    [Fact]
+    public void A_note_that_cannot_be_written_stops_nothing()
+    {
+        Make(Before.WithLog);
+        MakeNew();
+        Directory.CreateDirectory(Exchange.NoteOf(World));
+        Exchange.Put(World, "before-test");
+        Assert.Contains("only in the new one", Content(World)!);
+        Assert.True(Directory.Exists(Exchange.NoteOf(World)));
     }
 }

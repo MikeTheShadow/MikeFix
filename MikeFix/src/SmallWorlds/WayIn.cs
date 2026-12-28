@@ -23,6 +23,12 @@ internal static class WayIn
     static string Native => OperatingSystem.IsWindows() ? "e_sqlite3.dll" : OperatingSystem.IsMacOS() ? "libe_sqlite3.dylib" : "libe_sqlite3.so";
     static string Starter => OperatingSystem.IsWindows() ? "worlds.cmd" : OperatingSystem.IsMacOS() ? "worlds.command" : "worlds.sh";
 
+    /// <summary>What a player starts to get to the program, once that is known.</summary>
+    public static string? HowToStart;
+
+    /// <summary>What to start if the program lies in this folder. The program itself knows no other way.</summary>
+    public static string StarterIn(string folder) => Path.Combine(folder, Starter) is var file && File.Exists(file) ? file : $"dotnet {Path.Combine(folder, Program)}";
+
     /// <returns>What to start. Null if the folder can't be made, which is no reason to keep the world closed</returns>
     public static string? Make(string folder, string world, Action<string> warn)
     {
@@ -46,7 +52,7 @@ internal static class WayIn
             Write(starter, Script(Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"))), true);
             var worlds = File.Exists(known) ? File.ReadAllLines(known) : [];
             if (!worlds.Contains(world)) Write(known, string.Join('\n', worlds.Append(world)) + "\n");
-            return starter;
+            return HowToStart = starter;
         }
         // Whatever it is: the world matters more.
         catch (Exception e)
