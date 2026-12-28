@@ -231,6 +231,10 @@ internal sealed class SmallWorldConnection : IGameDbConnection
             if (Free(Path.GetDirectoryName(file)!) is { } free && free < need) throw new IOException($"there is not enough room for it: {need >> 20} MB are needed, {free >> 20} MB are free");
             store.CopyTo(file, () => closing);
         }
+        catch (ObjectDisposedException)
+        {
+            NoBackup("the world is being closed");
+        }
         catch (Exception e)
         {
             NoBackup(e.Message);

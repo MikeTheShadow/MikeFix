@@ -154,6 +154,17 @@ public sealed class SmallWorldConnectionTests : IDisposable
         refused.Dispose();
     }
 
+    /// <summary>A backup that is asked for while the server stops. Its owner should understand why there is none.</summary>
+    [Fact]
+    public void A_backup_that_comes_after_the_world_was_closed_says_why_there_is_none()
+    {
+        var small = Small("small");
+        small.Dispose();
+        small.CreateBackup(files.At("too late.vcdbs"));
+        Assert.Contains("NOT made: the world is being closed", Assert.Single(told));
+        Assert.False(File.Exists(files.At("too late.vcdbs")));
+    }
+
     [Fact]
     public void The_backup_command_makes_a_checked_copy_or_says_that_it_did_not()
     {
