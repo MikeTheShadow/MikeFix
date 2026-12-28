@@ -37,15 +37,24 @@ internal static class SmallWorldStart
             return;
         }
 
-        string? refused = TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out var small,
+        SmallWorldConnection? small = null;
+        bool pastUs = ReadsPastUs(thread);
+        string id = api.WorldManager.SaveGame?.SavegameIdentifier ?? "";
+        string? program = null;
+        string? refused = Converting.Begin(database, id, MF.Config.SmallWorlds, server.Config.CorruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs));
+        // A normal world may have come out of it, but if it wasn't finished, the way to finish it is needed.
+        if (refused != null) program = MakeWayIn(database.DatabaseFilename);
+        if (refused != null && program != null) refused += $" ({program})";
+        refused ??= TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out small,
             (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
             world => RoomFor(MF.Config, world, Little),
-            world => WayIn.Make(Path.Combine(GamePaths.DataPath, "MikeFix"), world, why => log.Warning("{0}", why)), ReadsPastUs(thread));
+            MakeWayIn, pastUs);
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
             return;
         }
+        AddCommands(api, database.DatabaseFilename, id, small != null, pastUs);
         if (small == null) return;
         small.Trouble += (trouble, why) => OnTrouble(api, server, log, Tell, trouble, why);
         small.StartUpkeep();
@@ -59,6 +68,21 @@ internal static class SmallWorldStart
 
         static int X(long position) => (int)(position & 0x3FFFFF);
         static int Z(long position) => (int)(position >> 27 & 0x3FFFFF);
+
+        string? MakeWayIn(string world) => WayIn.Make(Path.Combine(GamePaths.DataPath, "MikeFix"), world, why => log.Warning("{0}", why));
+
+        // Nobody has joined yet. The first one who may do something about it is told.
+        void TellWhoCanChangeIt(string text)
+        {
+            log.Notification("{0}", text);
+            api.Event.PlayerNowPlaying += Say;
+            void Say(IServerPlayer player)
+            {
+                if (!player.HasPrivilege(Privilege.controlserver)) return;
+                api.Event.PlayerNowPlaying -= Say;
+                player.SendMessage(GlobalConstants.GeneralChatGroup, "[MikeFix] " + text, EnumChatType.Notification);
+            }
+        }
 
         void Little(string text)
         {
@@ -80,6 +104,19 @@ internal static class SmallWorldStart
                 api.BroadcastMessageToAllGroups("[MikeFix] " + text, EnumChatType.Notification);
             }
         }
+    }
+
+    /// <summary>With small worlds switched off, only a small world has them: it has to be possible to turn it back.</summary>
+    static void AddCommands(ICoreServerAPI api, string world, string id, bool isSmall, bool pastUs)
+    {
+        if (!isSmall && !MF.Config.SmallWorlds) return;
+        SmallWorldTalk Talk() => new(world, id, isSmall, GameVersion.ShortGameVersion, pastUs, MF.Config);
+        var words = api.ChatCommands.Parsers;
+        api.ChatCommands.Create("smallworld").WithDescription("Makes this world take less room on the disk, or a normal one again (MikeFix)").RequiresPrivilege(Privilege.controlserver)
+            .HandleWith(_ => TextCommandResult.Success(Talk().State()))
+            .BeginSubCommand("enable").WithDescription("Makes the world smaller at its next start").WithArgs(words.OptionalWord("confirm")).HandleWith(args => TextCommandResult.Success(Talk().Enable(args[0] as string))).EndSubCommand()
+            .BeginSubCommand("disable").WithDescription("Makes it a normal world again at its next start").WithArgs(words.OptionalWord("confirm")).HandleWith(args => TextCommandResult.Success(Talk().Disable(args[0] as string))).EndSubCommand()
+            .BeginSubCommand("cancel").WithDescription("The world stays as it is").HandleWith(_ => TextCommandResult.Success(Talk().Cancel())).EndSubCommand();
     }
 
     /// <summary>Null if the player has switched it off.</summary>

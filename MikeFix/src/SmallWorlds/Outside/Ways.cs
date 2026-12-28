@@ -17,7 +17,7 @@ internal sealed record Loss(int Kept, long Bytes);
 /// The ways out for a world that doesn't open any more, or that shall be a normal one again. Each makes a complete, checked file beside the world, with
 /// <see cref="Exchange.New"/> behind the name, for <see cref="Exchange.Put"/>. The world, its log and the backups are only read.
 /// </summary>
-internal static class Ways
+internal static partial class Ways
 {
     /// <param name="backup">A copy of the world, or an old one that was kept with its log</param>
     public static void Restore(string world, string backup) => Prepare(world, 1, backup = SafeFiles.Real(backup), world =>
@@ -269,9 +269,7 @@ internal static class Ways
         if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
         if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
         Exchange.RemovePrepared(world);
-        long need = (Size(source) + Size(source + "-wal")) * times + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
-        long free = SafeFiles.FreeSpace(Path.GetDirectoryName(world)!) ?? long.MaxValue;
-        if (free < need) throw new NotPossibleException($"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}");
+        if (NoRoom(world, times, source, SafeFiles.FreeSpace) is { } why) throw new NotPossibleException(why);
         try
         {
             return work(world);
@@ -287,6 +285,14 @@ internal static class Ways
         {
             RemoveWork(world, "", "-wal", "-shm", "-journal");
         }
+    }
+
+    /// <summary>For the new file and a copy of the old one. Null if there is enough.</summary>
+    static string? NoRoom(string world, int times, string source, Func<string, long?> freeOn)
+    {
+        long need = (Size(source) + Size(source + "-wal")) * times + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
+        long free = freeOn(Path.GetDirectoryName(world)!) ?? long.MaxValue;
+        return free < need ? $"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}" : null;
     }
 
     static long Size(string file) => Report.Size(file);

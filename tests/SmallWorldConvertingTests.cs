@@ -1,0 +1,325 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds;
+using MikeFix.SmallWorlds.Outside;
+using Vintagestory.API.Common;
+using Vintagestory.Common;
+using Vintagestory.Common.Database;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+/// <summary>From the format of the game to a small world and back. Both ways nothing may be missing, and the old world has to stay.</summary>
+public sealed class SmallWorldConvertingTests : IDisposable
+{
+    const string Version = "1.22.8";
+
+    sealed class NoLog : LoggerBase
+    {
+        protected override void LogImpl(EnumLogType logType, string format, params object[] args) { }
+    }
+
+    readonly SmallWorldFiles files = new();
+    readonly NoLog log = new();
+    public void Dispose() => files.Dispose();
+
+    string World => files.At("world.vcdbs");
+
+    /// <summary>As the game makes it, with its own code.</summary>
+    /// <param name="columns">Complete ones. There is odd land besides</param>
+    void MakePlain(int columns = 30, bool odd = true)
+    {
+        string error = "";
+        using (var game = new SQLiteDbConnectionv2(log))
+        {
+            Assert.True(game.OpenOrCreate(World, ref error, true, true, false), error);
+            game.UpgradeToWriteAccess();
+            game.StoreGameData([1, 2, 3]);
+            foreach (string uid in new[] { "a", "gone", "b", "last" }) game.SetPlayerData(uid, SmallWorldFiles.Bytes(uid.Length, 300));
+        }
+        using var plain = SmallWorldFiles.Connect(World);
+        // The numbers of players have a gap, and the last one was deleted.
+        SmallWorldFiles.Run(plain, "delete from playerdata where playeruid in ('gone', 'last')");
+        SmallWorldFiles.Run(plain, "begin");
+        void Put(string table, long position, byte[] data) => SmallWorldFiles.Run(plain, $"insert into {table} values($1,$2)", position, data);
+        for (int i = 0; i < columns; i++)
+        {
+            long column = 900 + i % 20 | (long)(40 + i / 20) << 27;
+            var (map, chunks) = PackedSamples.Column(i, i % 10 == 9 ? SampleKind.Noise : SampleKind.Ordinary, 1 + i % 3);
+            Put("mapchunk", column, map);
+            for (int y = 0; y < chunks.Length; y++) Put("chunk", WorldLayout.At(column, y), chunks[y]);
+        }
+        for (int i = 0; i < 4; i++) Put("mapregion", i, SmallWorldPackedRegionTests.Region(i));
+        if (odd)
+        {
+            // Only a chunk, only a map chunk, a gap, another dimension, records no codec understands, and one without a byte.
+            Put("chunk", 5, PackedSamples.Column(1, SampleKind.Air, 1).chunks[0]);
+            Put("mapchunk", 6, PackedSamples.Column(1, SampleKind.Air, 1).mapChunk);
+            Put("mapchunk", 7, [8, 1]);
+            Put("chunk", 7, [8, 1]);
+            Put("chunk", WorldLayout.At(7, 5), [8, 1]);
+            Put("chunk", 8 | 1L << 22, [8, 1]);
+            Put("mapchunk", 9, SmallWorldFiles.Bytes(9, 500));
+            Put("chunk", 9, []);
+            Put("mapregion", 9, SmallWorldFiles.Bytes(10, 500));
+        }
+        SmallWorldFiles.Run(plain, "commit");
+    }
+
+    static readonly string[] tables = ["chunk", "mapchunk", "mapregion", "gamedata", "playerdata", "sqlite_sequence"];
+
+    /// <summary>Everything in a world of the game.</summary>
+    static List<string> Content(string world)
+    {
+        var lines = new List<string>();
+        using var plain = SmallWorldFiles.Connect(world);
+        foreach (var table in tables)
+        {
+            using var command = plain.CreateCommand();
+            command.CommandText = $"select * from {table} order by 1";
+            using var row = command.ExecuteReader();
+            while (row.Read()) lines.Add(table + " " + string.Join(" ", Enumerable.Range(0, row.FieldCount).Select(i => row[i] is byte[] bytes ? Convert.ToHexString(bytes) : row[i].ToString())));
+        }
+        return lines;
+    }
+
+    /// <summary>Without what SQLite leaves after reading: an empty log and its index.</summary>
+    string[] Beside() => [.. Directory.GetFiles(files.Folder).Where(file => new FileInfo(file).Length > 0 && !file.EndsWith("-shm")).Select(file => Path.GetFileName(file)!).Order()];
+
+    [Theory]
+    [InlineData(30, true)]
+    [InlineData(30, false)]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    public void There_and_back_it_is_the_same_world(int columns, bool odd)
+    {
+        MakePlain(columns, odd);
+        var before = Content(World);
+        byte[] bytes = File.ReadAllBytes(World);
+        var made = Ways.ToSmall(World);
+        Assert.Equal(before.Count(line => !line.StartsWith("sqlite_sequence")), made);
+        Assert.Equal(bytes, File.ReadAllBytes(World));
+        string old = Exchange.Put(World, "before-mikefix");
+        Assert.Equal(before, Content(old));
+        var result = WorldCheck.Check(World, deep: true);
+        Assert.Empty(result.Problems);
+        using (var small = SmallWorldFiles.Connect(World))
+        {
+            // The one of which nothing is understood is packed as well, but as a whole.
+            Assert.Equal((long)columns + (odd ? 1 : 0), SmallWorldFiles.Run(small, "select count(*) from mf_column"));
+            Assert.Equal(odd ? 5L : 4L, SmallWorldFiles.Run(small, "select count(*) from mf_region"));
+            Assert.Equal(odd ? 4L : 0L, SmallWorldFiles.Run(small, "select count(*) from mf_chunk"));
+        }
+        if (columns == 30) Assert.True(new FileInfo(World).Length < new FileInfo(old).Length * 0.8);
+        Assert.Equal(made, Ways.ToNormal(World));
+        Exchange.Put(World, "small");
+        Assert.Equal(before, Content(World));
+    }
+
+    /// <summary>Killed after the last save, as hosts do it.</summary>
+    [Fact]
+    public void What_is_only_in_the_log_comes_along()
+    {
+        MakePlain();
+        using var plain = SmallWorldFiles.Connect(World);
+        SmallWorldFiles.Run(plain, "pragma journal_mode=wal");
+        SmallWorldFiles.Run(plain, "update playerdata set data=x'aabb' where playeruid='b'");
+        string copy = files.At("copy.vcdbs");
+        File.Copy(World, copy);
+        File.Copy(World + "-wal", copy + "-wal");
+        Ways.ToSmall(copy);
+        string old = Exchange.Put(copy, "before-mikefix");
+        Assert.True(File.Exists(old + "-wal"));
+        using var store = WorldStore.Open(copy);
+        Assert.Equal([0xAA, 0xBB], store.Player("b"));
+    }
+
+    [Theory]
+    [InlineData("create table extra(a)", "extra")]
+    [InlineData("create index extra on chunk(data)", "extra")]
+    [InlineData("alter table chunk add column more", "chunk")]
+    [InlineData("insert into gamedata values(2, x'01')", "gamedata")]
+    [InlineData("insert into chunk values(77, null)", "chunk 77")]
+    [InlineData("insert into chunk values(77, 'text')", "chunk 77")]
+    [InlineData("insert into chunk values(-5, x'01')", "chunk -5")]
+    [InlineData("insert into mapchunk values(18014398509481985, x'01')", "mapchunk 18014398509481985")]
+    [InlineData("insert into playerdata values(9, 'x', null)", "player")]
+    [InlineData("drop table mapregion", "mapregion")]
+    public void What_is_not_known_is_left_alone(string sql, string why)
+    {
+        MakePlain(3);
+        using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, sql);
+        byte[] before = File.ReadAllBytes(World);
+        Assert.Contains(why, Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
+        Assert.Contains(why, Ways.WhyNotSmall(World));
+        Assert.Equal(before, File.ReadAllBytes(World));
+        Assert.Equal(["world.vcdbs"], Beside());
+    }
+
+    [Fact]
+    public void A_damaged_a_small_and_an_open_world_are_left_alone()
+    {
+        MakePlain(3);
+        Assert.Null(Ways.WhyNotSmall(World));
+        using (var plain = SmallWorldFiles.Connect(World))
+        {
+            SmallWorldFiles.Run(plain, "pragma journal_mode=wal");
+            SmallWorldFiles.Run(plain, "select count(*) from chunk");
+            Assert.Contains("in use", Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
+        }
+        File.Copy(World, files.At("damaged.vcdbs"));
+        using (var stream = File.OpenWrite(files.At("damaged.vcdbs")))
+        {
+            stream.Position = 4096 * 3;
+            stream.Write(new byte[4096 * 2]);
+        }
+        Assert.Throws<NotPossibleException>(() => Ways.ToSmall(files.At("damaged.vcdbs")));
+        Ways.ToSmall(World);
+        Exchange.Put(World, "before-mikefix");
+        Assert.Contains("small already", Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
+    }
+
+    // ---- the wish, and the next start
+
+    GameDatabase Opened()
+    {
+        var database = new GameDatabase(log);
+        Assert.True(database.OpenConnection(World, 2, true, false));
+        database.UpgradeToWriteAccess();
+        return database;
+    }
+
+    static object Inside(GameDatabase database) => AccessTools.Field(typeof(GameDatabase), "conn").GetValue(database)!;
+
+    readonly List<string> told = [];
+
+    /// <summary>What happens before the first save of the game.</summary>
+    string? Start(GameDatabase database, out SmallWorldConnection? small, string id = "id", bool allowed = true, string version = Version)
+    {
+        Converting.Begin(database, id, allowed, true, log, told.Add);
+        return SmallWorldStart.TakeOver(database, version, log, (_, _) => { }, out small);
+    }
+
+    [Fact]
+    public void At_the_next_start_the_world_is_small_and_later_a_normal_one_again()
+    {
+        MakePlain();
+        var before = Content(World);
+        Wish.Write(World, Aim.Small, "id");
+        using (var database = Opened())
+        {
+            Assert.Null(Start(database, out var small));
+            Assert.Same(small, Inside(database));
+            Assert.Equal(SmallWorldFiles.Bytes(1, 300), database.GetPlayerData("a"));
+            Assert.Contains("world.vcdbs.before-mikefix-1", Assert.Single(told));
+        }
+        Assert.Equal(["world.vcdbs", "world.vcdbs.before-mikefix-1"], Beside());
+        // The next one is an ordinary start.
+        using (var database = Opened()) Assert.Null(Start(database, out _));
+        Assert.Single(told);
+
+        Wish.Write(World, Aim.Normal, "id");
+        // Also if small worlds are off, and with a version of the game that nobody knows.
+        using (var database = Opened())
+        {
+            Assert.Null(Start(database, out var small, allowed: false, version: "9.99.9"));
+            Assert.Null(small);
+            Assert.IsType<SQLiteDbConnectionv2>(Inside(database));
+            database.SetPlayerData("a", [7]);
+            Assert.Equal([7], database.GetPlayerData("a"));
+            database.SetPlayerData("a", SmallWorldFiles.Bytes(1, 300));
+        }
+        Assert.Contains("world.vcdbs.small-1", told[1]);
+        Assert.Equal(before, Content(World));
+    }
+
+    [Fact]
+    public void If_it_is_not_possible_the_world_opens_as_before_and_nothing_is_tried_again()
+    {
+        MakePlain(3);
+        using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, "create table extra(a)");
+        Wish.Write(World, Aim.Small, "id");
+        using var database = Opened();
+        Assert.Null(Start(database, out var small));
+        Assert.Null(small);
+        Assert.IsType<SQLiteDbConnectionv2>(Inside(database));
+        database.SetPlayerData("a", [7]);
+        Assert.Equal([7], database.GetPlayerData("a"));
+        Assert.Contains("extra", Assert.Single(told));
+        Assert.Null(Wish.Read(World));
+    }
+
+    [Theory]
+    [InlineData("another", true)]
+    [InlineData("id", false)]
+    public void A_wish_for_another_world_or_without_the_setting_does_nothing(string id, bool allowed)
+    {
+        MakePlain(3);
+        Wish.Write(World, Aim.Small, "id");
+        using var database = Opened();
+        var before = Inside(database);
+        Assert.Null(Start(database, out _, id, allowed));
+        Assert.Same(before, Inside(database));
+        Assert.Empty(told);
+        // Of another world, it is of no use any more. Without the setting, it waits.
+        Assert.Equal(id == "id", Wish.Read(World) != null);
+    }
+
+    [Fact]
+    public void A_wish_that_is_fulfilled_already_or_can_not_be_read_only_goes()
+    {
+        MakePlain(3);
+        Wish.Write(World, Aim.Normal, "id");
+        using (var database = Opened()) Assert.Null(Start(database, out _));
+        Assert.Null(Wish.Read(World));
+        File.WriteAllText(World + Wish.Name, "something else");
+        using (var database = Opened()) Assert.Null(Start(database, out var small));
+        Assert.Empty(told);
+        Assert.Equal(["world.vcdbs"], Beside());
+    }
+
+    // ---- what the player reads
+
+    SmallWorldTalk Talk(bool small, bool allowed = true, string version = Version, bool pastUs = false, long? free = null) =>
+        new(World, "id", small, version, pastUs, new MikeFixConfig { SmallWorlds = allowed }, _ => free);
+
+    [Fact]
+    public void The_commands_explain_first_and_only_confirm_leaves_a_wish()
+    {
+        MakePlain(3);
+        string text = Talk(false).Enable(null);
+        foreach (string word in new[] { "only be opened with MikeFix", "kept", "backups", "off", "/smallworld enable confirm" }) Assert.Contains(word, text, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(Wish.Read(World));
+        Assert.Contains("next", Talk(false).Enable("confirm"));
+        Assert.Equal((Aim.Small, "id"), Wish.Read(World));
+        Assert.Contains("next", Talk(false).State());
+        Assert.Contains("stays", Talk(false).Cancel());
+        Assert.Null(Wish.Read(World));
+
+        Assert.Contains("already", Talk(true).Enable("confirm"));
+        Assert.Contains("normal", Talk(false).Disable("confirm"));
+        Assert.Null(Wish.Read(World));
+        Assert.Contains("/smallworld disable confirm", Talk(true).Disable(null));
+        Talk(true).Disable("confirm");
+        Assert.Equal((Aim.Normal, "id"), Wish.Read(World));
+    }
+
+    [Fact]
+    public void What_can_not_work_is_said_at_once()
+    {
+        MakePlain(3);
+        Assert.Contains("SmallWorlds", Talk(false, allowed: false).Enable("confirm"));
+        Assert.Contains("9.99.9", Talk(false, version: "9.99.9").Enable("confirm"));
+        Assert.Contains("ChunkIo", Talk(false, pastUs: true).Enable("confirm"));
+        Assert.Contains("free", Talk(false, free: 1000).Enable("confirm"));
+        using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, "create table extra(a)");
+        Assert.Contains("extra", Talk(false).Enable("confirm"));
+        Assert.Null(Wish.Read(World));
+    }
+}

@@ -15,11 +15,19 @@ namespace MikeFix.SmallWorlds;
 /// <param name="note">For the log</param>
 internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, Func<long, bool> isRegionLoaded, Action<string> note) : IDisposable
 {
-    const long SettledMs = 60_000;
     const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20;
 
     /// <summary>In complete columns. Fewer say too little about a world, and are little to save.</summary>
-    internal int LeastToLearn = 250, EnoughToLearn = 600, LearnAgain = 1200;
+    public const int Least = 250;
+
+    internal int LeastToLearn = Least, EnoughToLearn = 600, LearnAgain = 1200;
+
+    /// <summary>For so long, nothing of it was saved.</summary>
+    internal long SettledMs = 60_000;
+
+    /// <summary>What was put in place since the world was opened.</summary>
+    public long PackedColumns { get; private set; }
+    public long PackedRegions { get; private set; }
 
     /// <summary>For tests: something is packed and proven, but not in place yet.</summary>
     internal Action? BeforeSwap;
@@ -106,7 +114,10 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         // Only what was left alone, but there may be more behind it.
         if (packed.Count == 0) return true;
         BeforeSwap?.Invoke();
-        return AreSound() && store.Swap(packed).Count > 0;
+        if (!AreSound()) return false;
+        int done = store.Swap(packed).Count;
+        PackedColumns += done;
+        return done > 0;
     }
 
     /// <summary>
@@ -176,7 +187,12 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         if (packed.Count == 0) return regions.Count > 0;
         BeforeSwap?.Invoke();
         bool any = false;
-        foreach (var (region, sumOfFresh, bytes) in packed) any |= store.SwapRegion(region, sumOfFresh, bytes);
+        foreach (var (region, sumOfFresh, bytes) in packed)
+        {
+            if (!store.SwapRegion(region, sumOfFresh, bytes)) continue;
+            PackedRegions++;
+            any = true;
+        }
         return any;
     }
 }
