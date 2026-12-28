@@ -391,6 +391,15 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
             Assert.Equal("The column is damaged", Of(Field(number, new byte[length - 1]), true));
         }
 
+        // The marks for more than a byte can name, for what a byte can: that would be a second way to say the same.
+        byte[] few = [22, 4, 0, 0, 5, 0, 0, 0], manyBlocks = [22, .. Varint(1024), 0, 0, .. new byte[1024]];
+        byte[] fewLights = [20, .. Varint(4096), .. new byte[4096], 21, 8, .. new byte[8]], manyLights = [20, .. Varint(4096), .. new byte[4096], 21, .. Varint(1024), .. new byte[1024]];
+        string With(byte[] marks) => Record.Exception(() => other.Unpack(WithRest(packed, rest => [.. rest[..(Array.IndexOf(rest, (byte)0) + 1)], .. marks, 0]), tables))!.Message;
+        Assert.Equal("The column is damaged", With(manyBlocks));
+        Assert.Equal("The column is damaged", With(manyLights));
+        Assert.Equal("The column has an impossible form", With(few));
+        Assert.Equal("The column has an impossible form", With(fewLights));
+
         byte[] bomb = Kept(Field(2, Frame(new byte[60 << 20])));
         byte[] many = WithRest(packed, rest => [.. rest[..^1], .. Join(Enumerable.Repeat(bomb, 50)), 0]);
         long before = GC.GetAllocatedBytesForCurrentThread();

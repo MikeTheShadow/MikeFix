@@ -15,12 +15,19 @@ internal static class RegionFormat
     const byte End = 0, Inside = 1, Numbers = 2, AsItWas = 3;
 
     [ThreadStatic] static Zstd? zstd, second;
+    /// <summary>For tests: called while packing.</summary>
+    [ThreadStatic] internal static Action? Fault;
 
-    /// <summary>Null if it has to stay as it is.</summary>
+    /// <summary>Null if it has to stay as it is, and also after any error: it would keep all other regions from being packed.</summary>
     public static byte[]? Pack(byte[] region)
     {
         if (region.Length > MostOpened) return null;
-        return Proven(Differences, Take(region)) ?? Proven(Whole, region);
+        try
+        {
+            Fault?.Invoke();
+            return Proven(Differences, Take(region)) ?? Proven(Whole, region);
+        }
+        catch (Exception e) when (e is not (AccessViolationException or DllNotFoundException)) { return null; }
 
         byte[]? Proven(byte kind, ReadOnlySpan<byte> opened)
         {

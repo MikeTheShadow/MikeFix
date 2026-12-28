@@ -81,6 +81,11 @@ internal static class Converting
         }
         using (alone)
         {
+            bool changed;
+            try { changed = HasChanged(path, cutOff, wish != null, begun, isSmall); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { changed = true; }
+            // Whoever held the lock a moment ago. What was found out before it doesn't count any more.
+            if (changed) return $"Another program was just at {name}. Please open the world again.";
             // Before anything else: whatever ends the program from here on, the next start doesn't try it again.
             try
             {
@@ -97,7 +102,7 @@ internal static class Converting
             theirs.Dispose();
             try
             {
-                if (cutOff) text = Finish(path, out again);
+                if (cutOff) text = Finish(path, ref again);
                 else if (begun) text = CutOff(path, aim);
                 else text = Change(path, wish!.Value.aim, log, say, stop);
             }
@@ -136,6 +141,14 @@ internal static class Converting
         }
     }
 
+    /// <summary>If somebody else was at the world between the first look and the lock.</summary>
+    internal static bool HasChanged(string path, bool cutOff, bool wished, bool begun, bool isSmall)
+    {
+        if (File.Exists(path + Exchange.Note) != cutOff || Wish.Exists(path) != wished) return true;
+        if (wished && (Wish.Read(path, out bool nowBegun) == null || nowBegun != begun)) return true;
+        return !cutOff && WorldCheck.IsSmallWithoutLog(path) != isSmall;
+    }
+
     /// <summary>The last start was ended in the middle, before the world itself was touched. The new file is no use any more, and may take a lot of room.</summary>
     static string CutOff(string path, string aim)
     {
@@ -145,12 +158,15 @@ internal static class Converting
 
     /// <summary>The last start, or the program for outside, was ended while the new world was put in place of the old one.</summary>
     /// <param name="again">Why the world has to be opened anew, if that is so</param>
-    static string Finish(string path, out string? again)
+    /// <param name="stateOf">For tests</param>
+    internal static string Finish(string path, ref string? again, System.Func<string, Exchange.State>? stateOf = null)
     {
-        string before = Exchange.StateOf(path).World;
+        stateOf ??= Exchange.StateOf;
+        var before = stateOf(path);
+        // The game has already read something from the file that was there, or from the world without its log, and would save it into this one. That counts until the opposite is known.
+        again = "Another world was being put in this place, and the game was ended in the middle. That is finished now, and nothing is lost. Please open the world again.";
         var outcome = Exchange.Continue(path, out string? kept, alone: true);
-        // The game has already read something from the file that was there, and would save it into this one.
-        again = Exchange.StateOf(path).World == before ? null : "Another world was being put in this place, and the game was ended in the middle. That is finished now, and nothing is lost. Please open the world again.";
+        if (stateOf(path) == before) again = null;
         string old = kept == null ? "" : $" The old one is kept as {Path.GetFileName(kept)}, beside it";
         return outcome switch
         {

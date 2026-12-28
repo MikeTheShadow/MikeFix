@@ -124,6 +124,16 @@ public sealed class SmallWorldPackedRegionTests
         return [1, 1, .. Varint((ulong)opened.Length), .. zstd.Pack(opened, 3), .. sum];
     }
 
+    /// <summary>Otherwise all regions behind this one would never be packed.</summary>
+    [Fact]
+    public void An_error_nobody_thought_of_leaves_only_this_region_as_it_is()
+    {
+        RegionFormat.Fault = () => throw new OutOfMemoryException();
+        try { Assert.Null(RegionFormat.Pack(Region(1))); }
+        finally { RegionFormat.Fault = null; }
+        Assert.NotNull(RegionFormat.Pack(Region(1)));
+    }
+
     [Fact]
     public void What_can_not_be_is_refused_at_once()
     {

@@ -211,6 +211,42 @@ public sealed class SmallWorldPackingTests : IDisposable
         CompareAll(store);
     }
 
+    /// <summary>It takes some seconds, reads hundreds of columns, and was done again after every 32 packed ones.</summary>
+    [Fact]
+    public void Learning_that_could_not_be_saved_waits_before_the_next_try()
+    {
+        using var store = New(12);
+        object folding = AccessTools.Field(typeof(WorldStore), "folding").GetValue(store)!;
+        using var packer = Packer(store);
+        using var busy = new ManualResetEventSlim();
+        using var over = new ManualResetEventSlim();
+        var other = new Thread(() =>
+        {
+            lock (folding)
+            {
+                busy.Set();
+                over.Wait();
+            }
+        });
+        other.Start();
+        busy.Wait();
+        try
+        {
+            for (int i = 0; i < 5; i++) Assert.False(packer.Step());
+            Assert.Equal(1, packer.TimesLearned);
+        }
+        finally
+        {
+            over.Set();
+            other.Join();
+        }
+        now += 700_000;
+        while (packer.Step()) { }
+        Assert.Equal(2, packer.TimesLearned);
+        Assert.Equal(12, packer.PackedColumns);
+        CompareAll(store);
+    }
+
     /// <summary>A folding or a copy is going on in the moment something could be put in place.</summary>
     [Fact]
     public void What_could_not_be_put_in_place_is_tried_again()

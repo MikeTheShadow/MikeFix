@@ -79,6 +79,7 @@ internal sealed partial class WorldStore
 
     /// <summary>For a time that <see cref="FreshColumns"/> gave.</summary>
     public long Since(long saved) => clock() - saved;
+    public long Now => clock();
 
     public Land LandOf(long column) => Locked(() => Reading(() =>
     {

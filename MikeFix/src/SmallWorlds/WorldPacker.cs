@@ -15,7 +15,7 @@ namespace MikeFix.SmallWorlds;
 /// <param name="note">For the log</param>
 internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, Func<long, bool> isRegionLoaded, Action<string> note) : IDisposable
 {
-    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20;
+    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20, LearnAgainAfterMs = 600_000;
 
     /// <summary>In complete columns. Fewer say too little about a world, and are little to save.</summary>
     public const int Least = 250;
@@ -35,11 +35,16 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
     /// <summary>What the newest columns are packed with. Null until there are some.</summary>
     internal ColumnTables? Tables;
 
+    /// <summary>For tests: how often it was tried.</summary>
+    internal int TimesLearned;
+
     readonly ColumnFormat format = new();
     readonly CancellationTokenSource stop = new();
     /// <summary>Columns and regions that can't be packed as they are, by the version they had.</summary>
     readonly Dictionary<long, long> left = [], leftRegions = [];
     long number, samples, tooFew;
+    /// <summary>When something was learned that couldn't be saved.</summary>
+    long? lostAt;
     ulong sum;
     Thread? thread;
 
@@ -141,6 +146,8 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         // What was learned stays in the world forever, so there are never more than two.
         if (samples >= EnoughToLearn || number >= 2) return true;
         int least = Tables == null ? LeastToLearn : LearnAgain;
+        // Learning takes some seconds, and whatever was in the way may be there for a while.
+        if (lostAt is { } then && store.Since(then) < LearnAgainAfterMs) return Tables != null;
         // Last time there were enough, but not enough of them were complete.
         if (store.MapChunks >= least && store.MapChunks >= tooFew) Learn(store.Positions(RecordKind.MapChunk).Order().ToList(), Tables == null ? LeastToLearn : (int)samples + 1);
         return Tables != null;
@@ -154,6 +161,7 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
 
     void Learn(List<long> columns, int least)
     {
+        TimesLearned++;
         var time = Stopwatch.StartNew();
         using var learning = new ColumnLearning();
         foreach (int i in ColumnLearning.Choose(columns.Select(column => ((int)(column & 0x3FFFFF), (int)(column >> 27 & 0x3FFFFF))).ToList(), EnoughToLearn))
@@ -168,7 +176,11 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         }
         byte[] saved;
         using (var learned = learning.Build(number + 1, 1, stop.Token)) saved = learned.Save();
-        if (!store.AddTables(number + 1, learning.Count, saved)) return;
+        if (!store.AddTables(number + 1, learning.Count, saved))
+        {
+            lostAt = store.Now;
+            return;
+        }
         // From the file, so that what is used is what is there.
         Use(number + 1);
         Quietly($"Learned from {learning.Count} columns how to pack this world, in {time.ElapsedMilliseconds} ms");

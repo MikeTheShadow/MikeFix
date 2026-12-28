@@ -339,6 +339,99 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Superset(new HashSet<string> { "stub", "normal", "small" }, outcomes);
     }
 
+    /// <summary>
+    /// Before MikeFix is asked, the game has read something from whatever lay there: maybe the world without its log, maybe another one. It would save that into the
+    /// world that is there afterwards.
+    /// </summary>
+    [Fact]
+    public void A_start_never_goes_on_with_what_was_read_from_another_file()
+    {
+        string old = files.At("old.vcdbs"), backup = files.At("backup.vcdbs");
+        MakePlain(2, odd: false);
+        File.Copy(World, backup);
+        using (var plain = SmallWorldFiles.Connect(World))
+        {
+            SmallWorldFiles.Run(plain, "pragma journal_mode=wal");
+            SmallWorldFiles.Run(plain, "update playerdata set data=$1 where playeruid='a'", SmallWorldFiles.Bytes(77, 300));
+            SmallWorldFiles.Run(plain, "pragma wal_checkpoint(truncate)");
+            SmallWorldFiles.Run(plain, "update playerdata set data=$1 where playeruid='a'", SmallWorldFiles.Bytes(88, 300));
+            // As after a crash: the newest save is only in the log.
+            File.Copy(World, old);
+            File.Copy(World + "-wal", old + "-wal");
+        }
+        int wentOn = 0, again = 0;
+        for (int cut = 0; ; cut++)
+        {
+            foreach (var file in Directory.GetFiles(files.Folder)) if (file != old && file != old + "-wal" && file != backup) File.Delete(file);
+            File.Copy(old, World);
+            File.Copy(old + "-wal", World + "-wal");
+            File.Copy(backup, World + Exchange.New);
+            int step = 0;
+            try
+            {
+                Exchange.Put(World, "before", () =>
+                {
+                    if (step++ == cut) throw new Cut();
+                });
+                break;
+            }
+            catch (Cut) { }
+            using var database = new GameDatabase(log);
+            bool opened;
+            try { opened = database.OpenConnection(World, 2, true, false); }
+            catch (Exception) { opened = false; }
+            if (!opened) continue;
+            database.UpgradeToWriteAccess();
+            byte[] seen = database.GetPlayerData("a");
+            if (Converting.Begin(database, "id", true, true, log, told.Add) is { } why)
+            {
+                Assert.Contains("again", why);
+                again++;
+                continue;
+            }
+            Assert.True(seen.AsSpan().SequenceEqual(database.GetPlayerData("a")), $"cut before step {cut}: the game has read something else before");
+            wentOn++;
+        }
+        Assert.True(wentOn > 0, $"{wentOn} went on, {again} were to be opened again");
+    }
+
+    /// <summary>The new file is in place, but can't be read right now to find that out.</summary>
+    [Fact]
+    public void If_nobody_knows_what_is_there_now_the_world_is_opened_again()
+    {
+        MakePlain(2, odd: false);
+        Ways.ToSmall(World);
+        int step = 0;
+        Assert.Throws<Cut>(() => Exchange.Put(World, "before", () =>
+        {
+            if (step++ == 9) throw new Cut();
+        }));
+        string? again = null;
+        int looks = 0;
+        Assert.Throws<IOException>(() => Converting.Finish(World, ref again, file => looks++ == 0 ? Exchange.StateOf(file) : throw new IOException("busy")));
+        Assert.Contains("again", again);
+    }
+
+    [Fact]
+    public void Whoever_was_faster_is_noticed_once_the_lock_is_held()
+    {
+        MakePlain(2, odd: false);
+        Assert.False(Converting.HasChanged(World, cutOff: false, wished: false, begun: false, isSmall: false));
+        Wish.Write(World, Aim.Small, "id");
+        Assert.False(Converting.HasChanged(World, cutOff: false, wished: true, begun: false, isSmall: false));
+        Assert.True(Converting.HasChanged(World, cutOff: false, wished: false, begun: false, isSmall: false));
+        Wish.Write(World, Aim.Small, "id", begun: true);
+        Assert.True(Converting.HasChanged(World, cutOff: false, wished: true, begun: false, isSmall: false));
+        Assert.True(Converting.HasChanged(World, cutOff: true, wished: true, begun: true, isSmall: false));
+        File.WriteAllText(World + Exchange.Note, "");
+        Assert.True(Converting.HasChanged(World, cutOff: false, wished: true, begun: true, isSmall: false));
+        File.Delete(World + Exchange.Note);
+        Ways.ToSmall(World);
+        File.Move(World + Exchange.New, World, overwrite: true);
+        Assert.True(Converting.HasChanged(World, cutOff: false, wished: true, begun: true, isSmall: false));
+        Assert.False(Converting.HasChanged(World, cutOff: false, wished: true, begun: true, isSmall: true));
+    }
+
     /// <summary>Another server is at it right now. It would be the worst moment to play in this world.</summary>
     [Fact]
     public void While_another_program_works_on_it_the_world_stays_closed()

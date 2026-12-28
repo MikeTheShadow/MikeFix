@@ -503,7 +503,7 @@ internal sealed class ColumnFormat : IDisposable
             var light = parts.Palettes[1][at];
             // Each of 1, 2, 3 and 16 at most once.
             int seen = 0;
-            bool hasList = false, few = false, many = false;
+            bool hasList = false, few = false, many = false, isMany = false;
             for (byte mark; (mark = rest.U8()) != End;)
             {
                 if (mark == AsItWas)
@@ -536,7 +536,9 @@ internal sealed class ColumnFormat : IDisposable
                         break;
                     case ManyLight or ManyLightList:
                         many = true;
-                        rest.Raw((int)rest.Varint(MostRest));
+                        int length = (int)rest.Varint(MostRest);
+                        isMany |= length > (mark == ManyLight ? MostBits * PlaneBytes : ColumnParts.MostKinds * 4);
+                        rest.Raw(length);
                         break;
                     case FluidsOpen or FluidsCompressed or BlocksOpen or BlocksCompressed or ManyBlocksOpen or ManyBlocksCompressed:
                         bool toCore = mark is BlocksOpen or BlocksCompressed;
@@ -544,6 +546,8 @@ internal sealed class ColumnFormat : IDisposable
                         if (!toCore)
                         {
                             rest.Raw(bits * PlaneBytes);
+                            // What a byte can name has other marks.
+                            if (mark is ManyBlocksOpen or ManyBlocksCompressed && bits <= MostBits && list.Length <= ColumnParts.MostKinds * 4) throw Impossible;
                             break;
                         }
                         var palette = parts.Palettes[0][at];
@@ -552,7 +556,7 @@ internal sealed class ColumnFormat : IDisposable
                         break;
                 }
             }
-            if (few && many || !FitsLight(light, hasList)) throw Impossible;
+            if (few && many || many != isMany || !FitsLight(light, hasList)) throw Impossible;
         }
         return rest.AtEnd ? maps : throw new PackedDataException("Something is behind the column");
     }
