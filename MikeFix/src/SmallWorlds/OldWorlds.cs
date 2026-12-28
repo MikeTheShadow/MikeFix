@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using MikeFix.SmallWorlds.Outside;
+using MikeFix.SmallWorlds.Packed;
 
 namespace MikeFix.SmallWorlds;
 
@@ -28,11 +29,23 @@ internal sealed partial class OldWorlds(string world, string id, Func<Result> ch
     }
 
     int busy;
+    volatile bool ending;
+
+    /// <summary>If the session is over. A check is given up then.</summary>
+    internal bool IsEnding => ending;
+
+    /// <summary>Waits until a check has let go of the world, for a moment.</summary>
+    public void End()
+    {
+        ending = true;
+        Running.Wait(TimeSpan.FromSeconds(10));
+    }
+
 
     internal Task Running = Task.CompletedTask;
 
     [GeneratedRegex(@"^\.(before-mikefix|small)-[0-9]+\z")]
-    private static partial Regex End();
+    private static partial Regex OldName();
 
     static readonly string[] beside = ["-wal", "-shm", "-journal"];
 
@@ -48,7 +61,7 @@ internal sealed partial class OldWorlds(string world, string id, Func<Result> ch
     public static IReadOnlyList<string> Beside(string world)
     {
         string real = SafeFiles.Real(world), its = Path.GetFileName(real);
-        return [.. Directory.GetFiles(Path.GetDirectoryName(real)!).Where(file => Path.GetFileName(file) is var name && name.StartsWith(its, StringComparison.Ordinal) && End().IsMatch(name[its.Length..])).Order(StringComparer.Ordinal)];
+        return [.. Directory.GetFiles(Path.GetDirectoryName(real)!).Where(file => Path.GetFileName(file) is var name && name.StartsWith(its, StringComparison.Ordinal) && OldName().IsMatch(name[its.Length..])).Order(StringComparer.Ordinal)];
     }
 
     public static long SizeOf(string file) => Report.Size(file) + Report.Size(file + "-wal");
@@ -58,6 +71,7 @@ internal sealed partial class OldWorlds(string world, string id, Func<Result> ch
     /// <returns>What to say at once</returns>
     public string Cleanup(string? word, Action<string> tell)
     {
+        if (ending) return "Nothing was deleted: the world is being closed.";
         // Two at once would tell of files that the other has just deleted.
         if (Interlocked.Exchange(ref busy, 1) != 0) return "The world is being checked already. You are told when that is done.";
         bool goesOn = false;
@@ -101,6 +115,7 @@ internal sealed partial class OldWorlds(string world, string id, Func<Result> ch
         Result result;
         try { result = check(); }
         catch (Exception e) { result = new(Verdict.Unavailable, [e.Message]); }
+        if (ending) result = new(Verdict.Unavailable, ["the world is being closed"]);
         if (result.Verdict != Verdict.Sound)
         {
             string why = SmallWorldStart.InWords(result.Problems);
@@ -141,17 +156,39 @@ internal sealed partial class OldWorlds(string world, string id, Func<Result> ch
             using var command = connection.CreateCommand();
             command.CommandText = "select data from gamedata where savegameid=1";
             if (command.ExecuteScalar() is not byte[] data) return unknown;
-            return data.AsSpan().IndexOf(Encoding.UTF8.GetBytes(id)) >= 0 ? null : "is not of this world, only its name is the same";
+            return HasNumber(data) ? null : "is not of this world, only its name is the same";
         }
-        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException or PackedDataException)
         {
             return unknown;
         }
     }
 
+    /// <summary>If one of the fields is exactly the number of this savegame. The game writes it as a text of its own.</summary>
+    bool HasNumber(byte[] game)
+    {
+        byte[] number = Encoding.UTF8.GetBytes(id);
+        var reader = new ByteReader(game);
+        while (!reader.AtEnd)
+        {
+            switch (reader.Varint(uint.MaxValue) & 7)
+            {
+                case 0: reader.Varint(); break;
+                case 1: reader.Raw(8); break;
+                case 2:
+                    if (reader.Raw((int)reader.Varint(int.MaxValue)).SequenceEqual(number)) return true;
+                    break;
+                case 5: reader.Raw(4); break;
+                default: throw new PackedDataException("Groups are not known");
+            }
+        }
+        return false;
+    }
+
     /// <summary>A normal world has no checksums. So this only finds what SQLite can find, while the game goes on.</summary>
     public static Result CheckNormal(string world, Func<bool> stop)
     {
+        if (stop()) return new(Verdict.Unavailable, ["the world is being closed"]);
         try
         {
             using var connection = WorldCheck.Open(SafeFiles.Real(world), SqliteOpenMode.ReadOnly, stop: stop);

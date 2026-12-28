@@ -16,9 +16,10 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
     string Name => Path.GetFileName(world);
 
     /// <summary>Why a small world couldn't be opened here, or null.</summary>
-    public static string? WhyNotHere(string gameVersion, bool readsPastUs) =>
+    public static string? WhyNotHere(string gameVersion, bool readsPastUs, bool untestedMac) =>
         !SmallWorldStart.TestedVersions.Contains(gameVersion) ? $"this version of MikeFix has only been tested with Vintage Story {string.Join(", ", SmallWorldStart.TestedVersions)}, not with {gameVersion}"
-        : readsPastUs ? "this server reads chunks past MikeFix. Set \"Enabled\" to false below \"ChunkIo\" in stratum-performance.json first" : null;
+        : readsPastUs ? "this server reads chunks past MikeFix. Set \"Enabled\" to false below \"ChunkIo\" in stratum-performance.json first"
+        : untestedMac ? "nobody has tested small worlds on a Mac yet. If you want to help with that, with a copy of a world, set \"SmallWorldsOnMac\" to true in mikefix.json" : null;
 
     public string State()
     {
@@ -50,7 +51,7 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
     {
         if (isSmall) return "This world is small already.";
         if (!config.SmallWorlds) return "Small worlds are switched off. Set \"SmallWorlds\" to true in mikefix.json first, and start the world again.";
-        if ((WhyNotHere(gameVersion, readsPastUs) ?? SafeFiles.WhyNotThisLink(world)) is { } not) return $"That doesn't work here: {not}.";
+        if ((WhyNotHere(gameVersion, readsPastUs, SmallWorldStart.IsUntestedMac(config)) ?? SafeFiles.WhyNotThisLink(world)) is { } not) return $"That doesn't work here: {not}.";
         if (Ways.WhyNotSmall(world, quick: true) is { } why) return $"This world can't be made smaller: {why}.";
         if (Ways.NoRoomToChange(world, free) is { } room) return $"{room}.";
         if (!IsConfirmed(word)) return $"""
@@ -59,7 +60,7 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
             - It happens {Next}, which takes some minutes once. Everything is compared before the new file counts.
             - The old world is kept beside it, so at first both take room. When you are sure that all is well, /smallworld cleanup deletes the old one.
             - Programs that read worlds, and other mods that open the file themselves, can't read it any more.
-            - Make backups. MikeFix can make them while you play: "SmallWorldBackups" in mikefix.json, off by default.
+            - {(config.SmallWorldBackups ? $"While you play, MikeFix keeps {(config.SmallWorldBackupKeepNewest > 1 || config.SmallWorldBackupKeepDays > 1 ? "backups" : "one backup")} of it, which takes room as well. \"SmallWorldBackups\" and the settings below it in mikefix.json change that." : "Make backups. MikeFix does it while you play if you set \"SmallWorldBackups\" to true in mikefix.json.")}
             If you want this: /smallworld enable confirm
             """;
         return Leave(Aim.Small, $"{Name} is made smaller {Next}, which then takes some minutes. /smallworld cancel takes it back.");

@@ -385,6 +385,9 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.Empty(store.FreshColumns());
         Same();
         Assert.Null(small.PassOf(5));
+        // As the game never writes it, but reads it: a number in a longer form than it needs, in a field nobody knows.
+        store.Save(RecordKind.MapChunk, [(111, small.GetMapChunk(111).Concat(new byte[] { 0xF8, 0x07, 0x81, 0x00 }).ToArray())]);
+        Same();
 
         void Same()
         {
@@ -393,12 +396,12 @@ public sealed class SmallWorldConnectionTests : IDisposable
     }
 
     [Fact]
-    public void Backups_are_only_made_if_the_player_wants_them()
+    public void One_backup_is_kept_unless_the_player_wants_it_otherwise()
     {
         using var store = WorldStore.Open(files.Make("world"));
-        Assert.Null(SmallWorldStart.BackupsFor(new MikeFixConfig(), store, files.At("Backups"), _ => { }, _ => { }));
-        Assert.NotNull(SmallWorldStart.BackupsFor(new MikeFixConfig { SmallWorldBackups = true }, store, files.At("Backups"), _ => { }, _ => { }));
-        Assert.Equal(new BackupSettings(60, 2, 3, ""), SmallWorldStart.BackupSettingsOf(new MikeFixConfig()));
+        Assert.Null(SmallWorldStart.BackupsFor(new MikeFixConfig { SmallWorldBackups = false }, store, files.At("Backups"), _ => { }, _ => { }));
+        Assert.NotNull(SmallWorldStart.BackupsFor(new MikeFixConfig(), store, files.At("Backups"), _ => { }, _ => { }));
+        Assert.Equal(new BackupSettings(60, 1, 0, ""), SmallWorldStart.BackupSettingsOf(new MikeFixConfig()));
         // Written as null in the file by somebody.
         Assert.Equal("", SmallWorldStart.BackupSettingsOf(new MikeFixConfig { SmallWorldBackupFolder = null! }).Folder);
     }

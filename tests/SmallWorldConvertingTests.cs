@@ -599,7 +599,8 @@ public sealed class SmallWorldConvertingTests : IDisposable
     {
         MakePlain(3);
         string text = Talk(false).Enable(null);
-        foreach (string word in new[] { "only be opened with MikeFix", "kept", "backups", "off", "/smallworld enable confirm" }) Assert.Contains(word, text, StringComparison.OrdinalIgnoreCase);
+        foreach (string word in new[] { "only be opened with MikeFix", "kept", "one backup", "/smallworld enable confirm" }) Assert.Contains(word, text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Make backups", new SmallWorldTalk(World, "id", false, Version, false, new MikeFixConfig { SmallWorlds = true, SmallWorldBackups = false }).Enable(null));
         Assert.Null(Wish.Read(World));
         Assert.Contains("next", Talk(false).Enable("confirm"));
         Assert.Equal((Aim.Small, "id"), Wish.Read(World));
@@ -644,5 +645,112 @@ public sealed class SmallWorldConvertingTests : IDisposable
         using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, "create table extra(a)");
         Assert.Contains("extra", Talk(false).Enable("confirm"));
         Assert.Null(Wish.Read(World));
+    }
+
+    // ---- after the third review
+
+    /// <summary>The game may close it again without anybody of us in between. SQLite would write the log into the world then, without a look at it.</summary>
+    [Fact]
+    public void After_a_cancelled_conversion_the_log_of_a_small_world_is_left_alone()
+    {
+        MakePlain(3, odd: false);
+        Ways.ToSmall(World);
+        File.Move(World + Exchange.New, World, overwrite: true);
+        string kept = files.At("kept");
+        using (var store = WorldStore.Open(World))
+        {
+            store.SavePlayer("a", [7, 7]);
+            File.Copy(World, kept);
+            File.Copy(World + "-wal", kept + "-wal");
+        }
+        File.Copy(kept, World, true);
+        File.Copy(kept + "-wal", World + "-wal", true);
+        File.Delete(World + "-shm");
+        Wish.Write(World, Aim.Normal, "id");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        using (var database = Opened()) Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add, stop: stop.Token));
+        Assert.True(new FileInfo(World + "-wal").Length > 0);
+        Assert.Equal(SmallWorldFiles.Read(kept), SmallWorldFiles.Read(World));
+    }
+
+    /// <summary>A virus scanner looks into new files. The wish isn't gone because of that.</summary>
+    [Fact]
+    public void A_wish_that_can_not_be_read_right_now_is_kept()
+    {
+        MakePlain(2, odd: false);
+        Wish.Write(World, Aim.Small, "id");
+        using (var database = Opened())
+        using (new FileStream(World + Wish.Name, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add));
+            Assert.Contains("can't be read right now", Assert.Single(told));
+        }
+        Assert.Equal((Aim.Small, "id"), Wish.Read(World));
+        using (var database = Opened())
+        {
+            Assert.Null(Start(database, out var small));
+            Assert.NotNull(small);
+        }
+    }
+
+    [Fact]
+    public void A_wish_is_not_taken_away_from_a_program_that_is_at_it()
+    {
+        MakePlain(2, odd: false);
+        Wish.Write(World, Aim.Small, "another");
+        using (Exchange.Alone(World))
+        using (var database = Opened()) Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add));
+        Assert.True(Wish.Exists(World));
+        using (var database = Opened()) Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add));
+        Assert.False(Wish.Exists(World));
+    }
+
+    [Fact]
+    public void A_wish_with_the_line_ends_of_Windows_is_the_same_wish()
+    {
+        MakePlain(1, odd: false);
+        Wish.Write(World, Aim.Normal, "id", begun: true);
+        File.WriteAllText(World + Wish.Name, File.ReadAllText(World + Wish.Name).Replace("\n", "\r\n"));
+        Assert.Equal((Aim.Normal, "id"), Wish.Read(World, out bool begun));
+        Assert.True(begun);
+    }
+
+    [Fact]
+    public void What_is_not_finished_is_not_called_as_it_was()
+    {
+        MakePlain(2, odd: false);
+        Ways.ToSmall(World);
+        int step = 0;
+        Assert.Throws<Cut>(() => Exchange.Put(World, "before-mikefix", () =>
+        {
+            if (step++ == 2) throw new Cut();
+        }));
+        File.WriteAllText(World + Exchange.Note, "rubbish");
+        using var database = Opened();
+        string why = Converting.Begin(database, "id", true, true, log, told.Add)!;
+        Assert.Contains("isn't finished", why);
+        Assert.DoesNotContain("as it was", why + string.Concat(told));
+    }
+
+    /// <summary>Nobody of us has a Mac. Whoever wants to test it there can.</summary>
+    [Fact]
+    public void On_a_Mac_it_has_to_be_allowed_apart()
+    {
+        Assert.Contains("Mac", SmallWorldTalk.WhyNotHere(Version, false, untestedMac: true));
+        Assert.Contains("SmallWorldsOnMac", SmallWorldTalk.WhyNotHere(Version, false, untestedMac: true));
+        Assert.Null(SmallWorldTalk.WhyNotHere(Version, false, untestedMac: false));
+        Assert.True(SmallWorldStart.IsUntestedMac(new MikeFixConfig(), isMac: true));
+        Assert.False(SmallWorldStart.IsUntestedMac(new MikeFixConfig { SmallWorldsOnMac = true }, isMac: true));
+        Assert.False(SmallWorldStart.IsUntestedMac(new MikeFixConfig(), isMac: false));
+
+        MakePlain(2, odd: false);
+        Ways.ToSmall(World);
+        File.Move(World + Exchange.New, World, overwrite: true);
+        // As it is once it was open: that is in the head of the file.
+        using (var world = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(world, "pragma journal_mode=wal");
+        byte[] before = SmallWorldFiles.Read(World);
+        using (var database = Opened()) Assert.Contains("SmallWorldsOnMac", SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out _, untestedMac: true));
+        Assert.Equal(before, SmallWorldFiles.Read(World));
     }
 }

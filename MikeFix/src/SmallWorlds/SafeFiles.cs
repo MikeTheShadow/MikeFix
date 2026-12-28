@@ -46,6 +46,19 @@ internal static class SafeFiles
     /// <summary>For reading, also while the game or this program itself has it open for writing. Windows only allows that if it is asked for.</summary>
     public static FileStream Reading(string file) => new(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
+    /// <summary>A small text file, also if something else looks into it for a moment.</summary>
+    public static string ReadText(string file)
+    {
+        string text = "";
+        Patiently(file, () =>
+        {
+            using var reader = new StreamReader(Reading(file));
+            text = reader.ReadToEnd();
+            return true;
+        });
+        return text;
+    }
+
     public static void Flush(string file)
     {
         Patiently(file, () =>

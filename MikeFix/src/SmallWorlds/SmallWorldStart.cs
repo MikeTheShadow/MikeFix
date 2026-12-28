@@ -47,7 +47,7 @@ internal static class SmallWorldStart
         using (var stop = new CancellationTokenSource())
         using (new System.Threading.Timer(_ => StopIfEnding(server, stop), null, 100, 100))
         {
-            refused = Converting.Begin(database, id, MF.Config.SmallWorlds, server.Config.CorruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs), Say, stop.Token);
+            refused = Converting.Begin(database, id, MF.Config.SmallWorlds, server.Config.CorruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs, IsUntestedMac(MF.Config)), Say, stop.Token);
         }
         // A normal world may have come out of it, but if it wasn't finished, the way to finish it is needed.
         if (refused != null) program = MakeWayIn(database.DatabaseFilename);
@@ -55,7 +55,7 @@ internal static class SmallWorldStart
         refused ??= TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out small,
             (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
             world => RoomFor(MF.Config, world, Little),
-            MakeWayIn, pastUs);
+            MakeWayIn, pastUs, IsUntestedMac(MF.Config));
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -129,7 +129,10 @@ internal static class SmallWorldStart
     {
         bool isSmall = small != null;
         if (!OldWorlds.NeedCommands(world, isSmall, MF.Config)) return;
-        var olds = new OldWorlds(world, id, () => small?.CheckAll() ?? OldWorlds.CheckNormal(world, () => server.exitState is { Exit: true }));
+        OldWorlds olds = null!;
+        bool Ends() => olds.IsEnding || server.exitState is { Exit: true };
+        olds = new OldWorlds(world, id, () => small?.CheckAll(Ends) ?? OldWorlds.CheckNormal(world, Ends));
+        api.Event.ServerRunPhase(EnumServerRunPhase.Shutdown, olds.End);
         SmallWorldTalk Talk() => new(world, id, isSmall, GameVersion.ShortGameVersion, pastUs, MF.Config);
         var words = api.ChatCommands.Parsers;
         api.ChatCommands.Create("smallworld").WithDescription("Makes this world take less room on the disk, or a normal one again (MikeFix)").RequiresPrivilege(Privilege.controlserver)
@@ -197,6 +200,9 @@ internal static class SmallWorldStart
         }
     }
 
+    /// <summary>Until somebody has tried it there, the owner of a Mac has to say that they want to.</summary>
+    public static bool IsUntestedMac(MikeFixConfig config, bool? isMac = null) => (isMac ?? OperatingSystem.IsMacOS()) && !config.SmallWorldsOnMac;
+
     /// <summary>
     /// Stratum, a changed server, can read chunks with connections of its own if its owner has switched that on. They find only locked tables in a small world.
     /// </summary>
@@ -206,7 +212,7 @@ internal static class SmallWorldStart
     /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
     public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small,
         System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null, System.Func<string, DiskRoom?>? room = null,
-        System.Func<string, string?>? wayIn = null, bool pastUs = false)
+        System.Func<string, string?>? wayIn = null, bool pastUs = false, bool untestedMac = false)
     {
         small = null;
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
@@ -225,6 +231,8 @@ internal static class SmallWorldStart
         {
             WorldCheck.NoFoldingOnClose(connection);
             theirs.Dispose();
+            // It keeps statements that nobody closes. As long as it is there, the connection finds them all.
+            GC.KeepAlive(theirs);
             if (!TestedVersions.Contains(gameVersion))
             {
                 reason = $"{name} was made smaller by MikeFix, and this version of MikeFix has only been tested with Vintage Story {string.Join(", ", TestedVersions)}, not with {gameVersion}. "
@@ -233,6 +241,10 @@ internal static class SmallWorldStart
             else if (SafeFiles.WhyNotThisLink(database.DatabaseFilename) is { } link)
             {
                 reason = $"{link}.";
+            }
+            else if (untestedMac)
+            {
+                reason = $"{name} was made smaller by MikeFix, and nobody has tested that on a Mac yet. Set \"SmallWorldsOnMac\" to true in mikefix.json to open it all the same, best a copy.";
             }
             else if (pastUs)
             {

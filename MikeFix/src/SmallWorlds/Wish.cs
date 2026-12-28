@@ -32,18 +32,28 @@ internal static class Wish
     public static (Aim aim, string id)? Read(string world) => Read(world, out _);
 
     /// <param name="begun">It was tried already, and the program was ended in the middle</param>
-    public static (Aim aim, string id)? Read(string world, out bool begun)
+    public static (Aim aim, string id)? Read(string world, out bool begun) => Read(world, out begun, out _);
+
+    /// <param name="why">Why it can't be read right now, although it is there. Then nobody knows what it says, and it has to stay</param>
+    public static (Aim aim, string id)? Read(string world, out bool begun, out string? why)
     {
         begun = false;
+        why = null;
         try
         {
             string file = SafeFiles.Real(world) + Name;
-            if (!File.Exists(file) || File.ReadAllText(file).Split('\n') is not [Title, var word, var id, var state, ..] || !Enum.TryParse(word, out Aim aim)) return null;
+            if (!File.Exists(file) || SafeFiles.ReadText(file).Replace("\r", "").Split('\n') is not [Title, var word, var id, var state, ..] || !Enum.TryParse(word, out Aim aim)) return null;
             begun = state == Begun;
             return (aim, id);
         }
+        // Taken away in this moment.
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            why = e.Message;
             return null;
         }
     }

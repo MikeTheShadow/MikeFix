@@ -30,10 +30,15 @@ internal static class Converting
         // The last exchange of files was cut off, by the wish or by the program for outside. Nobody may play before that is finished.
         if (!File.Exists(path + Exchange.Note) && !Wish.Exists(path)) return null;
         var seen = Look(path);
-        var (cutOff, _, wish, begun, _) = seen;
+        var (cutOff, _, wish, begun, _, _) = seen;
+        if (!cutOff && wish == null && seen.WhyNotRead is { } unread)
+        {
+            tell($"{name}{Wish.Name} beside the world can't be read right now: {unread}. The world is as it was. If it was to be changed, that is tried again at the next start");
+            return null;
+        }
         if (!cutOff && (wish == null || wish.Value.id != id))
         {
-            Remove(path, log);
+            RemoveAlone(path, seen, log);
             return null;
         }
         // It waits until small worlds are switched on again, or somebody takes it back.
@@ -49,21 +54,21 @@ internal static class Converting
         if (not != null)
         {
             if (cutOff) return $"{name} is not finished, and can't be finished from here: {not}. Please read {Path.GetFileName(Exchange.NoteOf(path))} beside the world";
-            Remove(path, log);
+            RemoveAlone(path, seen, log);
             tell($"The world was not made {aim}, and is as it was: {not}");
             return null;
         }
         bool isSmall = WorldCheck.IsSmall(connection);
         if (!cutOff && isSmall == (wish!.Value.aim == Aim.Small))
         {
-            Remove(path, log);
+            RemoveAlone(path, seen, log);
             // The last start got as far as that, or the program for outside has finished it.
             if (begun) tell($"The world is {(isSmall ? "small" : "a normal one")} now. The old one is still beside it, if nobody has deleted it. /smallworld names it");
             return null;
         }
         if (!cutOff && !begun && wish!.Value.aim == Aim.Small && whyNotSmall != null)
         {
-            Remove(path, log);
+            RemoveAlone(path, seen, log);
             tell($"The world was not made smaller, and is as it was: {whyNotSmall}");
             return null;
         }
@@ -97,6 +102,8 @@ internal static class Converting
             place.SetValue(database, new RefusedConnection("The world is being changed"));
             if (isSmall) WorldCheck.NoFoldingOnClose(connection);
             theirs.Dispose();
+            // It keeps statements that nobody closes. As long as it is there, the connection finds them all.
+            GC.KeepAlive(theirs);
             try
             {
                 if (cutOff) text = Finish(path, ref again);
@@ -112,7 +119,7 @@ internal static class Converting
             catch (Exception e)
             {
                 log.Error("The world was not made {0}: {1}", aim, e);
-                text = $"The world was not made {aim}, and is as it was: {e.Message}";
+                text = File.Exists(path + Exchange.Note) ? $"The world was not made {aim}: {e.Message}" : $"The world was not made {aim}, and is as it was: {e.Message}";
             }
         }
         if (text != null)
@@ -127,7 +134,11 @@ internal static class Converting
         {
             string? error = null;
             // With the name it had, also if that is a link.
-            if (!database.OpenConnection(file, 2, out error, requireWriteAccess: true, corruptionProtection, doIntegrityCheck: false)) return $"{name} could not be opened again: {error}";
+            bool opened = database.OpenConnection(file, 2, out error, requireWriteAccess: true, corruptionProtection, doIntegrityCheck: false);
+            // Before anything else can go wrong: whoever closes it now, the log of a small world is folded by nobody but the store.
+            if (place.GetValue(database) is SQLiteDbConnectionv2 its && AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(its) is SqliteConnection { State: System.Data.ConnectionState.Open } anew
+                && IsSmallOrUnknown(anew)) WorldCheck.NoFoldingOnClose(anew);
+            if (!opened) return $"{name} could not be opened again: {error}";
             database.UpgradeToWriteAccess();
             return null;
         }
@@ -138,22 +149,29 @@ internal static class Converting
         }
     }
 
+    static bool IsSmallOrUnknown(SqliteConnection connection)
+    {
+        try { return WorldCheck.IsSmall(connection); }
+        catch (SqliteException) { return true; }
+    }
+
     /// <summary>All that decides what is done with a world. Two looks are equal if nobody was at it in between.</summary>
     /// <param name="Wished">If there is a wish at all, also one that nobody can read</param>
+    /// <param name="WhyNotRead">Why the wish can't be read right now, if that is so</param>
     /// <param name="IsSmall">What the file by itself is. Null if that can't be told, as in the middle of an exchange</param>
-    internal readonly record struct Seen(bool CutOff, bool Wished, (Aim aim, string id)? Wish, bool Begun, bool? IsSmall);
+    internal readonly record struct Seen(bool CutOff, bool Wished, (Aim aim, string id)? Wish, bool Begun, bool? IsSmall, string? WhyNotRead);
 
     internal static Seen Look(string path)
     {
         bool cutOff = File.Exists(path + Exchange.Note), wished = Wish.Exists(path);
-        var wish = Wish.Read(path, out bool begun);
+        var wish = Wish.Read(path, out bool begun, out string? why);
         bool? isSmall = null;
         try
         {
             if (!cutOff) isSmall = WorldCheck.IsSmallWithoutLog(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { }
-        return new(cutOff, wished, wish, begun, isSmall);
+        return new(cutOff, wished, wish, begun, isSmall, why);
     }
 
     /// <summary>The last start was ended in the middle, before the world itself was touched. The new file is no use any more, and may take a lot of room.</summary>
@@ -210,6 +228,17 @@ internal static class Converting
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>Before the lock is held. If somebody else has it, or has changed the wish since, it isn't ours any more.</summary>
+    static void RemoveAlone(string path, Seen seen, ILogger log)
+    {
+        try
+        {
+            using var alone = Exchange.Alone(path);
+            if (Look(path) == seen) Remove(path, log);
+        }
+        catch (IOException e) { log.Notification("{0} stays for now: {1}", path + Wish.Name, e.Message); }
     }
 
     static void Remove(string path, ILogger log)

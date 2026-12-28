@@ -30,8 +30,20 @@ public sealed class SmallWorldCleanupTests : IDisposable
         string file = World + end;
         using var old = SmallWorldFiles.Connect(file);
         SmallWorldFiles.Run(old, "create table gamedata(savegameid integer primary key, data blob)");
-        SmallWorldFiles.Run(old, "insert into gamedata values(1,$1)", new byte[] { 10, 3, 1, 2, 3, 18, (byte)id.Length }.Concat(Encoding.UTF8.GetBytes(id)).Concat(new byte[size]).ToArray());
+        SmallWorldFiles.Run(old, "insert into gamedata values(1,$1)", Bytes());
         return file;
+
+        byte[] Bytes()
+        {
+            var game = new MikeFix.SmallWorlds.Packed.ByteWriter();
+            foreach (var part in new[] { [1, 2, 3], Encoding.UTF8.GetBytes(id), new byte[size] })
+            {
+                game.U8(18);
+                game.Varint((ulong)part.Length);
+                game.Raw(part);
+            }
+            return game.Span.ToArray();
+        }
     }
 
     OldWorlds Olds(Func<Result>? check = null, string id = Id) => new(World, id, () =>
@@ -157,7 +169,9 @@ public sealed class SmallWorldCleanupTests : IDisposable
     {
         File.WriteAllBytes(World, [1]);
         MakeOld(".before-mikefix-1");
-        Olds(id: "").Cleanup("confirm", told.Add);
+        var olds = Olds(id: "");
+        olds.Cleanup("confirm", told.Add);
+        olds.Running.Wait();
         Assert.True(File.Exists(World + ".before-mikefix-1"));
         Assert.Equal(0, checks);
     }
@@ -278,5 +292,80 @@ public sealed class SmallWorldCleanupTests : IDisposable
         SmallWorldFiles.Run(plain, "create table gamedata(savegameid integer primary key, data blob)");
         SmallWorldFiles.Run(plain, "create table playerdata(playerid integer primary key, data blob)");
         Assert.Equal(Verdict.Unavailable, OldWorlds.CheckNormal(World, () => false).Verdict);
+    }
+
+    /// <summary>A short number could be anywhere in the bytes of another world.</summary>
+    [Fact]
+    public void Only_the_whole_number_of_a_world_counts()
+    {
+        File.WriteAllBytes(World, [1]);
+        MakeOld(".before-mikefix-1", id: "x" + Id);
+        MakeOld(".before-mikefix-2", id: Id + "x");
+        var olds = Olds();
+        olds.Cleanup("confirm", told.Add);
+        olds.Running.Wait();
+        Assert.Equal(0, checks);
+        Assert.Equal(["world.vcdbs", "world.vcdbs.before-mikefix-1", "world.vcdbs.before-mikefix-2"], Names());
+    }
+
+    /// <summary>The check only knows the world as it was when it began. If saving has broken since then, the old copy may be needed.</summary>
+    [Fact]
+    public void Trouble_that_comes_while_the_world_is_checked_keeps_the_old_one()
+    {
+        using var small = OpenSmall(out var store);
+        MakeOld(".before-mikefix-1");
+        using var other = SmallWorldFiles.Connect(World);
+        small.Checked = () =>
+        {
+            SmallWorldFiles.Run(other, "begin immediate");
+            store.Save(RecordKind.MapRegion, [(77, SmallWorldFiles.Bytes(3, 4000))]);
+            Assert.True(store.Unsaved > 0);
+        };
+        Assert.Contains("Nothing was deleted", Confirmed(new OldWorlds(World, Id, small.CheckAll)));
+        Assert.True(File.Exists(World + ".before-mikefix-1"));
+        SmallWorldFiles.Run(other, "rollback");
+        store.Retry();
+        small.Checked = null;
+        told.Clear();
+        Confirmed(new OldWorlds(World, Id, small.CheckAll));
+        Assert.False(File.Exists(World + ".before-mikefix-1"));
+    }
+
+    /// <summary>The log can't be folded meanwhile, and would grow more than it has to.</summary>
+    [Fact]
+    public void Packing_rests_while_the_world_is_checked()
+    {
+        using var small = OpenSmall(out _);
+        bool? meanwhile = null;
+        small.Checked = () => meanwhile = small.MayPack;
+        Assert.True(small.MayPack);
+        small.CheckAll();
+        Assert.False(meanwhile);
+        Assert.True(small.MayPack);
+    }
+
+    [Fact]
+    public void The_end_of_the_session_waits_for_the_check_and_nothing_starts_after_it()
+    {
+        File.WriteAllBytes(World, [1]);
+        MakeOld(".before-mikefix-1");
+        OldWorlds? olds = null;
+        bool ended = false;
+        olds = Olds(() =>
+        {
+            while (!olds!.IsEnding) Thread.Sleep(5);
+            Thread.Sleep(50);
+            ended = true;
+            return sound;
+        });
+        olds.Cleanup("confirm", told.Add);
+        olds.End();
+        Assert.True(ended);
+        Assert.True(File.Exists(World + ".before-mikefix-1"));
+        olds.Cleanup("confirm", told.Add);
+        olds.Running.Wait();
+        Assert.True(File.Exists(World + ".before-mikefix-1"));
+        // Not even opened: on Windows that would be in the way of the next start.
+        Assert.Contains("closed", Assert.Single(OldWorlds.CheckNormal(files.At("missing"), () => true).Problems));
     }
 }

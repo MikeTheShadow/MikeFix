@@ -202,6 +202,10 @@ public class MikeFixConfig
     [Group(Group.LessWork)]
     public bool SmallWorlds = false;
 
+    /// <summary>On a Mac, small worlds have not been tested yet. Off: no world is made smaller there, and a small one stays closed, untouched.</summary>
+    [Group(Group.LessWork)]
+    public bool SmallWorldsOnMac = false;
+
     /// <summary>
     /// While a small world is open, keeps 64 MB beside it for the last saves, and tells players when the disk gets full. If it is full, that room is given up
     /// and the server stops. Off: saves wait in memory then, and the server stops after a minute.
@@ -227,7 +231,7 @@ public class MikeFixConfig
     /// Makes a checked copy of an open small world every so often, on a thread of its own while the game goes on. Worlds in the format of the game are left to the game.
     /// </summary>
     [Group(Group.UsesMoreCores)]
-    public bool SmallWorldBackups = false;
+    public bool SmallWorldBackups = true;
 
     /// <summary>Only if something has changed since the last one.</summary>
     [Group(Group.UsesMoreCores)]
@@ -235,11 +239,11 @@ public class MikeFixConfig
 
     /// <summary>So many of the newest backups stay. The newest one always does.</summary>
     [Group(Group.UsesMoreCores)]
-    public int SmallWorldBackupKeepNewest = 2;
+    public int SmallWorldBackupKeepNewest = 1;
 
     /// <summary>Besides those, the last backup of each of so many days with backups stays.</summary>
     [Group(Group.UsesMoreCores)]
-    public int SmallWorldBackupKeepDays = 3;
+    public int SmallWorldBackupKeepDays = 0;
 
     /// <summary>Best on another disk, and another one for each server. Empty: the folder MikeFix in the game's own folder for backups.</summary>
     [Group(Group.UsesMoreCores)]

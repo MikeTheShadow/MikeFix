@@ -26,7 +26,13 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     Timer? upkeep;
     WorldPacker? packer;
     int busy;
-    volatile bool toldNoBackup, closing;
+    volatile bool toldNoBackup, closing, checking;
+
+    /// <summary>Not while all of the world is read: the log can't be folded then, and would only grow.</summary>
+    internal bool MayPack => !closing && !checking;
+
+    /// <summary>For tests: all is read, and nothing is said about it yet.</summary>
+    internal Action? Checked;
 
     /// <summary>What is free on the disk of a folder.</summary>
     internal System.Func<string, long?> Free = SafeFiles.FreeSpace;
@@ -64,7 +70,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     {
         if (!config.SmallWorldPackInBackground) return;
         string folder = Path.GetDirectoryName(store.Path)!;
-        packer = new(store, isLoaded, isRegionLoaded, text => log.Notification("The small world: {0}", text)) { MayWork = () => !closing && Free(folder) is null or >= LeastRoom };
+        packer = new(store, isLoaded, isRegionLoaded, text => log.Notification("The small world: {0}", text)) { MayWork = () => MayPack && Free(folder) is null or >= LeastRoom };
         if (leastToLearn is { } least) packer.LeastToLearn = least;
         packer.Start();
     }
@@ -123,6 +129,13 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     public int? PassOf(ulong position)
     {
         if (store.Outline(Place(position)) is not { } record) return null;
+        try { return PassIn(record); }
+        // Something this short way doesn't know. The game knows how to read it.
+        catch (Packed.PackedDataException) { return (int)Vintagestory.Server.ServerMapChunk.FromBytes(record).CurrentIncompletePass; }
+    }
+
+    static int PassIn(byte[] record)
+    {
         var reader = new Packed.ByteReader(record);
         int pass = 0;
         while (!reader.AtEnd)
@@ -221,22 +234,36 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     }
 
     /// <summary>Reads and unpacks all of the world, while the game goes on. Given up when the world is closed. For another thread than the game's.</summary>
-    public Result CheckAll()
+    public Result CheckAll() => CheckAll(() => false);
+
+    /// <param name="stop">If it should be given up, besides that</param>
+    public Result CheckAll(System.Func<bool> stop)
     {
         const string ending = "the world is being closed";
+        checking = true;
         try
         {
-            if (closing) return new(Verdict.Unavailable, [ending]);
-            // What waits is in no file yet, so nobody could check it.
-            if (store.State != SmallWorlds.Trouble.None || store.Unsaved > 0) return new(Verdict.Unavailable, ["saves are waiting, or the world is damaged"]);
-            var result = store.Check(() => closing, deep: true);
+            if (closing || stop()) return new(Verdict.Unavailable, [ending]);
+            if (InTrouble() is { } before) return before;
+            var result = store.Check(() => closing || stop(), deep: true);
+            Checked?.Invoke();
             foreach (var problem in result.Problems) Quietly(() => log.Error("The world file: {0}", problem));
-            return closing ? new(Verdict.Unavailable, [ending]) : result;
+            if (closing || stop()) return new(Verdict.Unavailable, [ending]);
+            // It was read as it was at the beginning. What came since then counts as well.
+            return result.Verdict == Verdict.Sound && InTrouble() is { } since ? since : result;
         }
         catch (ObjectDisposedException)
         {
             return new(Verdict.Unavailable, [ending]);
         }
+        finally
+        {
+            checking = false;
+        }
+
+        // What waits is in no file yet, so nobody could check it.
+        Result? InTrouble() => store.State is SmallWorlds.Trouble.Damaged or SmallWorlds.Trouble.Stopped ? new(Verdict.Damaged, ["the world file was found damaged while playing"])
+            : store.State != SmallWorlds.Trouble.None || store.Unsaved > 0 ? new(Verdict.Unavailable, ["not everything can be saved right now"]) : null;
     }
 
     /// <summary>The game says "Backup complete!" whatever happens, and an exception here would end it. So a failure is told right after that.</summary>
