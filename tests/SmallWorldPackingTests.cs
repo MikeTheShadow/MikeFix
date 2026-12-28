@@ -310,6 +310,36 @@ public sealed class SmallWorldPackingTests : IDisposable
         }
     }
 
+    /// <summary>If a column can't be unpacked, all tables are thrown away and read again, maybe while another thread is using them. That must not end the game.</summary>
+    [Fact]
+    public void Tables_that_are_thrown_away_meanwhile_do_no_harm()
+    {
+        var one = PackedSamples.Column(1, SampleKind.Ordinary, 1);
+        using var learning = new ColumnLearning();
+        for (int seed = 0; seed < 20; seed++)
+        {
+            var (map, chunks) = PackedSamples.Column(seed, SampleKind.Ordinary, 1);
+            learning.Add(map, chunks);
+        }
+        byte[] saved;
+        using (var made = learning.Build(7, 1, System.Threading.CancellationToken.None)) saved = made.Save();
+        for (int round = 0; round < 20; round++)
+        {
+            using var format = new ColumnFormat();
+            var tables = ColumnTables.Load(7, saved);
+            Assert.NotNull(tables.Dictionary);
+            byte[] packed = format.Pack(one.mapChunk, one.chunks, tables)!;
+            using var ahead = new UnpackAhead(4);
+            for (int i = 0; i < 60; i++) ahead.Add(i, packed, tables, 100);
+            tables.Dispose();
+            ahead.WaitForAll();
+            for (int i = 0; i < 60; i++)
+            {
+                if (ahead.Take(i, packed) is { } land) Assert.Equal(one.mapChunk, land.mapChunk);
+            }
+        }
+    }
+
     [Fact]
     public void An_error_while_unpacking_ahead_costs_nothing_but_time()
     {
