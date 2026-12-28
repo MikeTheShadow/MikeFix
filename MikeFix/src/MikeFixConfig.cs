@@ -209,6 +209,13 @@ public class MikeFixConfig
     public bool SmallWorldWatchDisk = true;
 
     /// <summary>
+    /// Packs land that isn't in use while a small world is open, on a thread of its own. Off: what is saved from then on stays as large as the game makes it, until this is on again. What is
+    /// packed already stays packed.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SmallWorldPackInBackground = true;
+
+    /// <summary>
     /// Makes a checked copy of an open small world every so often, on a thread of its own while the game goes on. Worlds in the format of the game are left to the game.
     /// </summary>
     [Group(Group.UsesMoreCores)]

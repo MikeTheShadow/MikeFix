@@ -323,6 +323,39 @@ public sealed class SmallWorldConnectionTests : IDisposable
     }
 
     [Fact]
+    public void Land_is_packed_in_the_background_unless_the_player_has_switched_that_off()
+    {
+        Assert.True(new MikeFixConfig().SmallWorldPackInBackground);
+        string file = files.At("small");
+        using (var store = WorldStore.CreateNew(file))
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                var (map, chunks) = PackedSamples.Column(i, SampleKind.Ordinary, 2);
+                store.Save(RecordKind.Chunk, chunks.Select((chunk, y) => (WorldLayout.At(100 + i, y), (byte[]?)chunk)).ToList());
+                store.Save(RecordKind.MapChunk, [(100 + i, map)]);
+            }
+            store.Close();
+        }
+        Assert.Equal(24, Fresh(false, null));
+        // Not enough room: the last saves need it more.
+        Assert.Equal(24, Fresh(true, 100L << 20));
+        Assert.Equal(0, Fresh(true, null));
+
+        long Fresh(bool pack, long? free)
+        {
+            var store = WorldStore.Open(file);
+            using (var small = new SmallWorldConnection(store, log, (_, _) => { }) { Free = _ => free })
+            {
+                small.PackInBackground(new MikeFixConfig { SmallWorldPackInBackground = pack }, _ => false, _ => false, 10);
+                for (var time = System.Diagnostics.Stopwatch.StartNew(); time.ElapsedMilliseconds < (pack && free == null ? 20_000 : 500) && store.FreshColumns().Count > 0;) System.Threading.Thread.Sleep(20);
+            }
+            using var world = SmallWorldFiles.Connect(file);
+            return (long)SmallWorldFiles.Run(world, "select count(*) from mf_chunk")!;
+        }
+    }
+
+    [Fact]
     public void Backups_are_only_made_if_the_player_wants_them()
     {
         using var store = WorldStore.Open(files.Make("world"));

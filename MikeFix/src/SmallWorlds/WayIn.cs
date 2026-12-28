@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds.Packed;
 
 namespace MikeFix.SmallWorlds;
 
@@ -37,8 +38,7 @@ internal static class WayIn
             Directory.CreateDirectory(folder);
             string theirs = Path.GetDirectoryName(typeof(SqliteConnection).Assembly.Location)!, game = Path.Combine(AppContext.BaseDirectory, "Lib");
             // The world is open, so this one is loaded, wherever it was found.
-            using var process = Process.GetCurrentProcess();
-            string? loaded = process.Modules.Cast<ProcessModule>().FirstOrDefault(module => module.ModuleName.Equals(Native, StringComparison.OrdinalIgnoreCase))?.FileName;
+            string? loaded = LoadedAs(Native);
             Copy(typeof(WayIn).Assembly.Location, Path.Combine(folder, Program));
             foreach (var name in managed.Append(Native))
             {
@@ -46,6 +46,9 @@ internal static class WayIn
                 found ??= new[] { theirs, game, AppContext.BaseDirectory }.Select(place => Path.Combine(place, name)).FirstOrDefault(File.Exists);
                 Copy(found ?? throw new FileNotFoundException($"{name} was not found in {theirs}"), Path.Combine(folder, name));
             }
+            // Loads it, if nobody has yet. Without it, packed land can't be opened.
+            _ = ZstdLibrary.MostPacked;
+            Copy(ZstdLibrary.Place ?? LoadedAs("libzstd") ?? throw new FileNotFoundException($"{ZstdLibrary.Name} was not found"), Path.Combine(folder, ZstdLibrary.Name));
             Write(Path.Combine(folder, Path.ChangeExtension(Program, ".runtimeconfig.json")),
                 """{ "runtimeOptions": { "tfm": "net10.0", "rollForward": "LatestMajor", "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" } } }""");
             string starter = Path.Combine(folder, Starter), known = Path.Combine(folder, Known);
@@ -60,6 +63,12 @@ internal static class WayIn
             warn($"The program for the outside could not be put into {folder}: {e.Message}");
             return null;
         }
+    }
+
+    static string? LoadedAs(string name)
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.Modules.Cast<ProcessModule>().FirstOrDefault(module => module.ModuleName.StartsWith(name, StringComparison.OrdinalIgnoreCase))?.FileName;
     }
 
     /// <summary>

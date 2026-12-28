@@ -212,6 +212,43 @@ public sealed class SmallWorldMenuTests : IDisposable
         Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(world).Verdict);
     }
 
+    /// <summary>What unpacks land is a library of the game as well.</summary>
+    [Fact]
+    public void Packed_land_is_unpacked_without_game_and_mod()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using (var store = WorldStore.Open(world))
+        {
+            // Long ago for the packer.
+            var kept = PackedSamples.Column(1, SampleKind.Ordinary, 2);
+            for (int i = 0; i < 12; i++)
+            {
+                store.Save(RecordKind.Chunk, kept.chunks.Select((chunk, y) => (WorldLayout.At(9000 + i, y), (byte[]?)chunk)).ToList());
+                store.Save(RecordKind.MapChunk, [(9000 + i, kept.mapChunk)]);
+            }
+            store.Close();
+        }
+        using (var store = WorldStore.Open(world))
+        {
+            using var packer = new WorldPacker(store, _ => false, _ => false, _ => { }) { LeastToLearn = 10 };
+            while (packer.Step()) { }
+            Assert.True(store.Close());
+        }
+        string starter = WayIn.Make(program, world, warnings.Add)!;
+        Assert.Equal([], warnings);
+        var start = new ProcessStartInfo("/bin/sh") { WorkingDirectory = "/", RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in new[] { starter, "check", world }) start.ArgumentList.Add(argument);
+        start.Environment.Clear();
+        start.Environment["PATH"] = "/usr/bin:/bin";
+        // A name for the folder of the libraries in which there is nothing.
+        start.Environment["LD_LIBRARY_PATH"] = files.At("nobody");
+        using var process = Process.Start(start)!;
+        string text = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+        Assert.True(process.WaitForExit(30_000));
+        Assert.True(process.ExitCode == 0, text);
+        Assert.True(File.Exists(Path.Combine(program, "libzstd.so")) || OperatingSystem.IsMacOS());
+    }
+
     [Fact]
     public void The_folder_is_only_written_when_something_is_new()
     {

@@ -24,6 +24,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     readonly Backups? backups;
     readonly DiskRoom? room;
     Timer? upkeep;
+    WorldPacker? packer;
     int busy;
     volatile bool toldNoBackup, closing;
 
@@ -53,6 +54,21 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     /// <summary>From now on, waiting saves are tried again and a long log is folded, in the background.</summary>
     public void StartUpkeep() => upkeep = new Timer(_ => Upkeep(), null, UpkeepEveryMs, UpkeepEveryMs);
 
+    /// <summary>Below that, the room is kept for what the game saves. A step of packing needs some before it gives more back.</summary>
+    const long LeastRoom = 1L << 30;
+
+    /// <summary>From now on, land is packed in the background, if the player hasn't switched that off.</summary>
+    /// <param name="isLoaded">If the game has a column in memory. Asked on another thread</param>
+    /// <param name="leastToLearn">For tests</param>
+    public void PackInBackground(MikeFixConfig config, System.Func<long, bool> isLoaded, System.Func<long, bool> isRegionLoaded, int? leastToLearn = null)
+    {
+        if (!config.SmallWorldPackInBackground) return;
+        string folder = Path.GetDirectoryName(store.Path)!;
+        packer = new(store, isLoaded, isRegionLoaded, text => log.Notification("The small world: {0}", text)) { MayWork = () => !closing && Free(folder) is null or >= LeastRoom };
+        if (leastToLearn is { } least) packer.LeastToLearn = least;
+        packer.Start();
+    }
+
     public void Upkeep()
     {
         // Folding can take longer than the pause between two calls.
@@ -81,6 +97,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     {
         closing = true;
         upkeep?.Dispose();
+        packer?.Dispose();
         backups?.Stop();
         // Room for the last saves.
         room?.Dispose();

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -48,6 +49,16 @@ internal static class SmallWorldStart
         if (small == null) return;
         small.Trouble += (trouble, why) => OnTrouble(api, server, log, Tell, trouble, why);
         small.StartUpkeep();
+        // What is loaded will be saved again, and would have to be packed again.
+        if (AccessTools.Field(typeof(ServerMain), "loadedMapChunks")?.GetValue(server) is ConcurrentDictionary<long, ServerMapChunk> columns
+            && AccessTools.Field(typeof(ServerMain), "loadedMapRegions")?.GetValue(server) is ConcurrentDictionary<long, ServerMapRegion> regions)
+        {
+            small.PackInBackground(MF.Config, column => columns.ContainsKey(server.WorldMap.MapChunkIndex2D(X(column), Z(column))), region => regions.ContainsKey(server.WorldMap.MapRegionIndex2D(X(region), Z(region))));
+        }
+        else log.Warning("This version of the game keeps what is loaded elsewhere. New land in the small world is not packed");
+
+        static int X(long position) => (int)(position & 0x3FFFFF);
+        static int Z(long position) => (int)(position >> 27 & 0x3FFFFF);
 
         void Little(string text)
         {

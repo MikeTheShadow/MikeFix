@@ -20,7 +20,7 @@ internal sealed record Report(string World, Result Whole, Result? Alone)
         if (!File.Exists(world)) return new(world, new(Verdict.Unavailable, [$"There is no file {world}"]), null);
         // SQLite would undo that step as soon as it reads the world.
         if (Size(world + "-journal") > 0) return new(world, new(Verdict.Unavailable, [$"{name}-journal is beside it, so a step was cut off while the world itself was being changed. The game undoes that step when it opens the world"]), null);
-        var whole = WorldCheck.Check(world);
+        var whole = WorldCheck.Check(world, deep: true);
         bool more = Size(world + "-wal") > 0 && whole.Verdict is Verdict.Damaged or Verdict.BadLog or Verdict.DamagedLog;
         return new(world, whole, more ? WorldCheck.CheckWithoutLog(world) : null);
     }

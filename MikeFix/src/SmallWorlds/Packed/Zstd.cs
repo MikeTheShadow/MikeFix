@@ -27,6 +27,12 @@ internal static class ZstdLibrary
 
     static readonly nint library = Find();
 
+    /// <summary>Where it was found. Null if the system knows it only by its name.</summary>
+    public static string? Place { get; private set; }
+
+    /// <summary>What it is called beside a program of ours.</summary>
+    public static string Name => OperatingSystem.IsWindows() ? "libzstd.dll" : OperatingSystem.IsMacOS() ? "libzstd.dylib" : "libzstd.so";
+
     public static readonly Make NewPacker = Get<Make>("ZSTD_createCCtx"), NewUnpacker = Get<Make>("ZSTD_createDCtx");
     public static readonly Free FreePacker = Get<Free>("ZSTD_freeCCtx"), FreeUnpacker = Get<Free>("ZSTD_freeDCtx"),
         FreePackingDictionary = Get<Free>("ZSTD_freeCDict"), FreeUnpackingDictionary = Get<Free>("ZSTD_freeDDict");
@@ -47,13 +53,15 @@ internal static class ZstdLibrary
     /// <summary>In the game's folder first. For the program outside, it lies beside this file. A Linux version of the game may come without it.</summary>
     static nint Find()
     {
-        string file = OperatingSystem.IsWindows() ? "libzstd.dll" : OperatingSystem.IsMacOS() ? "libzstd.dylib" : "libzstd.so";
+        string file = Name;
         string? game = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == "VintagestoryLib")?.Location is { Length: > 0 } place ? Path.GetDirectoryName(place) : null;
         string?[] folders = [game, AppContext.BaseDirectory, Path.GetDirectoryName(typeof(Microsoft.Data.Sqlite.SqliteConnection).Assembly.Location), Environment.GetEnvironmentVariable("VINTAGE_STORY")];
         foreach (var folder in folders.Where(folder => !string.IsNullOrEmpty(folder)))
         foreach (var path in new[] { Path.Combine(folder!, "Lib", file), Path.Combine(folder!, file) })
         {
-            if (File.Exists(path) && NativeLibrary.TryLoad(Path.GetFullPath(path), out nint found)) return found;
+            if (!File.Exists(path) || !NativeLibrary.TryLoad(Path.GetFullPath(path), out nint found)) continue;
+            Place = Path.GetFullPath(path);
+            return found;
         }
         return NativeLibrary.TryLoad(OperatingSystem.IsLinux() ? file + ".1" : file, out nint other) ? other : throw new DllNotFoundException($"{file} was not found. It belongs to Vintage Story");
     }
