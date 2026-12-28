@@ -94,7 +94,7 @@ internal static class WorldCheck
     public static bool IsDamage(Exception e) =>
         e is SqliteException { SqliteErrorCode: raw.SQLITE_CORRUPT or raw.SQLITE_NOTADB } or SqliteException { SqliteExtendedErrorCode: raw.SQLITE_IOERR_SHORT_READ };
 
-    public static bool IsUnavailable(Exception e) => !IsDamage(e) && e is IOException or UnauthorizedAccessException or SqliteException
+    public static bool IsUnavailable(Exception e) => IsMissingLibrary(e) || !IsDamage(e) && e is IOException or UnauthorizedAccessException or SqliteException
     {
         SqliteErrorCode: raw.SQLITE_PERM or raw.SQLITE_ABORT or raw.SQLITE_INTERRUPT or raw.SQLITE_PROTOCOL or raw.SQLITE_NOLFS or raw.SQLITE_BUSY or raw.SQLITE_LOCKED or raw.SQLITE_NOMEM or raw.SQLITE_READONLY or raw.SQLITE_IOERR or raw.SQLITE_FULL
             or raw.SQLITE_CANTOPEN or raw.SQLITE_AUTH
@@ -158,7 +158,10 @@ internal static class WorldCheck
 
     static long Length(string file) => new FileInfo(file) is { Exists: true } info ? info.Length : 0;
 
-    static Result Failed(Exception e) => new(IsUnavailable(e) ? Verdict.Unavailable : Verdict.Damaged, [e.Message]);
+    internal static Result Failed(Exception e) => new(IsUnavailable(e) ? Verdict.Unavailable : Verdict.Damaged, [IsMissingLibrary(e) ? e.GetBaseException().Message : e.Message]);
+
+    /// <summary>SQLite and zstd come from the game. Without them, nothing can be said about any world.</summary>
+    static bool IsMissingLibrary(Exception e) => e.GetBaseException() is DllNotFoundException or BadImageFormatException;
 
     public static Result Check(SqliteConnection connection, bool deep = false)
     {

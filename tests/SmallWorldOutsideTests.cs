@@ -11,7 +11,7 @@ using Xunit;
 namespace MikeFix.Tests;
 
 /// <summary>
-/// The mod's own file as a program, each time in a new process and in a folder with nothing else in it. All it gets of the game are the files of SQLite.
+/// The mod's own file as a program, each time in a new process and in a folder with nothing else in it. All it gets of the game are the files of SQLite and zstd.
 /// </summary>
 public sealed class SmallWorldOutsideTests : IDisposable
 {
@@ -25,7 +25,7 @@ public sealed class SmallWorldOutsideTests : IDisposable
         string own = Path.GetDirectoryName(typeof(WorldCheck).Assembly.Location)!, lib = Directory.CreateDirectory(Path.Combine(game, "Lib")).FullName;
         foreach (var name in new[] { "MikeFix.dll", "MikeFix.runtimeconfig.json" }) File.Copy(Path.Combine(own, name), Path.Combine(program, name));
         string theirs = Path.Combine(Environment.GetEnvironmentVariable("VINTAGE_STORY") ?? "/opt/vintagestory", "Lib");
-        foreach (var file in Directory.GetFiles(theirs).Where(file => file.Contains("sqlite", StringComparison.OrdinalIgnoreCase))) File.Copy(file, Path.Combine(lib, Path.GetFileName(file)));
+        foreach (var file in Directory.GetFiles(theirs).Where(file => file.Contains("sqlite", StringComparison.OrdinalIgnoreCase) || file.Contains("zstd", StringComparison.OrdinalIgnoreCase))) File.Copy(file, Path.Combine(lib, Path.GetFileName(file)));
     }
 
     public void Dispose() => files.Dispose();
@@ -51,7 +51,7 @@ public sealed class SmallWorldOutsideTests : IDisposable
 
     /// <summary>Everything beside the world, but not the empty files that SQLite makes for reading.</summary>
     string[] State() => [.. Directory.GetFiles(files.Folder).Where(file => new FileInfo(file).Length > 0 && !file.EndsWith("-shm")).Order()
-        .Select(file => Path.GetFileName(file) + " " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))))];
+        .Select(file => Path.GetFileName(file) + " " + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SmallWorldFiles.Read(file))))];
 
     [Fact]
     public void A_sound_world_is_called_sound_without_the_game()
@@ -224,7 +224,7 @@ public sealed class SmallWorldOutsideTests : IDisposable
         world = files.At("second.vcdbs");
         File.Copy(files.At("backup.vcdbs"), world);
         using (var store = WorldStore.Open(world)) for (int i = 0; i < 3; i++) store.Save(RecordKind.Chunk, [(77, [(byte)i]), (80 + i, SmallWorldFiles.Bytes(i, 9000))]);
-        byte[] log = File.ReadAllBytes(world + "-wal");
+        byte[] log = SmallWorldFiles.Read(world + "-wal");
         SmallWorldFiles.Flip(world + "-wal", 32 + 24 + 500);
         (code, text) = Run("yes\n", "without-rest", world);
         Assert.True(code == 0, text);
@@ -282,7 +282,7 @@ public sealed class SmallWorldOutsideTests : IDisposable
         int step = 0;
         Assert.Throws<InvalidOperationException>(() => Exchange.Put(world, "before-restore", () =>
         {
-            if (File.ReadAllBytes(world).Length == 64 && step++ == 1) throw new InvalidOperationException();
+            if (SmallWorldFiles.Read(world).Length == 64 && step++ == 1) throw new InvalidOperationException();
         }));
         var before = State();
         var (code, text) = Run(null, "check", world);

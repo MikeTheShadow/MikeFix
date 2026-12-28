@@ -31,7 +31,7 @@ public sealed class SmallWorldRoomTests : IDisposable
             room.Tick();
             Assert.Equal(2 * MB, new FileInfo(Reserve).Length);
             // A disk that packs its files would give back nothing for zeros.
-            Assert.True(File.ReadAllBytes(Reserve).Distinct().Count() > 200);
+            Assert.True(SmallWorldFiles.Read(Reserve).Distinct().Count() > 200);
         }
         Assert.Empty(Directory.GetFiles(files.Folder));
     }
@@ -132,7 +132,7 @@ public sealed class SmallWorldRoomTests : IDisposable
         File.WriteAllBytes(Reserve, new byte[2 * MB]);
         using var room = Make();
         room.Tick();
-        var blocks = File.ReadAllBytes(Reserve).Chunk(4096).Select(Convert.ToHexString).ToList();
+        var blocks = SmallWorldFiles.Read(Reserve).Chunk(4096).Select(Convert.ToHexString).ToList();
         Assert.Equal(512, blocks.Count);
         Assert.Equal(512, blocks.Distinct().Count());
     }

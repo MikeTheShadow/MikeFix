@@ -246,7 +246,12 @@ internal static class Exchange
     /// <param name="known">What has been copied</param>
     static void PutStub(string world, Held? held, State known, Action? before)
     {
-        if (File.Exists(world) && IsStub(world)) return;
+        if (File.Exists(world) && IsStub(world))
+        {
+            // SQLite opens the log beside it, even if the world is only a stub. On Windows, it couldn't be moved then.
+            if (OperatingSystem.IsWindows()) held?.Dispose();
+            return;
+        }
         before?.Invoke();
         // Useful, but no reason to stop.
         Try(() => File.WriteAllText(NoteOf(world), $"""
@@ -479,7 +484,13 @@ internal static class Exchange
         }
     }
 
-    static bool IsStub(string file) => Size(file) == stub.Length && File.ReadAllBytes(file).AsSpan().SequenceEqual(stub);
+    static bool IsStub(string file)
+    {
+        if (Size(file) != stub.Length) return false;
+        using var stream = SafeFiles.Reading(file);
+        var there = new byte[stub.Length];
+        return stream.ReadAtLeast(there, there.Length, throwOnEndOfStream: false) == there.Length && there.AsSpan().SequenceEqual(stub);
+    }
 
     /// <summary>If anything but the stub is there.</summary>
     static bool IsWorld(string file) => File.Exists(file) && !IsStub(file);

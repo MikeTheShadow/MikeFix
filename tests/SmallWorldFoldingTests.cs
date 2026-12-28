@@ -28,7 +28,7 @@ public sealed class SmallWorldFoldingTests : IDisposable
             Assert.True(store.Close());
         }
         Assert.Equal([world], Directory.GetFiles(files.Folder));
-        Assert.Equal([1, 1], File.ReadAllBytes(world)[18..20]);
+        Assert.Equal([1, 1], SmallWorldFiles.Read(world)[18..20]);
         using var again = WorldStore.Open(world);
         Assert.Equal(Bytes(1), again.Read(RecordKind.Chunk, 1));
     }
@@ -41,10 +41,10 @@ public sealed class SmallWorldFoldingTests : IDisposable
         byte[] before;
         using (var store = WorldStore.Open(world))
         {
-            before = File.ReadAllBytes(world);
+            before = SmallWorldFiles.Read(world);
             store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
         }
-        Assert.Equal(before, File.ReadAllBytes(world));
+        Assert.Equal(before, SmallWorldFiles.Read(world));
         using (var store = WorldStore.Open(world)) Assert.Equal(Bytes(1), store.Read(RecordKind.Chunk, 1));
     }
 
@@ -123,14 +123,14 @@ public sealed class SmallWorldFoldingTests : IDisposable
         byte[] before = [];
         using (var store = WorldStore.Open(world))
         {
-            before = File.ReadAllBytes(world);
+            before = SmallWorldFiles.Read(world);
             using (var other = WorldCheck.Open(world, Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
             Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.Chunk, 0));
             store.Save(RecordKind.Chunk, [(1, Bytes(1))]);
             Assert.False(store.Fold());
             Assert.False(store.Close());
         }
-        Assert.Equal(before, File.ReadAllBytes(world));
+        Assert.Equal(before, SmallWorldFiles.Read(world));
         using var after = SmallWorldFiles.Connect(world);
         Assert.Equal(Bytes(1), SmallWorldFiles.Run(after, "select data from mf_chunk where position=1"));
     }
@@ -244,14 +244,14 @@ public sealed class SmallWorldFoldingTests : IDisposable
         string world = files.Make("world"), copy = files.At("copy");
         using var store = WorldStore.Open(world);
         store.CopyTo(copy);
-        byte[] before = File.ReadAllBytes(copy);
+        byte[] before = SmallWorldFiles.Read(copy);
 
         Assert.ThrowsAny<IOException>(() => store.CopyTo(files.At("missing/copy")));
         Assert.ThrowsAny<IOException>(() => store.CopyTo(world));
         // Damage nobody has read yet.
         using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
         Assert.Throws<WorldDamagedException>(() => store.CopyTo(copy));
-        Assert.Equal(before, File.ReadAllBytes(copy));
+        Assert.Equal(before, SmallWorldFiles.Read(copy));
         Assert.Empty(Directory.GetFiles(files.Folder, "*" + SafeFiles.Unfinished + "*"));
     }
 

@@ -19,6 +19,17 @@ public sealed class SmallWorldCheckTests : IDisposable
         foreach (var sql in statements) SmallWorldFiles.Run(connection, sql);
     }
 
+    /// <summary>zstd belongs to the game. If it is missing, nothing is known about the world, and nobody should put a backup in its place.</summary>
+    [Fact]
+    public void A_missing_library_is_not_damage()
+    {
+        var error = new TypeInitializationException("ZstdLibrary", new System.Reflection.TargetInvocationException(new DllNotFoundException("libzstd was not found")));
+        var result = WorldCheck.Failed(error);
+        Assert.Equal(Verdict.Unavailable, result.Verdict);
+        Assert.Equal(["libzstd was not found"], result.Problems);
+        Assert.Equal(Verdict.Damaged, WorldCheck.Failed(new InvalidOperationException()).Verdict);
+    }
+
     [Fact]
     public void A_fresh_world_is_sound()
     {
@@ -36,6 +47,8 @@ public sealed class SmallWorldCheckTests : IDisposable
     [InlineData("it's")]
     public void It_opens_from_any_folder(string name)
     {
+        // Not a name there.
+        if (OperatingSystem.IsWindows() && name.Contains('?')) return;
         Directory.CreateDirectory(files.At(name));
         string world = files.Make(name + "/world");
         Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
@@ -144,10 +157,10 @@ public sealed class SmallWorldCheckTests : IDisposable
     {
         string world = files.Make("world");
         PutForeignLogBeside(world);
-        byte[] main = File.ReadAllBytes(world), log = File.ReadAllBytes(world + "-wal");
+        byte[] main = SmallWorldFiles.Read(world), log = SmallWorldFiles.Read(world + "-wal");
         Assert.Equal(Verdict.BadLog, WorldCheck.Check(world).Verdict);
-        Assert.Equal(main, File.ReadAllBytes(world));
-        Assert.Equal(log, File.ReadAllBytes(world + "-wal"));
+        Assert.Equal(main, SmallWorldFiles.Read(world));
+        Assert.Equal(log, SmallWorldFiles.Read(world + "-wal"));
     }
 
     void PutForeignLogBeside(string world)
@@ -289,7 +302,7 @@ public sealed class SmallWorldCheckTests : IDisposable
             File.Copy(world, copy);
             File.Copy(world + "-journal", copy + "-journal");
         }
-        Assert.NotEqual(File.ReadAllBytes(world), File.ReadAllBytes(copy));
+        Assert.NotEqual(SmallWorldFiles.Read(world), SmallWorldFiles.Read(copy));
         Assert.Equal(Verdict.Sound, WorldCheck.Check(copy).Verdict);
     }
 
@@ -297,7 +310,7 @@ public sealed class SmallWorldCheckTests : IDisposable
     public void A_file_full_of_garbage_is_damaged()
     {
         string world = files.Make("world");
-        byte[] bytes = File.ReadAllBytes(world);
+        byte[] bytes = SmallWorldFiles.Read(world);
         SmallWorldFiles.Bytes(1, bytes.Length - 4096).CopyTo(bytes, 4096);
         File.WriteAllBytes(world, bytes);
         Assert.Equal(Verdict.Damaged, WorldCheck.Check(world).Verdict);
@@ -308,7 +321,7 @@ public sealed class SmallWorldCheckTests : IDisposable
     public void Damage_anywhere_in_the_file_is_found()
     {
         string world = files.Make("world");
-        byte[] good = File.ReadAllBytes(world);
+        byte[] good = SmallWorldFiles.Read(world);
         var missed = Enumerable.Range(0, good.Length / 4096).AsParallel().Where(page =>
         {
             var bytes = (byte[])good.Clone();
@@ -331,11 +344,11 @@ public sealed class SmallWorldCheckTests : IDisposable
             File.Copy(world, copy);
             File.Copy(world + "-wal", copy + "-wal");
         }
-        byte[] main = File.ReadAllBytes(copy), log = File.ReadAllBytes(copy + "-wal");
+        byte[] main = SmallWorldFiles.Read(copy), log = SmallWorldFiles.Read(copy + "-wal");
         Assert.NotEmpty(log);
         Assert.Equal(Verdict.Sound, WorldCheck.Check(copy).Verdict);
         using (var connection = WorldCheck.Open(copy, SqliteOpenMode.ReadWrite)) SmallWorldFiles.Run(connection, "select 1 from mf_state");
-        Assert.Equal(main, File.ReadAllBytes(copy));
-        Assert.Equal(log, File.ReadAllBytes(copy + "-wal"));
+        Assert.Equal(main, SmallWorldFiles.Read(copy));
+        Assert.Equal(log, SmallWorldFiles.Read(copy + "-wal"));
     }
 }

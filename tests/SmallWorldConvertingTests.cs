@@ -102,10 +102,10 @@ public sealed class SmallWorldConvertingTests : IDisposable
     {
         MakePlain(columns, odd);
         var before = Content(World);
-        byte[] bytes = File.ReadAllBytes(World);
+        byte[] bytes = SmallWorldFiles.Read(World);
         var made = Ways.ToSmall(World);
         Assert.Equal(before.Count(line => !line.StartsWith("sqlite_sequence")), made);
-        Assert.Equal(bytes, File.ReadAllBytes(World));
+        Assert.Equal(bytes, SmallWorldFiles.Read(World));
         string old = Exchange.Put(World, "before-mikefix");
         Assert.Equal(before, Content(old));
         var result = WorldCheck.Check(World, deep: true);
@@ -156,10 +156,10 @@ public sealed class SmallWorldConvertingTests : IDisposable
     {
         MakePlain(3);
         using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, sql);
-        byte[] before = File.ReadAllBytes(World);
+        byte[] before = SmallWorldFiles.Read(World);
         Assert.Contains(why, Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
         Assert.Contains(why, Ways.WhyNotSmall(World));
-        Assert.Equal(before, File.ReadAllBytes(World));
+        Assert.Equal(before, SmallWorldFiles.Read(World));
         Assert.Equal(["world.vcdbs"], Beside());
     }
 
@@ -437,7 +437,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
     public void While_another_program_works_on_it_the_world_stays_closed()
     {
         MakePlain(3);
-        byte[] before = File.ReadAllBytes(World);
+        byte[] before = SmallWorldFiles.Read(World);
         Wish.Write(World, Aim.Small, "id", begun: true);
         using (Exchange.Alone(World))
         using (var database = Opened())
@@ -446,7 +446,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
         }
         Assert.Empty(told);
         Assert.NotNull(Wish.Read(World));
-        Assert.Equal(before, File.ReadAllBytes(World));
+        Assert.Equal(before, SmallWorldFiles.Read(World));
     }
 
     /// <summary>Whatever asks the game for the name of its world gets the same one as before.</summary>
@@ -495,7 +495,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
             // As it is once it was open: that is in the head of the file.
             using (var small = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(small, "pragma journal_mode=wal");
         }
-        byte[] before = File.ReadAllBytes(World);
+        byte[] before = SmallWorldFiles.Read(World);
         Wish.Write(World, back ? Aim.Normal : Aim.Small, "id");
         List<string> said = [];
         using var stop = new CancellationTokenSource();
@@ -511,7 +511,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
         }
         Assert.Empty(told);
         Assert.Equal(["world.vcdbs", "world.vcdbs.mikefix-wish"], Beside());
-        Assert.Equal(before, File.ReadAllBytes(World));
+        Assert.Equal(before, SmallWorldFiles.Read(World));
 
         // Whoever comes back is told, and it isn't tried by itself.
         using (var database = Opened()) Assert.Null(Start(database, out _));
@@ -519,7 +519,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Equal(["world.vcdbs"], Beside());
         // A small one was really opened this time, which changes its head.
         if (back) Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
-        else Assert.Equal(before, File.ReadAllBytes(World));
+        else Assert.Equal(before, SmallWorldFiles.Read(World));
     }
 
     [Fact]

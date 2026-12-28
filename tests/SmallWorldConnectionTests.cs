@@ -254,7 +254,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         }
         using (var database = Opened("world"))
         {
-            byte[] before = File.ReadAllBytes(world);
+            byte[] before = SmallWorldFiles.Read(world);
             string? reason = SmallWorldStart.TakeOver(database, version, log, (_, _) => { }, out var small);
             Assert.Null(small);
             Assert.Contains(why, reason);
@@ -262,7 +262,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
             Assert.IsType<RefusedConnection>(Inside(database));
             Assert.Throws<InvalidOperationException>(() => database.GetChunk(5, 0, 5));
             Assert.Throws<InvalidOperationException>(() => database.SetPlayerData("player1", Bytes(1)));
-            Assert.Equal(before, File.ReadAllBytes(world));
+            Assert.Equal(before, SmallWorldFiles.Read(world));
         }
     }
 
@@ -280,13 +280,13 @@ public sealed class SmallWorldConnectionTests : IDisposable
         }
         File.Move(log1, world + "-wal", true);
         File.Delete(world + "-shm");
-        byte[] main = File.ReadAllBytes(world), wal = File.ReadAllBytes(world + "-wal");
+        byte[] main = SmallWorldFiles.Read(world), wal = SmallWorldFiles.Read(world + "-wal");
         using (var database = Opened("world"))
         {
             Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _));
         }
-        Assert.Equal(main, File.ReadAllBytes(world));
-        Assert.Equal(wal, File.ReadAllBytes(world + "-wal"));
+        Assert.Equal(main, SmallWorldFiles.Read(world));
+        Assert.Equal(wal, SmallWorldFiles.Read(world + "-wal"));
     }
 
     [Fact]
@@ -302,14 +302,14 @@ public sealed class SmallWorldConnectionTests : IDisposable
             for (int i = 0; i < 200; i++) plain.SetPlayerData("player" + i, Bytes(i, 3000));
             File.Copy(files.At("plain") + "-wal", world + "-wal", true);
         }
-        byte[] main = File.ReadAllBytes(world), wal = File.ReadAllBytes(world + "-wal");
+        byte[] main = SmallWorldFiles.Read(world), wal = SmallWorldFiles.Read(world + "-wal");
         using (var database = Opened("world"))
         {
             Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small));
             Assert.Null(small);
         }
-        Assert.Equal(main, File.ReadAllBytes(world));
-        Assert.Equal(wal, File.ReadAllBytes(world + "-wal"));
+        Assert.Equal(main, SmallWorldFiles.Read(world));
+        Assert.Equal(wal, SmallWorldFiles.Read(world + "-wal"));
     }
 
     /// <summary>A backup runs on a thread where an exception ends the game. That may be when the server is half gone already.</summary>
@@ -555,7 +555,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.False(SmallWorldStart.ReadsPastUs(new object()));
 
         string world = files.Make("world");
-        byte[] before = File.ReadAllBytes(world);
+        byte[] before = SmallWorldFiles.Read(world);
         using var database = Opened("world");
         string? reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small, pastUs: SmallWorldStart.ReadsPastUs(thread));
         Assert.Equal(itself, small == null);
@@ -567,7 +567,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.Contains("ChunkIo", reason);
         Assert.Contains("stratum-performance.json", reason);
         Assert.Contains("Nothing was changed", reason);
-        Assert.Equal(before, File.ReadAllBytes(world));
+        Assert.Equal(before, SmallWorldFiles.Read(world));
     }
 
     /// <summary>The names of tables say nothing to a player. Whoever helps them finds the numbers in the log.</summary>

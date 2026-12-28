@@ -67,20 +67,32 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         Tables?.Dispose();
     }
 
+    /// <summary>What fails once may fail every time, and each time is a long text in the log.</summary>
+    internal static int WaitAfter(int failures) => failures >= 8 ? 600_000 : Math.Min(600_000, WaitMs << failures);
+
     void Run()
     {
         var time = new Stopwatch();
+        int failures = 0;
         while (!stop.IsCancellationRequested)
         {
             bool more = false;
             time.Restart();
-            try { more = Step(); }
+            try
+            {
+                more = Step();
+                failures = 0;
+            }
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
             // An exception on this thread would end the whole game. What it means for the world is known to the store.
-            catch (Exception e) { Quietly($"Packing failed, and is tried again later: {e}"); }
+            catch (Exception e)
+            {
+                failures++;
+                Quietly($"Packing failed, and is tried again later: {e}");
+            }
             // As long a rest as the work took: the game needs the processor more.
-            stop.Token.WaitHandle.WaitOne(more ? Math.Max(LeastRestMs, (int)time.ElapsedMilliseconds) : WaitMs);
+            stop.Token.WaitHandle.WaitOne(more ? Math.Max(LeastRestMs, (int)time.ElapsedMilliseconds) : WaitAfter(failures));
         }
     }
 

@@ -51,7 +51,7 @@ public sealed class SmallWorldMenuTests : IDisposable
         return BackupFolders.Of(world, files.At("Backups/MikeFix"))[0].File;
     }
 
-    string Hash() => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(world)));
+    string Hash() => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SmallWorldFiles.Read(world)));
 
     [Fact]
     public void Only_small_worlds_are_listed_and_nothing_changes_by_looking()
@@ -260,7 +260,7 @@ public sealed class SmallWorldMenuTests : IDisposable
         // An older version of the mod, and one half written file.
         File.WriteAllText(Path.Combine(program, "MikeFix.dll"), "old");
         WayIn.Make(program, files.At("second.vcdbs"), warnings.Add);
-        Assert.Equal(File.ReadAllBytes(typeof(WayIn).Assembly.Location), File.ReadAllBytes(Path.Combine(program, "MikeFix.dll")));
+        Assert.Equal(SmallWorldFiles.Read(typeof(WayIn).Assembly.Location), SmallWorldFiles.Read(Path.Combine(program, "MikeFix.dll")));
         Assert.Equal([world, files.At("second.vcdbs")], File.ReadAllLines(Path.Combine(program, WayIn.Known)));
     }
 
@@ -417,7 +417,7 @@ public sealed class SmallWorldMenuTests : IDisposable
     public void What_is_no_world_any_more_can_be_replaced_by_a_backup(string how)
     {
         string backup = Backup(new(2026, 12, 25, 8, 0, 0));
-        byte[] content = File.ReadAllBytes(world);
+        byte[] content = SmallWorldFiles.Read(world);
         if (how == "zeros at the start") Array.Clear(content, 0, 100);
         File.WriteAllBytes(world, how switch { "empty" => [], "stub" => System.Text.Encoding.ASCII.GetBytes("no world".PadRight(64)), _ => content });
         // For an empty file, there is nothing else to choose.

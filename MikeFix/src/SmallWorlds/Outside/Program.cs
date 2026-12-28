@@ -49,7 +49,7 @@ internal static class Program
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or TypeInitializationException or BadImageFormatException or DllNotFoundException)
         {
-            return Say("That didn't work: " + (e.InnerException ?? e).Message, 2);
+            return Say("That didn't work: " + e.GetBaseException().Message, 2);
         }
     }
 

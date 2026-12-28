@@ -40,11 +40,11 @@ public sealed class SmallWorldLogTests : IDisposable
     {
         string world = WithLog();
         SmallWorldFiles.Flip(world + "-wal", at);
-        byte[] main = File.ReadAllBytes(world), log = File.ReadAllBytes(world + "-wal");
+        byte[] main = SmallWorldFiles.Read(world), log = SmallWorldFiles.Read(world + "-wal");
         Assert.Equal(Verdict.DamagedLog, WorldCheck.Check(world).Verdict);
         Assert.Equal(Verdict.DamagedLog, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
-        Assert.Equal(main, File.ReadAllBytes(world));
-        Assert.Equal(log, File.ReadAllBytes(world + "-wal"));
+        Assert.Equal(main, SmallWorldFiles.Read(world));
+        Assert.Equal(log, SmallWorldFiles.Read(world + "-wal"));
     }
 
     /// <summary>SQLite puts a heading in front of what it finds, and that would be all a player gets to see.</summary>
@@ -75,7 +75,7 @@ public sealed class SmallWorldLogTests : IDisposable
     public void A_last_step_that_was_cut_off_is_not_damage()
     {
         string world = WithLog();
-        byte[] log = File.ReadAllBytes(world + "-wal");
+        byte[] log = SmallWorldFiles.Read(world + "-wal");
         int frames = (log.Length - Header) / Frame;
         int commitBefore = Enumerable.Range(0, frames - 1).Last(i => log.AsSpan(Header + i * Frame + 4, 4).ContainsAnyExcept((byte)0));
         Assert.True(frames - commitBefore > 3);
@@ -97,7 +97,7 @@ public sealed class SmallWorldLogTests : IDisposable
     public void A_first_step_that_was_cut_off_is_not_damage()
     {
         string world = WithLog(1);
-        byte[] log = File.ReadAllBytes(world + "-wal");
+        byte[] log = SmallWorldFiles.Read(world + "-wal");
         foreach (int at in new[] { Header + 9, Header + Frame + 700 })
         {
             var torn = (byte[])log.Clone();

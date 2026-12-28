@@ -43,6 +43,9 @@ internal static class SafeFiles
         finally { File.Delete(one + mark); }
     }
 
+    /// <summary>For reading, also while the game or this program itself has it open for writing. Windows only allows that if it is asked for.</summary>
+    public static FileStream Reading(string file) => new(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
     public static void Flush(string file)
     {
         Patiently(file, () =>
@@ -101,7 +104,7 @@ internal static class SafeFiles
     /// <summary>A flushed copy, which only gets its name once it is complete.</summary>
     public static void Copy(string from, string to)
     {
-        using var source = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var source = Reading(from);
         Copy(source, to);
     }
 

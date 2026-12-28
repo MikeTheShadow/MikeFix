@@ -25,8 +25,8 @@ public sealed class SmallWorldFileStepTests : IDisposable
         var bytes = Bytes(1, 3_000_001);
         File.WriteAllBytes(At("from"), bytes);
         SafeFiles.Copy(At("from"), At("to"));
-        Assert.Equal(bytes, File.ReadAllBytes(At("to")));
-        Assert.Equal(bytes, File.ReadAllBytes(At("from")));
+        Assert.Equal(bytes, SmallWorldFiles.Read(At("to")));
+        Assert.Equal(bytes, SmallWorldFiles.Read(At("from")));
         Assert.Equal(2, Directory.GetFiles(folder).Length);
     }
 

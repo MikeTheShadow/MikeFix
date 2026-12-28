@@ -22,7 +22,7 @@ public sealed class SmallWorldWaysTests : IDisposable
     void Untouched(Action work)
     {
         string[] State() => [.. Directory.GetFiles(files.Folder).Where(file => new FileInfo(file).Length > 0 && !file.EndsWith("-shm") && !file.EndsWith(Exchange.New)).Order()
-            .Select(file => file + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))))];
+            .Select(file => file + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SmallWorldFiles.Read(file))))];
         var before = State();
         work();
         Assert.Equal(before, State());
@@ -76,7 +76,7 @@ public sealed class SmallWorldWaysTests : IDisposable
     public void A_damaged_header_of_the_log_costs_nothing()
     {
         MakeWithTenSaves();
-        byte[] sound = File.ReadAllBytes(World + "-wal");
+        byte[] sound = SmallWorldFiles.Read(World + "-wal");
         for (int at = 0; at < 32; at++)
         {
             File.WriteAllBytes(World + "-wal", sound);
@@ -309,7 +309,7 @@ public sealed class SmallWorldWaysTests : IDisposable
         files.Make("world.vcdbs");
         using (var store = WorldStore.Open(World)) store.Close();
         File.Copy(World, files.At("closed"));
-        Assert.Equal(1, File.ReadAllBytes(World)[18]);
+        Assert.Equal(1, SmallWorldFiles.Read(World)[18]);
         using (var store = WorldStore.Open(World)) store.SavePlayer("later", [1]);
         File.Copy(World + "-wal", files.At("closed-wal"));
         Ways.Restore(World, files.At("closed"));
@@ -328,7 +328,7 @@ public sealed class SmallWorldWaysTests : IDisposable
         File.CreateSymbolicLink(link, real);
         void Answers(System.Func<Commands, int> work, string words, Verdict then)
         {
-            string old = Convert.ToHexString(File.ReadAllBytes(real));
+            string old = Convert.ToHexString(SmallWorldFiles.Read(real));
             var output = new StringWriter();
             int code = work(new(TextReader.Null, output, true));
             Assert.True(code == 0, output.ToString());
@@ -360,7 +360,7 @@ public sealed class SmallWorldWaysTests : IDisposable
         foreach (var end in new[] { "", "-wal" }) File.Copy(World + end, files.At("backup" + end));
         using (var store = WorldStore.Open(World)) store.Close();
         using (var store = WorldStore.Open(World)) store.SavePlayer("later", [1]);
-        SmallWorldFiles.Flip(World, File.ReadAllBytes(World).AsSpan().IndexOf(content.AsSpan(5000, 50)));
+        SmallWorldFiles.Flip(World, SmallWorldFiles.Read(World).AsSpan().IndexOf(content.AsSpan(5000, 50)));
         File.CreateSymbolicLink(files.At("link"), World);
         File.CreateSymbolicLink(files.At("backup link"), files.At("backup"));
         Assert.Equal(["mf_chunk 0"], Ways.Rescue(files.At("link"), files.At("backup link")));

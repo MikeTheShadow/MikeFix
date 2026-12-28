@@ -8,6 +8,15 @@ namespace MikeFix.Tests;
 /// <summary>A folder for one test, and access to files past everything the mod checks.</summary>
 public sealed class SmallWorldFiles : IDisposable
 {
+    /// <summary>Also while something else has it open, which Windows only allows if both say so.</summary>
+    public static byte[] Read(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var all = new byte[stream.Length];
+        stream.ReadExactly(all);
+        return all;
+    }
+
     public readonly string Folder = Directory.CreateTempSubdirectory("mikefix-world").FullName;
     public void Dispose() => Directory.Delete(Folder, true);
     public string At(string name) => Path.Combine(Folder, name);

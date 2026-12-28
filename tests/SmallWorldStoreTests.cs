@@ -309,9 +309,9 @@ public sealed class SmallWorldStoreTests : IDisposable
     {
         string world = files.Make("world");
         using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position=0");
-        byte[] before = File.ReadAllBytes(world);
+        byte[] before = SmallWorldFiles.Read(world);
         Assert.Equal(Verdict.Damaged, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
-        Assert.Equal(before, File.ReadAllBytes(world));
+        Assert.Equal(before, SmallWorldFiles.Read(world));
     }
 
     [Fact]
@@ -522,9 +522,9 @@ public sealed class SmallWorldStoreTests : IDisposable
             Assert.True(store.Close());
         }
         File.Copy(older, world + "-wal");
-        byte[] before = File.ReadAllBytes(world);
+        byte[] before = SmallWorldFiles.Read(world);
         Assert.NotEqual(Verdict.Sound, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
-        Assert.Equal(before, File.ReadAllBytes(world));
-        Assert.Equal(File.ReadAllBytes(older), File.ReadAllBytes(world + "-wal"));
+        Assert.Equal(before, SmallWorldFiles.Read(world));
+        Assert.Equal(SmallWorldFiles.Read(older), SmallWorldFiles.Read(world + "-wal"));
     }
 }

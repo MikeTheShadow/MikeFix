@@ -55,7 +55,7 @@ internal static partial class Ways
 
     static void CopyStart(string log, byte[] header, long end, string target)
     {
-        using var from = File.OpenRead(log);
+        using var from = SafeFiles.Reading(log);
         using var to = new FileStream(target, FileMode.Create, FileAccess.Write, FileShare.None);
         to.Write(header);
         from.Position = header.Length;
@@ -314,7 +314,7 @@ internal static partial class Ways
 
     static int PageSize(string world)
     {
-        using var file = File.OpenRead(world);
+        using var file = SafeFiles.Reading(world);
         var start = new byte[18];
         file.ReadExactly(start);
         // 65536 doesn't fit in there and is written as 1.

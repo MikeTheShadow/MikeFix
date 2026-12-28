@@ -122,7 +122,7 @@ public abstract class SmallWorldExchange : IDisposable
     void Watch(string newOne)
     {
         // The new file may never lie beside a log that isn't its own.
-        if (File.Exists(World) && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(World))) == newOne) Assert.Equal(0, new FileInfo(World + "-wal") is { Exists: true } log ? log.Length : 0);
+        if (File.Exists(World) && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SmallWorldFiles.Read(World))) == newOne) Assert.Equal(0, new FileInfo(World + "-wal") is { Exists: true } log ? log.Length : 0);
     }
 
     protected void CutEverywhere(Before before, Between between)
@@ -137,9 +137,9 @@ public abstract class SmallWorldExchange : IDisposable
                 foreach (var file in Directory.GetFiles(files.Folder)) File.Delete(file);
                 Make(before);
                 MakeNew(before);
-                byte[] file0 = File.ReadAllBytes(World), log0 = File.Exists(World + "-wal") ? File.ReadAllBytes(World + "-wal") : [];
+                byte[] file0 = SmallWorldFiles.Read(World), log0 = File.Exists(World + "-wal") ? SmallWorldFiles.Read(World + "-wal") : [];
                 string? old = Content(World), fresh = Content(NewFile), played = null;
-                string newSum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(NewFile)));
+                string newSum = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SmallWorldFiles.Read(NewFile)));
 
                 cutFirst = Stopped(first, step => Exchange.Put(World, "before-test", step));
                 if (!cutFirst) break;
@@ -158,7 +158,7 @@ public abstract class SmallWorldExchange : IDisposable
                 Assert.False(File.Exists(World + Exchange.Note), where);
                 Assert.Empty(Directory.GetFiles(files.Folder).Where(file => file.Contains(".mikefix-") || file.Contains("unfinished") || file.Contains("NOT FINISHED")));
                 string? now = Content(World);
-                bool same = File.ReadAllBytes(World).AsSpan().SequenceEqual(file0);
+                bool same = SmallWorldFiles.Read(World).AsSpan().SequenceEqual(file0);
                 Assert.True(now != null || same, where + ": the world can't be read");
                 if (played != null) Assert.True(now == played, where + ": what was played is gone");
                 else Assert.True(now == fresh || now == old || same, where + ": neither the old nor the new world");
@@ -180,8 +180,8 @@ public abstract class SmallWorldExchange : IDisposable
                     if (old != null) Assert.True(Content(World + ".before-test-1") == old, where + ": the old world has changed");
                     if (before is Before.DamagedLog && between == Between.Nobody)
                     {
-                        Assert.Equal(file0, File.ReadAllBytes(World + ".before-test-1"));
-                        Assert.Equal(log0, File.ReadAllBytes(World + ".before-test-1-wal"));
+                        Assert.Equal(file0, SmallWorldFiles.Read(World + ".before-test-1"));
+                        Assert.Equal(log0, SmallWorldFiles.Read(World + ".before-test-1-wal"));
                     }
                 }
                 if (!cutSecond) break;
@@ -245,7 +245,7 @@ public abstract class SmallWorldExchange : IDisposable
     protected bool IsReady => File.Exists(World + Exchange.Note) && !File.ReadAllText(World + Exchange.Note).Contains("\nbegun\n");
     protected bool IsStub => new FileInfo(World) is { Exists: true, Length: 64 };
     protected bool HasLog => new FileInfo(World + "-wal") is { Exists: true, Length: > 0 };
-    protected bool IsSomewhere(byte[] content) => Directory.GetFiles(files.Folder).Any(file => File.ReadAllBytes(file).AsSpan().SequenceEqual(content));
+    protected bool IsSomewhere(byte[] content) => Directory.GetFiles(files.Folder).Any(file => SmallWorldFiles.Read(file).AsSpan().SequenceEqual(content));
 }
 
 // A class for each, because the tests of one class run one after the other.
@@ -288,7 +288,7 @@ public sealed class SmallWorldExchangePutBackTests : SmallWorldExchange
             Make(before);
             MakeNew();
             string old = Content(World)!;
-            byte[] log = File.ReadAllBytes(World + "-wal");
+            byte[] log = SmallWorldFiles.Read(World + "-wal");
             CutWhen(() => IsStub && !HasLog);
             if (deleted) File.Delete(NewFile);
             else SmallWorldFiles.Flip(NewFile, 9000);
@@ -301,7 +301,7 @@ public sealed class SmallWorldExchangePutBackTests : SmallWorldExchange
                 outcome = Exchange.Continue(World, () =>
                 {
                     if (step++ != at) return;
-                    allBack = HasLog && File.ReadAllBytes(World + "-wal").AsSpan().SequenceEqual(log) && !IsStub && Directory.GetFiles(files.Folder, "*.mikefix-old*").Length == 0;
+                    allBack = HasLog && SmallWorldFiles.Read(World + "-wal").AsSpan().SequenceEqual(log) && !IsStub && Directory.GetFiles(files.Folder, "*.mikefix-old*").Length == 0;
                     if (game) OpenAsTheGame(World);
                     if (!withoutCut) throw new Cut();
                 });
@@ -498,7 +498,7 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
             Make(Before.WithLog);
             MakeNew();
             File.Delete(World);
-            byte[] log = File.ReadAllBytes(World + "-wal");
+            byte[] log = SmallWorldFiles.Read(World + "-wal");
             int step = 0;
             bool cut = false;
             try
@@ -529,7 +529,7 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
     {
         Make(Before.WithoutLog);
         MakeNew();
-        byte[] old = File.ReadAllBytes(World);
+        byte[] old = SmallWorldFiles.Read(World);
         CutWhen(() => IsReady);
         using (var file = File.OpenWrite(World))
         {
@@ -758,7 +758,7 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
             Clear();
             Make(before);
             MakeNew();
-            byte[] log = File.ReadAllBytes(World + "-wal");
+            byte[] log = SmallWorldFiles.Read(World + "-wal");
             CutWhen(() => IsStub && !HasLog);
             File.Delete(NewFile);
             int step = 0;
@@ -766,7 +766,7 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
             {
                 Exchange.Continue(World, () =>
                 {
-                    if (!IsStub && HasLog && File.ReadAllBytes(World + "-wal").AsSpan().SequenceEqual(log) && step++ == at) throw new Cut();
+                    if (!IsStub && HasLog && SmallWorldFiles.Read(World + "-wal").AsSpan().SequenceEqual(log) && step++ == at) throw new Cut();
                 });
                 break;
             }
@@ -774,9 +774,9 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
             cuts++;
             if (before == Before.WithLog) Play();
             else File.AppendAllText(World + "-wal", "changed");
-            string now = Convert.ToHexString(File.ReadAllBytes(World));
+            string now = Convert.ToHexString(SmallWorldFiles.Read(World));
             Exchange.Continue(World);
-            Assert.Equal(now, Convert.ToHexString(File.ReadAllBytes(World)));
+            Assert.Equal(now, Convert.ToHexString(SmallWorldFiles.Read(World)));
             // No log without its world, and nothing that would stand in the way of the next exchange.
             Assert.All(Directory.GetFiles(files.Folder, "*-wal"), file => Assert.True(File.Exists(file[..^4]), $"cut {at}: {file}"));
             MakeNew();
@@ -797,7 +797,7 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
             CutWhen(() => IsStub && !HasLog);
             File.Delete(NewFile);
             for (long i = 4096 + 2000; i < new FileInfo(World + ".mikefix-old").Length; i += 4096) SmallWorldFiles.Flip(World + ".mikefix-old", i);
-            byte[] old = File.ReadAllBytes(World + ".mikefix-old"), log = File.ReadAllBytes(World + ".mikefix-old-wal");
+            byte[] old = SmallWorldFiles.Read(World + ".mikefix-old"), log = SmallWorldFiles.Read(World + ".mikefix-old-wal");
             int step = 0;
             bool cut = false;
             try
@@ -812,8 +812,8 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
                 cut = true;
                 Exchange.Continue(World);
             }
-            Assert.True(File.ReadAllBytes(World).AsSpan().SequenceEqual(old), $"cut {at}: another world");
-            Assert.True(HasLog && File.ReadAllBytes(World + "-wal").AsSpan().SequenceEqual(log), $"cut {at}: the log isn't there");
+            Assert.True(SmallWorldFiles.Read(World).AsSpan().SequenceEqual(old), $"cut {at}: another world");
+            Assert.True(HasLog && SmallWorldFiles.Read(World + "-wal").AsSpan().SequenceEqual(log), $"cut {at}: the log isn't there");
             if (!cut) break;
         }
     }
@@ -929,6 +929,8 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
     [Fact]
     public void Without_the_right_to_set_the_time_the_length_tells()
     {
+        // There, a file that is open keeps its name, and the lock is one that nobody else can open at all.
+        if (OperatingSystem.IsWindows()) return;
         string name = files.At("lock");
         using var first = new FileStream(name, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         Assert.True(Exchange.HasNameByLength(first, name));

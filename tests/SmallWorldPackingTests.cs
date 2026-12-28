@@ -211,6 +211,12 @@ public sealed class SmallWorldPackingTests : IDisposable
         CompareAll(store);
     }
 
+    [Fact]
+    public void After_each_failure_it_waits_longer()
+    {
+        Assert.Equal([5_000, 10_000, 20_000, 600_000, 600_000], new[] { 0, 1, 2, 7, 1000 }.Select(WorldPacker.WaitAfter));
+    }
+
     /// <summary>It takes some seconds, reads hundreds of columns, and was done again after every 32 packed ones.</summary>
     [Fact]
     public void Learning_that_could_not_be_saved_waits_before_the_next_try()
