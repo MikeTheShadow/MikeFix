@@ -111,8 +111,8 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Empty(result.Problems);
         using (var small = SmallWorldFiles.Connect(World))
         {
-            // The one of which nothing is understood is packed as well, but as a whole.
-            Assert.Equal((long)columns + (odd ? 1 : 0), SmallWorldFiles.Run(small, "select count(*) from mf_column"));
+            // The one of which nothing is understood and the map chunk without chunks are packed as well, but as a whole.
+            Assert.Equal((long)columns + (odd ? 2 : 0), SmallWorldFiles.Run(small, "select count(*) from mf_column"));
             Assert.Equal(odd ? 5L : 4L, SmallWorldFiles.Run(small, "select count(*) from mf_region"));
             Assert.Equal(odd ? 4L : 0L, SmallWorldFiles.Run(small, "select count(*) from mf_chunk"));
         }
@@ -183,6 +183,22 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Ways.ToSmall(World);
         Exchange.Put(World, "before-mikefix");
         Assert.Contains("small already", Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
+    }
+
+    /// <summary>It is several times as big as the small one. That is said before anything is written, and not by a full disk.</summary>
+    [Fact]
+    public void Turning_back_knows_how_much_room_the_normal_world_needs()
+    {
+        MakePlain(30, odd: false);
+        long big = new FileInfo(World).Length;
+        Ways.ToSmall(World);
+        Exchange.Put(World, "before-mikefix");
+        long small = new FileInfo(World).Length;
+        Assert.True(big > small * 1.5);
+        Assert.Contains("free", Assert.Throws<NotPossibleException>(() => Ways.ToNormal(World, _ => small + big * 3 / 4 + (16 << 20))).Message);
+        Assert.False(File.Exists(World + Exchange.New));
+        Ways.ToNormal(World, _ => small + big * 3 / 2 + (16 << 20));
+        Assert.True(File.Exists(World + Exchange.New));
     }
 
     // ---- the wish, and the next start

@@ -332,19 +332,20 @@ internal static class WorldCheck
                 byte[]? data = Blob(row, 1);
                 AddToTotal(sum);
                 int height = 0;
+                bool readable = false;
                 if (data == null || WorldLayout.Sum(WorldLayout.Columns, column, data) != sum || !WorldLayout.Fits(RecordKind.MapChunk, column)) Problem($"{WorldLayout.Columns} {column} is damaged");
                 else
                 {
                     try
                     {
                         (_, long tables, height) = ColumnFormat.Look(data);
+                        readable = true;
                         if (tables != 0 && !known.Contains(tables)) Problem($"{WorldLayout.Columns} {column} needs the tables {tables}, which are not there");
                         else land?.Unpack(column, data);
                     }
                     catch (PackedDataException e) { Problem($"{WorldLayout.Columns} {column} is damaged: {e.Message}"); }
                     catch (WorldDamagedException e) { Problem(e.Message); }
                 }
-                bool readable = height > 0;
                 if (!fresh[RecordKind.MapChunk].Contains(column)) Hold(RecordKind.MapChunk, column, readable);
                 // If it can't be read, one line is enough: what it held isn't lost on top of that.
                 for (int y = 0; y < (readable ? Math.Min(height, WorldLayout.Heights) : WorldLayout.Heights); y++)

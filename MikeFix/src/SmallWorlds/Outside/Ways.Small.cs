@@ -35,7 +35,7 @@ internal static partial class Ways
     }
 
     /// <summary>If there is no room for it, how much is needed. Otherwise null.</summary>
-    public static string? NoRoomToChange(string world, Func<string, long?>? freeOn = null) => NoRoom(world = SafeFiles.Real(world), 1, world, freeOn ?? SafeFiles.FreeSpace);
+    public static string? NoRoomToChange(string world, Func<string, long?>? freeOn = null) => NoRoom(world = SafeFiles.Real(world), Size(world) + Size(world + "-wal"), freeOn ?? SafeFiles.FreeSpace);
 
     static string? WhyNotSmall(SqliteConnection plain, SqliteTransaction state, bool quick)
     {
@@ -203,13 +203,14 @@ internal static partial class Ways
             foreach (long column in Positions(RecordKind.MapChunk))
             {
                 List(RecordKind.MapChunk, column);
-                if (heights.TryGetValue(column, out var here) && here.Max == here.Count - 1) complete.Add(column);
+                // At the edge of what was explored, nothing is above the map chunk yet.
+                if (!heights.TryGetValue(column, out var here) || here.Max == here.Count - 1) complete.Add(column);
                 else Fresh(RecordKind.MapChunk, column, Read(RecordKind.MapChunk, column));
             }
             (byte[] mapChunk, byte[][] chunks) Whole(long column) =>
-                (Read(RecordKind.MapChunk, column), [.. heights[column].Select(height => Read(RecordKind.Chunk, WorldLayout.At(column, height)))]);
+                (Read(RecordKind.MapChunk, column), [.. (heights.GetValueOrDefault(column) ?? []).Select(height => Read(RecordKind.Chunk, WorldLayout.At(column, height)))]);
 
-            using var tables = Learn(complete, Whole);
+            using var tables = Learn(complete.Where(heights.ContainsKey).ToList(), Whole);
             ulong sum = tables?.Sum() ?? 0;
             var formats = new ConcurrentBag<ColumnFormat>();
             try

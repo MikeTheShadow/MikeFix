@@ -874,7 +874,7 @@ internal sealed partial class WorldStore : IDisposable
         }
     }
 
-    /// <param name="heights">How many chunks each packed column has, as far as that was asked for</param>
+    /// <param name="heights">How many chunks each packed column has, as far as that was asked for. There can be none above its map chunk. Less than 0: it isn't packed</param>
     bool IsPacked(RecordKind kind, long position, Dictionary<long, int> heights)
     {
         if (kind == RecordKind.MapRegion) return Command($"select 1 from {WorldLayout.Regions} where position=$1", position).ExecuteScalar() != null;
@@ -882,11 +882,11 @@ internal sealed partial class WorldStore : IDisposable
         if (!heights.TryGetValue(column, out int height))
         {
             // If it is damaged, whoever reads it finds out. What is new goes on top of it all the same: nobody shall lose their evening for one bad column.
-            try { height = land.Packed(WorldLayout.Columns, column, out _) is { } packed ? ColumnFormat.Look(packed).chunks : 0; }
+            try { height = land.Packed(WorldLayout.Columns, column, out _) is { } packed ? ColumnFormat.Look(packed).chunks : -1; }
             catch (Exception e) when (e is WorldDamagedException or PackedDataException) { height = WorldLayout.Heights; }
             heights[column] = height;
         }
-        return kind == RecordKind.MapChunk ? height > 0 : WorldLayout.HeightOf(position) < height;
+        return kind == RecordKind.MapChunk ? height >= 0 : WorldLayout.HeightOf(position) < height;
     }
 
     void Write(PlayerCall player, ref long total)

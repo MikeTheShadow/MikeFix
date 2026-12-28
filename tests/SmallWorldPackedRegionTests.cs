@@ -95,7 +95,7 @@ public sealed class SmallWorldPackedRegionTests
     }
 
     [Fact]
-    public void Too_much_is_left_as_it_is() => Assert.Null(RegionFormat.Pack(new byte[(64 << 20) + 1]));
+    public void Too_much_is_left_as_it_is() => Assert.Null(RegionFormat.Pack(new byte[(16 << 20) + 1]));
 
     [Fact]
     public void No_flipped_bit_gives_a_wrong_region()
@@ -142,15 +142,21 @@ public sealed class SmallWorldPackedRegionTests
             ["something behind the end"] = [0, 0],
             ["no end"] = [3, 2, 8, 1],
             ["nothing at all"] = [],
+            // Three maps inside each other, each of 10 bytes for one.
+            ["more in each of three"] = [1, 10, 1, 10, .. Big(1290), 0, .. Big(1290), 0, .. Big(1290), 0],
             // 16 million numbers of 10 bytes each.
             ["much more than it seems"] = [2, 10, .. Varint(4096), 1, 1, .. new byte[4096 * 4096 - 1], 0]
         };
         foreach (var (what, opened) in bad)
         {
             byte[] record = Made(opened, []);
+            long before = GC.GetAllocatedBytesForCurrentThread();
             var time = Stopwatch.StartNew();
             Assert.Throws<PackedDataException>(() => RegionFormat.Unpack(record));
             Assert.True(time.ElapsedMilliseconds < 1000, $"{what}: {time.ElapsedMilliseconds} ms");
+            Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 200 << 20, $"{what}: {GC.GetAllocatedBytesForCurrentThread() - before} bytes");
         }
+
+        static byte[] Big(int side) => [2, 10, .. Varint((ulong)side), 1, 1, .. new byte[side * side - 1]];
     }
 }

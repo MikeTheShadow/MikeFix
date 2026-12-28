@@ -124,8 +124,6 @@ internal sealed class Zstd : IDisposable
     public Zstd(ZstdDictionary? dictionary = null)
     {
         this.dictionary = dictionary;
-        Checked(ZstdLibrary.SetParameter(packer, SizeParameter, 1));
-        Checked(ZstdLibrary.SetParameter(packer, SumParameter, 1));
         if (dictionary == null) return;
         // The packer refers to it from now on, without keeping it.
         bool kept = false;
@@ -137,6 +135,9 @@ internal sealed class Zstd : IDisposable
     /// <param name="level">With a dictionary, its own level counts</param>
     public byte[] Pack(ReadOnlySpan<byte> content, int level)
     {
+        // Every time: a frame for the game takes them away again, or not, as the version of zstd likes.
+        Checked(ZstdLibrary.SetParameter(packer, SizeParameter, 1));
+        Checked(ZstdLibrary.SetParameter(packer, SumParameter, 1));
         Checked(ZstdLibrary.SetParameter(packer, LevelParameter, level));
         MakeRoom(content.Length);
         int length = Checked(ZstdLibrary.Pack(packer, ref room[0], (nuint)room.Length, ref First(content), (nuint)content.Length));

@@ -90,7 +90,8 @@ internal static partial class Ways
 
     /// <summary>A file as the game makes it, without anything of MikeFix. Works with every version of the game.</summary>
     /// <returns>How many records are in it. All have been compared</returns>
-    public static int ToNormal(string world) => Prepare(world, 1, null, world =>
+    /// <param name="freeOn">What is free on the disk of a folder, if not what the system says</param>
+    public static int ToNormal(string world, Func<string, long?>? freeOn = null) => Prepare(world, 1, null, world =>
     {
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
@@ -104,6 +105,7 @@ internal static partial class Ways
         using (var state = small.BeginTransaction(deferred: true))
         using (var land = LandReader.On(small, state))
         {
+            if (NoRoom(world, SizeAsNormal(small, state, land, Size(world) + Size(world + "-wal")), freeOn ?? SafeFiles.FreeSpace) is { } why) throw new NotPossibleException(why);
             using (var normal = WorldCheck.Open(unfinished, SqliteOpenMode.ReadWriteCreate))
             {
                 // It counts only once it is flushed as a whole and compared.
@@ -254,7 +256,7 @@ internal static partial class Ways
         if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
         if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
         Exchange.RemovePrepared(world);
-        if (NoRoom(world, times, source, SafeFiles.FreeSpace) is { } why) throw new NotPossibleException(why);
+        if (NoRoom(world, (Size(source) + Size(source + "-wal")) * times, SafeFiles.FreeSpace) is { } why) throw new NotPossibleException(why);
         try
         {
             return work(world);
@@ -272,10 +274,27 @@ internal static partial class Ways
         }
     }
 
-    /// <summary>For the new file and a copy of the old one. Null if there is enough.</summary>
-    static string? NoRoom(string world, int times, string source, Func<string, long?> freeOn)
+    /// <summary>How big a normal world will be, from some of what is packed.</summary>
+    static long SizeAsNormal(SqliteConnection small, SqliteTransaction state, LandReader land, long size)
     {
-        long need = (Size(source) + Size(source + "-wal")) * times + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
+        // What isn't packed stays as it is. Some more, because pages are never full.
+        return size + More(WorldLayout.Columns, 100, column => land.Column(column) is { } one ? one.mapChunk.Length + one.chunks.Sum(chunk => (long)chunk.Length) : 0)
+            + More(WorldLayout.Regions, 10, region => land.Read(RecordKind.MapRegion, region)?.Length ?? 0);
+
+        long More(string table, int looked, Func<long, long> opened)
+        {
+            var all = Rows(small, state, $"select position, length(data) from {table}").Select(row => (position: (long)row[0], packed: (long)row[1])).ToList();
+            // Neighbours are alike, so they are taken from all over the world.
+            var some = all.Where((_, i) => i % Math.Max(1, all.Count / looked) == 0).ToList();
+            return some.Count == 0 ? 0 : (long)(all.Sum(one => one.packed) * Math.Max(0, some.Sum(one => opened(one.position)) * 1.1 / some.Sum(one => one.packed) - 1));
+        }
+    }
+
+    /// <summary>For the new file and a copy of the old one. Null if there is enough.</summary>
+    /// <param name="made">How big the new file and all that is needed to make it can become</param>
+    static string? NoRoom(string world, long made, Func<string, long?> freeOn)
+    {
+        long need = made + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
         long free = freeOn(Path.GetDirectoryName(world)!) ?? long.MaxValue;
         return free < need ? $"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}" : null;
     }

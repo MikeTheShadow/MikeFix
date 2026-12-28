@@ -225,7 +225,7 @@ public sealed class SmallWorldPackingTests : IDisposable
     }
 
     [Fact]
-    public void Gaps_and_land_without_a_map_chunk_stay_as_they_are()
+    public void Gaps_and_land_without_a_map_chunk_stay_and_a_map_chunk_alone_is_packed()
     {
         using var store = New(12);
         Save(store, RecordKind.Chunk, (WorldLayout.At(Column(20), 0), PackedSamples.Column(1, SampleKind.Air, 1).chunks[0]));
@@ -233,7 +233,14 @@ public sealed class SmallWorldPackingTests : IDisposable
         Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), 5), PackedSamples.Column(1, SampleKind.Air, 1).chunks[0]));
         now += 100_000;
         PackAll(store);
-        Assert.Equal((11, Height + 2, 2), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk")));
+        Assert.Equal((12, Height + 2, 1), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk")));
+        Compare(store);
+        // Then the game makes the land above it.
+        SaveColumn(store, 21, 5);
+        Compare(store);
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((12, Height + 2, 1), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk")));
         CompareAll(store);
     }
 

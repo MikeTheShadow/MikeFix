@@ -292,11 +292,97 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
     [Fact]
     public void What_can_not_be_packed_is_left_alone()
     {
-        Assert.Null(format.Pack([], [], tables));
+        // There is nothing in it at all, but it comes back as well.
+        Back(Whole, [], [], tables);
         Assert.Null(format.Pack([], Enumerable.Repeat(new byte[] { 8, 1 }, 1025).ToArray(), tables));
         Assert.Null(format.Pack([], [new byte[(128 << 20) + 1]], tables));
         Assert.Null(format.Pack([], [new byte[64 << 20], new byte[64 << 20]], null));
         Assert.NotNull(format.Pack([], [[]], tables));
+    }
+
+    /// <summary>At the edge of what was explored, the game has map chunks with nothing above them yet.</summary>
+    [Fact]
+    public void A_map_chunk_alone_comes_back_and_gets_smaller()
+    {
+        byte[] map = Column(1, SampleKind.Ordinary, 1).mapChunk;
+        foreach (var with in new[] { tables, null }) Assert.True(Back(Whole, map, [], with).Length < map.Length / 2);
+    }
+
+    /// <summary>Frames of a few bytes can open to more than a record may hold. That is no reason to fail: the land stays as it is, or is kept whole.</summary>
+    [Fact]
+    public void Tiny_frames_that_open_to_very_much_are_kept_whole()
+    {
+        byte[] huge = Field(2, Frame(new byte[60 << 20]));
+        var (map, _) = Column(1, SampleKind.Air, 1);
+        Back(Whole, map, [.. Enumerable.Repeat(huge, 3)], tables);
+        using var learning = new ColumnLearning();
+        Assert.False(learning.Add(map, [.. Enumerable.Repeat(huge, 3)]));
+        // And the next one is as ever.
+        (map, var chunks) = Column(1, SampleKind.Ordinary);
+        Back(Apart, map, chunks, tables);
+    }
+
+    /// <summary>A packed column whose frame and sums are fine, so that only our own checks are left.</summary>
+    /// <param name="change">Gets the opened rest</param>
+    byte[] WithRest(byte[] packed, Func<byte[], byte[]> change)
+    {
+        var reader = new ByteReader(packed.AsSpan(0, packed.Length - 8));
+        reader.Raw(2);
+        reader.Varint();
+        reader.Varint();
+        reader.Raw((int)reader.Varint());
+        int start = packed.Length - 8 - reader.Rest.Length;
+        reader.Varint();
+        using var zstd = new Zstd(tables.Dictionary);
+        byte[] rest = change(zstd.Unpack(reader.Rest, 64 << 20));
+        return [.. packed[..start], .. Varint((ulong)rest.Length), .. zstd.Pack(rest, 9), .. packed[^8..]];
+    }
+
+    /// <summary>
+    /// A field that is kept as it was is exactly one, and one that has no mark of its own. Otherwise two readers could see different land in the same bytes, and a
+    /// few of them could open to terabytes.
+    /// </summary>
+    [Fact]
+    public void What_is_kept_as_it_was_is_one_field_that_has_no_other_mark()
+    {
+        var (map, chunks) = Column(1, SampleKind.Air, 1);
+        byte[] packed = format.Pack(map, chunks, tables)!;
+        Assert.Equal(packed, WithRest(packed, rest => rest));
+        byte[] Kept(byte[] field) => [1, .. Varint((ulong)field.Length), .. field];
+        // At the very end stands the 0 of the only chunk, at the beginning the marks of the map chunk.
+        string Of(byte[] field, bool inMap) => Record.Exception(() => other.Unpack(WithRest(packed, rest => inMap ? [.. Kept(field), .. rest] : [.. rest[..^1], .. Kept(field), 0]), tables)) switch
+        {
+            PackedDataException e => e.Message,
+            null => "nothing",
+            var e => e.ToString()
+        };
+        foreach (bool inMap in new[] { true, false })
+        {
+            // Only the sum doesn't fit: the form is fine.
+            Assert.Equal("The column is damaged", Of(Number(9, 5), inMap));
+            foreach (byte[] field in new byte[][] { [], [.. Number(9, 5), .. Number(9, 5)], [.. Number(9, 5), 1], [72, 133, 0], [3, 1], [0, 1] }) Assert.NotEqual("The column is damaged", Of(field, inMap));
+        }
+        foreach (int number in new[] { 1, 2, 3, 16 })
+        {
+            Assert.NotEqual("The column is damaged", Of(Field(number, 0, 0, 0, 0), false));
+            Assert.Equal("The column is damaged", Of(Field(number, 0, 0, 0, 0), true));
+        }
+        foreach (int number in new[] { 3, 7, 12, 13 })
+        {
+            Assert.NotEqual("The column is damaged", Of(Number(number, 1), true));
+            Assert.Equal("The column is damaged", Of(Field(number, 1), true));
+        }
+        foreach (var (number, length) in new[] { (11, 1024), (18, 4096) })
+        {
+            Assert.NotEqual("The column is damaged", Of(Field(number, new byte[length]), true));
+            Assert.Equal("The column is damaged", Of(Field(number, new byte[length - 1]), true));
+        }
+
+        byte[] bomb = Kept(Field(2, Frame(new byte[60 << 20])));
+        byte[] many = WithRest(packed, rest => [.. rest[..^1], .. Join(Enumerable.Repeat(bomb, 50)), 0]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<PackedDataException>(() => other.Unpack(many, tables));
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 100 << 20);
     }
 
     // ---- noticed
@@ -372,6 +458,7 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
         Assert.Throws<PackedDataException>(() => ColumnFormat.Look([1, 1, 0, 5]));
         Assert.Throws<PackedDataException>(() => ColumnFormat.Look([1, 2, 1, 5]));
         Assert.Throws<PackedDataException>(() => ColumnFormat.Look([1, 1, 1, 0]));
+        Assert.Equal((2, 0, 0), ColumnFormat.Look([1, 2, 0, 0]));
         Assert.Throws<PackedDataException>(() => ColumnFormat.Look([1, 1, 1, .. Varint(257)]));
         Assert.Throws<PackedDataException>(() => ColumnFormat.Look([1, 2, 0, .. Varint(1025)]));
     }

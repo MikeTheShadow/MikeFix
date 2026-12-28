@@ -10,7 +10,7 @@ namespace MikeFix.SmallWorlds.Packed;
 /// </summary>
 internal static class RegionFormat
 {
-    const int Version = 1, Differences = 1, Whole = 2, SumLength = 8, MostOpened = 64 << 20, MostSide = 4096, Deepest = 2, Level = 9;
+    const int Version = 1, Differences = 1, Whole = 2, SumLength = 8, MostOpened = 16 << 20, MostSide = 4096, Deepest = 2, Level = 9;
     // What follows in the opened frame.
     const byte End = 0, Inside = 1, Numbers = 2, AsItWas = 3;
 
@@ -54,7 +54,9 @@ internal static class RegionFormat
         {
             var opened = new ByteReader(region);
             var back = new ByteWriter();
-            Restore(ref opened, back, 0);
+            // Each byte is written once more for each level it is in.
+            long left = MostOpened * (Deepest + 1L);
+            Restore(ref opened, back, 0, ref left);
             if (!opened.AtEnd) throw new PackedDataException("Something is behind the region");
             region = back.Span.ToArray();
         }
@@ -139,6 +141,8 @@ internal static class RegionFormat
             int difference = unchecked(numbers[i] - Expected(numbers, i, side));
             all |= differences[i] = unchecked((uint)(difference << 1 ^ difference >> 31));
         }
+        // Something without an end is behind the last one.
+        if (!reader.AtEnd) return false;
         int bytes = Math.Max(1, 4 - BitOperations.LeadingZeroCount(all) / 8);
         writer.U8(Numbers);
         writer.Varint(tag);
@@ -165,7 +169,8 @@ internal static class RegionFormat
 
     // ---- unpacking
 
-    static void Restore(ref ByteReader reader, ByteWriter writer, int depth)
+    /// <param name="left">What all levels together may still write</param>
+    static void Restore(ref ByteReader reader, ByteWriter writer, int depth, ref long left)
     {
         while (true)
         {
@@ -173,15 +178,18 @@ internal static class RegionFormat
             if (mark == End) return;
             if (mark == AsItWas)
             {
-                writer.Raw(reader.Raw((int)reader.Varint(MostOpened)));
+                var field = reader.Raw((int)reader.Varint(MostOpened));
+                Take(ref left, field.Length);
+                writer.Raw(field);
                 Limit(writer);
                 continue;
             }
             if (mark is not (Inside or Numbers) || mark == Inside && depth == Deepest) throw new PackedDataException("The region has an unknown form");
             ulong tag = reader.Varint(uint.MaxValue);
             var inner = new ByteWriter();
-            if (mark == Inside) Restore(ref reader, inner, depth + 1);
-            else RestoreNumbers(ref reader, inner);
+            if (mark == Inside) Restore(ref reader, inner, depth + 1, ref left);
+            else RestoreNumbers(ref reader, inner, ref left);
+            Take(ref left, inner.Span.Length);
             writer.Varint(tag);
             writer.Varint((ulong)inner.Span.Length);
             writer.Raw(inner.Span);
@@ -189,7 +197,13 @@ internal static class RegionFormat
         }
     }
 
-    static void RestoreNumbers(ref ByteReader reader, ByteWriter writer)
+    static void Take(ref long left, int length)
+    {
+        left -= length;
+        if (left < 0) throw new PackedDataException("The region is larger than any can be");
+    }
+
+    static void RestoreNumbers(ref ByteReader reader, ByteWriter writer, ref long left)
     {
         int side = (int)reader.Varint(MostSide), bytes = reader.U8(), count = side * side;
         if (side < 2 || bytes is < 1 or > 4) throw new PackedDataException("The region has an impossible map");
@@ -201,7 +215,9 @@ internal static class RegionFormat
             for (int weight = 0; weight < bytes; weight++) difference |= (uint)parts[weight * count + i] << 8 * weight;
             numbers[i] = unchecked((int)(difference >> 1 ^ (uint)-(int)(difference & 1)) + Expected(numbers, i, side));
             writer.Varint(unchecked((ulong)(long)numbers[i]));
-            if ((i & 0xFFFF) == 0) Limit(writer);
+            if ((i & 0xFFFF) != 0) continue;
+            Limit(writer);
+            if (writer.Span.Length > left) Take(ref left, writer.Span.Length);
         }
     }
 

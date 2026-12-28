@@ -104,7 +104,8 @@ internal sealed partial class WorldStore
             for (int height = 0; height < below.chunks.Length; height++) hidden &= !chunks.TryAdd(height, below.chunks[height]);
         }
         var there = chunks.Where(chunk => chunk.Value != null).ToList();
-        bool complete = mapChunk != null && there.Count > 0 && there[^1].Key == there.Count - 1;
+        // At the edge of what was explored, nothing is above the map chunk yet.
+        bool complete = mapChunk != null && (there.Count == 0 || there[^1].Key == there.Count - 1);
         return new Land(column, complete ? mapChunk : null, complete ? there.Select(chunk => chunk.Value!).ToArray() : null, fresh, packed, packed != null && hidden);
     }));
 

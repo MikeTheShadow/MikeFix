@@ -101,7 +101,8 @@ internal sealed class ColumnFormat : IDisposable
         long tables = (long)reader.Varint(long.MaxValue);
         if (tables == 0 != (kind == Whole)) throw new PackedDataException("The column names impossible tables");
         int chunks = (int)reader.Varint((ulong)(kind == Whole ? MostChunks : ColumnParts.MostHeight));
-        return chunks > 0 ? (kind, tables, chunks) : throw new PackedDataException("The column has no chunks");
+        // Where nothing is above the map chunk yet, it is kept whole.
+        return chunks > 0 || kind == Whole ? (kind, tables, chunks) : throw new PackedDataException("The column has no chunks");
     }
 
     static ByteWriter Head(int kind, long tables, int chunks)
@@ -117,12 +118,12 @@ internal sealed class ColumnFormat : IDisposable
     // ---- packing
 
     /// <summary>Null if the records have to stay as they are.</summary>
-    /// <param name="chunks">All of the column, from below</param>
+    /// <param name="chunks">All of the column, from below. There can be none yet</param>
     /// <param name="tables">Null: only kept whole</param>
     public byte[]? Pack(byte[] mapChunk, IReadOnlyList<byte[]> chunks, ColumnTables? tables)
     {
-        if (chunks.Count is 0 or > MostChunks || mapChunk.LongLength + chunks.Sum(chunk => chunk.LongLength) > MostColumn) return null;
-        byte[]? packed = tables == null || chunks.Count > ColumnParts.MostHeight ? null : PackApart(mapChunk, chunks, tables);
+        if (chunks.Count > MostChunks || mapChunk.LongLength + chunks.Sum(chunk => chunk.LongLength) > MostColumn) return null;
+        byte[]? packed = tables == null || chunks.Count is 0 or > ColumnParts.MostHeight ? null : PackApart(mapChunk, chunks, tables);
         if (packed != null && Comes(packed, mapChunk, chunks, tables)) return packed;
         packed = PackWhole(mapChunk, chunks);
         return packed != null && Comes(packed, mapChunk, chunks, null) ? packed : null;
@@ -203,6 +204,8 @@ internal sealed class ColumnFormat : IDisposable
             for (int i = 0; i < chunks.Count; i++)
             {
                 if (!TakeChunk(chunks[i], i)) return false;
+                // Each of the game's frames may open to that much, and all of them together to more than fits into any buffer.
+                if (side.Rest.Span.Length > MostRest) return false;
             }
             return true;
         }
@@ -249,6 +252,25 @@ internal sealed class ColumnFormat : IDisposable
         side.Rest.Raw(field);
     }
 
+    /// <summary>The other way round: only what <see cref="Keep"/> was given can stand there.</summary>
+    static void CheckKept(ref ByteReader rest, bool inMapChunk)
+    {
+        var reader = new ByteReader(rest.Raw((int)rest.Varint(MostRest)));
+        var field = Field.Read(ref reader);
+        if (!reader.AtEnd || (inMapChunk ? MapOf(field) >= 0 : IsTaken(field.Number))) throw Impossible;
+    }
+
+    /// <summary>Fields of a chunk that have marks of their own.</summary>
+    static bool IsTaken(int number) => number is 1 or 2 or 3 or 16;
+
+    /// <summary>Which map of the core this field of a map chunk belongs to, or less than 0.</summary>
+    static int MapOf(in Field field)
+    {
+        int map = MapFields.IndexOf(field.Number);
+        bool isMap = map >= 0 && (map < NumberMaps ? field.Type == 0 : field.Type == 2 && field.Value.Length == (map == CaveMap ? ColumnParts.Layer : ColumnParts.Layer * 4));
+        return isMap ? map : -1;
+    }
+
     bool TakeMaps(byte[] mapChunk)
     {
         var reader = new ByteReader(mapChunk);
@@ -256,14 +278,13 @@ internal sealed class ColumnFormat : IDisposable
         while (!reader.AtEnd)
         {
             var field = Field.Read(ref reader);
-            int map = MapFields.IndexOf(field.Number);
-            var numbers = map < 0 ? default : side.Parts.Maps.AsSpan(map * ColumnParts.Layer, ColumnParts.Layer);
-            bool isMap = map >= 0 && (map < NumberMaps ? field.Type == 0 : field.Type == 2 && field.Value.Length == (map == CaveMap ? ColumnParts.Layer : ColumnParts.Layer * 4));
-            if (!isMap)
+            int map = MapOf(field);
+            if (map < 0)
             {
                 Keep(field.All);
                 continue;
             }
+            var numbers = side.Parts.Maps.AsSpan(map * ColumnParts.Layer, ColumnParts.Layer);
             if ((taken & 1 << map) != 0) return false;
             taken |= 1 << map;
             side.Rest.U8(FirstMap + map);
@@ -295,7 +316,7 @@ internal sealed class ColumnFormat : IDisposable
         while (!reader.AtEnd)
         {
             var field = Field.Read(ref reader);
-            if (field.Number is not (1 or 2 or 3 or 16))
+            if (!IsTaken(field.Number))
             {
                 Keep(field.All);
                 continue;
@@ -468,7 +489,7 @@ internal sealed class ColumnFormat : IDisposable
         int maps = 0;
         for (byte mark; (mark = rest.U8()) != End;)
         {
-            if (mark == AsItWas) rest.Raw((int)rest.Varint(MostRest));
+            if (mark == AsItWas) CheckKept(ref rest, inMapChunk: true);
             else if (mark >= FirstMap && mark < FirstMap + ColumnParts.MapCount && (maps & 1 << mark - FirstMap) == 0) maps |= 1 << mark - FirstMap;
             else throw Impossible;
         }
@@ -482,7 +503,7 @@ internal sealed class ColumnFormat : IDisposable
             {
                 if (mark == AsItWas)
                 {
-                    rest.Raw((int)rest.Varint(MostRest));
+                    CheckKept(ref rest, inMapChunk: false);
                     continue;
                 }
                 int field = mark switch
