@@ -15,12 +15,15 @@ namespace MikeFix.SmallWorlds;
 /// <param name="note">For the log</param>
 internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, Func<long, bool> isRegionLoaded, Action<string> note) : IDisposable
 {
-    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20, LearnAgainAfterMs = 600_000;
+    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20;
 
     /// <summary>In complete columns. Fewer say too little about a world, and are little to save.</summary>
     public const int Least = 250;
 
     internal int LeastToLearn = Least, EnoughToLearn = 600, LearnAgain = 1200;
+
+    /// <summary>After something was learned that couldn't be saved.</summary>
+    internal long LearnAgainAfterMs = 600_000;
 
     /// <summary>For so long, nothing of it was saved.</summary>
     internal long SettledMs = 60_000;
