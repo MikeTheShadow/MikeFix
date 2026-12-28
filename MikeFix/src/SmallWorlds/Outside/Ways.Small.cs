@@ -64,8 +64,9 @@ internal static partial class Ways
 
     /// <summary>A small world with exactly the same content.</summary>
     /// <param name="note">Told how far it is</param>
+    /// <param name="stop">Leaves everything as it was, with an <see cref="OperationCanceledException"/></param>
     /// <returns>How many records are in it. All have been compared</returns>
-    public static int ToSmall(string world, Action<string>? note = null) => Prepare(world, 1, null, world =>
+    public static int ToSmall(string world, Action<string>? note = null, CancellationToken stop = default) => Prepare(world, 1, null, world =>
     {
         string unfinished = world + Exchange.New + SafeFiles.Unfinished;
         using var plain = WorldCheck.Open(world, SqliteOpenMode.ReadOnly);
@@ -74,7 +75,7 @@ internal static partial class Ways
         if (WhyNotSmall(plain, state, quick: false) is { } why) throw new NotPossibleException(why);
         // What is damaged now would be damaged for good, with checksums that say it is sound.
         if (Rows(plain, state, "pragma integrity_check").Select(row => (string)row[0]).ToList() is not ["ok"] and var problems) throw new NotPossibleException($"The world is damaged: {problems[0].Split('\n')[^1]}");
-        note?.Invoke("the world is sound. Packing it");
+        stop.ThrowIfCancellationRequested();
         using (var small = WorldCheck.Open(unfinished, SqliteOpenMode.ReadWriteCreate))
         {
             // It counts only once it is flushed as a whole and compared.
@@ -82,25 +83,24 @@ internal static partial class Ways
             Run(small, null, "pragma synchronous=off");
             WorldLayout.Create(small);
             using var step = small.BeginTransaction();
-            new Filling(plain, state, small, step, note).All();
+            new Filling(plain, state, small, step, note, stop).All();
             step.Commit();
         }
         SafeFiles.Flush(unfinished);
-        note?.Invoke("packed. Comparing all of it with the world as it was");
         if (WorldCheck.Check(unfinished) is { Verdict: not Verdict.Sound } result) throw new IOException($"The new file is not sound ({result.Problems[0]}). Look at the disk");
         int records;
         // As the game will read it.
         using (var made = WorldCheck.Open(unfinished, SqliteOpenMode.ReadOnly))
-        using (var madeState = made.BeginTransaction(deferred: true)) records = Compare(world, plain, state, unfinished, made, madeState);
+        using (var madeState = made.BeginTransaction(deferred: true)) records = Compare(world, plain, state, unfinished, made, madeState, note, stop);
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;
     });
 
     /// <summary>Runs on several threads and throws what went wrong first, as it was.</summary>
-    static void OnThreads<T>(IEnumerable<T> work, Func<Action<T>> start)
+    static void OnThreads<T>(IEnumerable<T> work, CancellationToken stop, Func<Action<T>> start)
     {
         var failed = new ConcurrentQueue<System.Runtime.ExceptionServices.ExceptionDispatchInfo>();
-        Parallel.ForEach(work, new ParallelOptions { MaxDegreeOfParallelism = Threads }, () => (Action<T>?)null, (one, loop, _, mine) =>
+        Parallel.ForEach(work, new ParallelOptions { MaxDegreeOfParallelism = Threads, CancellationToken = stop }, () => (Action<T>?)null, (one, loop, _, mine) =>
         {
             try { (mine ??= start())(one); }
             catch (Exception e)
@@ -113,8 +113,22 @@ internal static partial class Ways
         if (failed.TryDequeue(out var first)) first.Throw();
     }
 
+    /// <summary>Tells every tenth of the way. From one thread at a time.</summary>
+    sealed class Progress(Action<string>? note, string what, long all)
+    {
+        long done, told;
+
+        public void Add(int more)
+        {
+            done += more;
+            if (note == null || done * 10 / all == told) return;
+            told = done * 10 / all;
+            note($"{what}: {told * 10} %");
+        }
+    }
+
     /// <summary>Writes the content of a world of the game into an empty small one.</summary>
-    sealed class Filling(SqliteConnection plain, SqliteTransaction state, SqliteConnection small, SqliteTransaction step, Action<string>? note)
+    sealed class Filling(SqliteConnection plain, SqliteTransaction state, SqliteConnection small, SqliteTransaction step, Action<string>? note, CancellationToken stop)
     {
         readonly Dictionary<long, byte[]> list = [];
         long total;
@@ -215,12 +229,12 @@ internal static partial class Ways
             var formats = new ConcurrentBag<ColumnFormat>();
             try
             {
-                int done = 0, told = 0;
+                var progress = new Progress(note, "Packing", complete.Count);
                 foreach (var part in complete.Chunk(ColumnsAtOnce))
                 {
                     var land = part.Select(Whole).ToArray();
                     var packed = new byte[]?[part.Length];
-                    OnThreads(Enumerable.Range(0, part.Length), () => i =>
+                    OnThreads(Enumerable.Range(0, part.Length), stop, () => i =>
                     {
                         if (!formats.TryTake(out var format)) format = new();
                         try { packed[i] = format.Pack(land[i].mapChunk, land[i].chunks, tables); }
@@ -237,10 +251,7 @@ internal static partial class Ways
                             for (int y = 0; y < land[i].chunks.Length; y++) Fresh(RecordKind.Chunk, WorldLayout.At(part[i], y), land[i].chunks[y]);
                         }
                     }
-                    done += part.Length;
-                    if (done * 10L / complete.Count == told) continue;
-                    told = (int)(done * 10L / complete.Count);
-                    note?.Invoke($"{told * 10} % packed");
+                    progress.Add(part.Length);
                 }
             }
             finally
@@ -263,7 +274,7 @@ internal static partial class Ways
             }
             if (learning.Count < WorldPacker.Least) return null;
             byte[] saved;
-            using (var learned = learning.Build(1, Threads, CancellationToken.None)) saved = learned.Save();
+            using (var learned = learning.Build(1, Threads, stop)) saved = learned.Save();
             long sum = WorldLayout.Sum(WorldLayout.NameOfTables(learning.Count), 1, saved);
             Run(small, step, $"insert into {WorldLayout.Tables}(id, samples, data, sum) values(1,$1,$2,$3)", (long)learning.Count, saved, sum);
             total = unchecked(total + sum);
@@ -277,7 +288,7 @@ internal static partial class Ways
             {
                 var regions = part.Select(position => Read(RecordKind.MapRegion, position)).ToArray();
                 var packed = new byte[]?[part.Length];
-                OnThreads(Enumerable.Range(0, part.Length), () => i => packed[i] = RegionFormat.Pack(regions[i]));
+                OnThreads(Enumerable.Range(0, part.Length), stop, () => i => packed[i] = RegionFormat.Pack(regions[i]));
                 for (int i = 0; i < part.Length; i++)
                 {
                     List(RecordKind.MapRegion, part[i]);
@@ -290,10 +301,12 @@ internal static partial class Ways
 
     /// <summary>Compares each record of a world of the game with a small one, whichever was made from the other, on connections of its own.</summary>
     /// <returns>How many there are</returns>
-    static int Compare(string plainWorld, SqliteConnection plain, SqliteTransaction plainState, string smallWorld, SqliteConnection small, SqliteTransaction smallState)
+    static int Compare(string plainWorld, SqliteConnection plain, SqliteTransaction plainState, string smallWorld, SqliteConnection small, SqliteTransaction smallState,
+        Action<string>? note = null, CancellationToken stop = default)
     {
         const string different = "The new file is not the same", look = "Look at the disk";
         int records = 0;
+        var progress = new Progress(note, "Comparing", Math.Max(1, Enum.GetValues<RecordKind>().Sum(kind => (long)Rows(plain, plainState, $"select count(*) from {TheirTable(kind)}").Single()[0])));
         using (var land = LandReader.On(small, smallState))
         using (var readers = new Readers(smallWorld))
         {
@@ -304,7 +317,7 @@ internal static partial class Ways
                 var sides = new ConcurrentBag<SqliteConnection>();
                 try
                 {
-                    OnThreads(LandReader.ColumnByColumn(positions).Chunk(ComparedAtOnce), () =>
+                    OnThreads(LandReader.ColumnByColumn(positions).Chunk(ComparedAtOnce), stop, () =>
                     {
                         var theirs = WorldCheck.Open(plainWorld, SqliteOpenMode.ReadOnly);
                         sides.Add(theirs);
@@ -319,6 +332,7 @@ internal static partial class Ways
                                 if (command.ExecuteScalar() is not byte[] data || !data.AsSpan().SequenceEqual(reader.Read(kind, position))) throw new IOException($"{different} ({TheirTable(kind)} {position}). {look}");
                             }
                             Interlocked.Add(ref records, part.Length);
+                            lock (progress) progress.Add(part.Length);
                         });
                     });
                 }

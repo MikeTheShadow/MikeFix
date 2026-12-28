@@ -196,7 +196,8 @@ public class MikeFixConfig
     public bool NoticePauseSooner = true;
 
     /// <summary>
-    /// Allows worlds to be made smaller. Off: no world is. One that is small already opens either way, since the game can't open it without MikeFix.
+    /// Allows worlds to be made smaller, with the command /smallworld. Off: no world is, also not one that was to be made smaller at its next start. One that is small already opens either
+    /// way, since the game can't open it without MikeFix, and can always be made a normal one again.
     /// </summary>
     [Group(Group.LessWork)]
     public bool SmallWorlds = false;

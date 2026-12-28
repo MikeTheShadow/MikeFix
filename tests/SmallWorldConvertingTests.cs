@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Reflection;
 using HarmonyLib;
 using Microsoft.Data.Sqlite;
@@ -253,6 +254,49 @@ public sealed class SmallWorldConvertingTests : IDisposable
         }
         Assert.Contains("world.vcdbs.small-1", told[1]);
         Assert.Equal(before, Content(World));
+    }
+
+    /// <summary>The loading screen of the game has a button for that, and shows what is said.</summary>
+    [Theory]
+    [InlineData(false, "Packing")]
+    [InlineData(false, "Comparing")]
+    [InlineData(true, "Unpacking")]
+    [InlineData(true, "Comparing")]
+    public void Whoever_waits_sees_how_far_it_is_and_can_stop_it(bool back, string at)
+    {
+        MakePlain();
+        if (back)
+        {
+            Ways.ToSmall(World);
+            File.Move(World + Exchange.New, World, overwrite: true);
+            // As it is once it was open: that is in the head of the file.
+            using (var small = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(small, "pragma journal_mode=wal");
+        }
+        byte[] before = File.ReadAllBytes(World);
+        Wish.Write(World, back ? Aim.Normal : Aim.Small, "id");
+        List<string> said = [];
+        using var stop = new CancellationTokenSource();
+        using (var database = Opened())
+        {
+            Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add, null, text =>
+            {
+                said.Add(text);
+                if (text.StartsWith(at) && text.Contains('%')) stop.Cancel();
+            }, stop.Token));
+            Assert.Contains("cancel", said[0]);
+            Assert.StartsWith(at, said[^1]);
+        }
+        Assert.Empty(told);
+        Assert.Equal(["world.vcdbs", "world.vcdbs.mikefix-wish"], Beside());
+        Assert.Equal(before, File.ReadAllBytes(World));
+
+        // Whoever comes back is told, and it isn't tried by itself.
+        using (var database = Opened()) Assert.Null(Start(database, out _));
+        Assert.Contains("ended in the middle", Assert.Single(told));
+        Assert.Equal(["world.vcdbs"], Beside());
+        // A small one was really opened this time, which changes its head.
+        if (back) Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        else Assert.Equal(before, File.ReadAllBytes(World));
     }
 
     [Fact]

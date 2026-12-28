@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Microsoft.Data.Sqlite;
 
 namespace MikeFix.SmallWorlds.Outside;
@@ -91,7 +92,9 @@ internal static partial class Ways
     /// <summary>A file as the game makes it, without anything of MikeFix. Works with every version of the game.</summary>
     /// <returns>How many records are in it. All have been compared</returns>
     /// <param name="freeOn">What is free on the disk of a folder, if not what the system says</param>
-    public static int ToNormal(string world, Func<string, long?>? freeOn = null) => Prepare(world, 1, null, world =>
+    /// <param name="note">Told how far it is</param>
+    /// <param name="stop">Leaves everything as it was, with an <see cref="OperationCanceledException"/></param>
+    public static int ToNormal(string world, Func<string, long?>? freeOn = null, Action<string>? note = null, CancellationToken stop = default) => Prepare(world, 1, null, world =>
     {
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
@@ -114,16 +117,18 @@ internal static partial class Ways
                 using var step = normal.BeginTransaction();
                 foreach (var table in theirTables) Run(normal, step, table);
                 using var readers = new Readers(world);
+                var positions = Enum.GetValues<RecordKind>().ToDictionary(kind => kind, land.Positions);
+                var progress = new Progress(note, "Unpacking", Math.Max(1, positions.Values.Sum(all => (long)all.Count)));
                 foreach (var kind in Enum.GetValues<RecordKind>())
                 {
                     using var write = normal.CreateCommand();
                     write.Transaction = step;
                     write.CommandText = $"insert into {TheirTable(kind)} values($1,$2)";
-                    foreach (var part in LandReader.ColumnByColumn(land.Positions(kind)).Chunk(ComparedAtOnce * Threads * 4))
+                    foreach (var part in LandReader.ColumnByColumn(positions[kind]).Chunk(ComparedAtOnce * Threads * 4))
                     {
                         var data = new byte[]?[part.Length];
                         // Pieces of neighbours, so that a column isn't unpacked on several threads.
-                        OnThreads(Enumerable.Range(0, (part.Length + ComparedAtOnce - 1) / ComparedAtOnce), () => piece => readers.With(reader =>
+                        OnThreads(Enumerable.Range(0, (part.Length + ComparedAtOnce - 1) / ComparedAtOnce), stop, () => piece => readers.With(reader =>
                         {
                             for (int i = piece * ComparedAtOnce; i < Math.Min(part.Length, (piece + 1) * ComparedAtOnce); i++) data[i] = reader.Read(kind, part[i]);
                         }));
@@ -134,6 +139,7 @@ internal static partial class Ways
                             write.Parameters.AddWithValue("$2", data[i]);
                             write.ExecuteNonQuery();
                         }
+                        progress.Add(part.Length);
                     }
                 }
                 foreach (var (from, insert) in sameRows)
@@ -159,7 +165,7 @@ internal static partial class Ways
             if (Rows(again, null, "pragma integrity_check").Select(row => (string)row[0]).ToList() is not ["ok"]) throw new IOException("The new file is damaged. Look at the disk");
             using var stateAgain = again.BeginTransaction(deferred: true);
             // Unpacked once more for this, by readers that have nothing in memory from the first time.
-            records = Compare(unfinished, again, stateAgain, world, small, state);
+            records = Compare(unfinished, again, stateAgain, world, small, state, note, stop);
         }
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;

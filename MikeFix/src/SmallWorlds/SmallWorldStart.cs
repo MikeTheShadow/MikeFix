@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using HarmonyLib;
 using Microsoft.Data.Sqlite;
 using Vintagestory.API.Common;
@@ -41,7 +42,13 @@ internal static class SmallWorldStart
         bool pastUs = ReadsPastUs(thread);
         string id = api.WorldManager.SaveGame?.SavegameIdentifier ?? "";
         string? program = null;
-        string? refused = Converting.Begin(database, id, MF.Config.SmallWorlds, server.Config.CorruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs));
+        string? refused;
+        // The loading screen has a button to cancel. The game then waits until this is through.
+        using (var stop = new CancellationTokenSource())
+        using (new System.Threading.Timer(_ => StopIfEnding(server, stop), null, 100, 100))
+        {
+            refused = Converting.Begin(database, id, MF.Config.SmallWorlds, server.Config.CorruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs), Say, stop.Token);
+        }
         // A normal world may have come out of it, but if it wasn't finished, the way to finish it is needed.
         if (refused != null) program = MakeWayIn(database.DatabaseFilename);
         if (refused != null && program != null) refused += $" ({program})";
@@ -70,6 +77,9 @@ internal static class SmallWorldStart
         static int Z(long position) => (int)(position >> 27 & 0x3FFFFF);
 
         string? MakeWayIn(string world) => WayIn.Make(Path.Combine(GamePaths.DataPath, "MikeFix"), world, why => log.Warning("{0}", why));
+
+        // The loading screen of a singleplayer world only shows this kind, and the console of a server doesn't show it.
+        void Say(string text) => log.Log(server.IsDedicatedServer ? EnumLogType.Notification : EnumLogType.StoryEvent, "{0}", text);
 
         // Nobody has joined yet. The first one who may do something about it is told.
         void TellWhoCanChangeIt(string text)
@@ -104,6 +114,15 @@ internal static class SmallWorldStart
                 api.BroadcastMessageToAllGroups("[MikeFix] " + text, EnumChatType.Notification);
             }
         }
+    }
+
+    static void StopIfEnding(ServerMain server, CancellationTokenSource stop)
+    {
+        try
+        {
+            if (server.exitState is { Exit: true }) stop.Cancel();
+        }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>With small worlds switched off, only a small world has them: it has to be possible to turn it back.</summary>

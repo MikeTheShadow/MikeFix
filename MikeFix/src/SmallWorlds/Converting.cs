@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using HarmonyLib;
 using Microsoft.Data.Sqlite;
 using MikeFix.SmallWorlds.Outside;
@@ -19,8 +20,11 @@ internal static class Converting
     /// <param name="allowed">If small worlds are switched on. Turning one back is always allowed</param>
     /// <param name="tell">For the players</param>
     /// <param name="whyNotSmall">Why a small world couldn't be opened here, if that is so</param>
+    /// <param name="say">For whoever waits for it: how far it is</param>
+    /// <param name="stop">If they don't want to wait any more</param>
     /// <returns>Why the world can't be opened now. Null if it is open, whether anything was done or not</returns>
-    public static string? Begin(GameDatabase database, string id, bool allowed, bool corruptionProtection, ILogger log, Action<string> tell, string? whyNotSmall = null)
+    public static string? Begin(GameDatabase database, string id, bool allowed, bool corruptionProtection, ILogger log, Action<string> tell, string? whyNotSmall = null,
+        Action<string>? say = null, CancellationToken stop = default)
     {
         string path = SafeFiles.Real(database.DatabaseFilename), name = Path.GetFileName(path);
         if (!Wish.Exists(path)) return null;
@@ -62,18 +66,27 @@ internal static class Converting
         place.SetValue(database, new RefusedConnection("The world is being changed"));
         if (isSmall) WorldCheck.NoFoldingOnClose(connection);
         theirs.Dispose();
-        string text;
+        string? text;
         try
         {
-            text = begun ? CutOff(path, aim) : Change(path, wish.aim, log);
+            text = begun ? CutOff(path, aim) : Change(path, wish.aim, log, say, stop);
+        }
+        catch (OperationCanceledException)
+        {
+            // Nobody is there to be told now. The wish stays as begun, so the next start does it.
+            log.Notification("The world was not made {0}, because the game is ending. It is as it was", aim);
+            text = null;
         }
         catch (Exception e)
         {
             log.Error("The world was not made {0}: {1}", aim, e);
             text = $"The world was not made {aim}, and is as it was: {e.Message}";
         }
-        Remove(path, log);
-        tell(text);
+        if (text != null)
+        {
+            Remove(path, log);
+            tell(text);
+        }
         // What is there now can't be opened by the game, and somebody has to look at it. A normal start would call the world corrupted.
         if (File.Exists(path + Exchange.Note)) return $"{text}. This isn't finished: please read {Path.GetFileName(Exchange.NoteOf(path))} beside the world";
         try
@@ -97,7 +110,7 @@ internal static class Converting
         return $"The world was to be made {aim} at the last start, but the game was ended in the middle. Nothing is lost. If you still want it, use the command again";
     }
 
-    static string Change(string path, Aim aim, ILogger log)
+    static string Change(string path, Aim aim, ILogger log, Action<string>? say, CancellationToken stop)
     {
         var time = System.Diagnostics.Stopwatch.StartNew();
         string name = Path.GetFileName(path);
@@ -106,10 +119,12 @@ internal static class Converting
         if (Exchange.Continue(path, alone: true) != Exchange.Outcome.Nothing) throw new IOException("Something else was cut off before, and is finished now. Look at the world, and use the command again if you still want this");
         long before = Report.Size(path) + Report.Size(path + "-wal");
         log.Notification("{0} is being made {1}. This can take minutes. The world itself isn't touched until the new file is complete", name, aim == Aim.Small ? "smaller" : "a normal world");
+        say?.Invoke($"The world is being made {(aim == Aim.Small ? "smaller" : "a normal one again")}. This can take minutes. If you cancel it, the world stays as it is");
         try
         {
             var made = Exchange.StateOf(path);
-            int records = aim == Aim.Small ? Ways.ToSmall(path, text => log.Notification("The small world: {0}", text)) : Ways.ToNormal(path);
+            int records = aim == Aim.Small ? Ways.ToSmall(path, say, stop) : Ways.ToNormal(path, note: say, stop: stop);
+            stop.ThrowIfCancellationRequested();
             long after = Report.Size(path + Exchange.New);
             string old = Exchange.Put(path, aim == Aim.Small ? "before-mikefix" : "small", made: made, alone: true);
             log.Notification("Done in {0} s: {1} records, all compared", time.ElapsedMilliseconds / 1000, records);
