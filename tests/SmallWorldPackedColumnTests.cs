@@ -156,6 +156,8 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
         ["blocks of one kind, without a frame"] = fields => Replaced(fields, 1, Field(1, Blocks(List(5), null, false))),
         ["light of one kind, with a frame of nothing"] = fields => Replaced(Replaced(fields, 2, Field(2, Frame([]))), 3, Field(3, Frame(List(5)))),
         ["a list of lights without light"] = fields => Replaced(fields, 2, Field(2)),
+        // The game does this to many chunks, up to one in ten columns has one.
+        ["light and its list both with a frame of nothing"] = fields => Replaced(Replaced(fields, 2, Field(2, Frame([]))), 3, Field(3, Frame([]))),
         ["more bits than needed"] = fields => Replaced(fields, 1, Field(1, Blocks(List(5, 6), Planes(new byte[Voxels], 8), true)))
     };
 
@@ -229,6 +231,7 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
     {
         ["a voxel outside its list"] = fields => Replaced(fields, 1, Field(1, Blocks(List(5, 6, 7), Planes(Enumerable.Repeat((byte)3, Voxels).ToArray(), 2), true))),
         ["light without its list"] = fields => fields.Where(field => field.Key != 3).Select(field => field.Value),
+        ["light with an empty list"] = fields => Replaced(fields, 3, Field(3, Frame([]))),
         ["light outside its list"] = fields => Replaced(Replaced(fields, 2, Field(2, Frame(Planes(Enumerable.Repeat((byte)3, Voxels).ToArray(), 2)))), 3, Field(3, Frame(List(5, 6, 7)))),
         ["a list length of int.MinValue"] = fields => Replaced(fields, 1, Field(1, 0, 0, 0, 128, 1, 2, 3)),
         ["a list length beyond the end"] = fields => Replaced(fields, 1, Field(1, 200, 0, 0, 0, 1, 2, 3)),

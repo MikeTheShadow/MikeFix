@@ -322,8 +322,8 @@ internal sealed class ColumnFormat : IDisposable
             }
             else if (isList)
             {
-                if (!ReadList(opened, light)) return false;
-                hasList = true;
+                hasList = !opened.IsEmpty;
+                if (hasList && !ReadList(opened, light)) return false;
                 rest.U8(LightList);
                 rest.Varint((ulong)opened.Length);
                 rest.Raw(opened);
@@ -341,7 +341,7 @@ internal sealed class ColumnFormat : IDisposable
         return FitsLight(light, hasList) && !parts.HasImpossible(1, at);
     }
 
-    /// <summary>Light with bits needs a list for them. Without bits, all is the first of the list, or 0.</summary>
+    /// <summary>Light with bits needs a list for them. Without bits, all is the first of the list, or 0 if that is empty or not there: the game has both.</summary>
     static bool FitsLight(ColumnParts.Palette light, bool hasList)
     {
         if (light.Bits == 0) light.Count = 1;
@@ -503,8 +503,10 @@ internal sealed class ColumnFormat : IDisposable
                         if (light.Bits > MostBits) throw Impossible;
                         break;
                     case LightList:
-                        few = hasList = true;
-                        if (!ReadList(rest.Raw((int)rest.Varint(ColumnParts.MostKinds * 4)), light)) throw Impossible;
+                        few = true;
+                        var lights = rest.Raw((int)rest.Varint(ColumnParts.MostKinds * 4));
+                        hasList = !lights.IsEmpty;
+                        if (hasList && !ReadList(lights, light)) throw Impossible;
                         break;
                     case ManyLight or ManyLightList:
                         many = true;
