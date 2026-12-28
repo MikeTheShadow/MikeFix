@@ -23,7 +23,7 @@ public sealed class SmallWorldPackedRegionTests
 
     static readonly int[] maps = [1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 17, 18], dictionaries = [8, 10, 16];
 
-    static byte[] Region(int seed) => Join(Enumerable.Range(1, 23).Select(field =>
+    internal static byte[] Region(int seed) => Join(Enumerable.Range(1, 23).Select(field =>
         maps.Contains(field) ? Field(field, Map(Smooth(seed + field)))
         : dictionaries.Contains(field) ? Join([Field(field, Entry("copper", Map(Smooth(seed + field)))), Field(field, Entry("tin", Map(Smooth(seed + field + 50))))])
         : field is 19 ? Number(19, 3) : Field(field, SmallWorldFiles.Bytes(field, 60))));
