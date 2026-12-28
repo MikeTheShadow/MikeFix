@@ -11,7 +11,8 @@ namespace MikeFix.SmallWorlds;
 /// Changes nothing. Only for one thread at a time.
 /// </summary>
 /// <param name="command">Gives a statement with its values, ready to run</param>
-internal sealed class LandReader(Func<string, object?[], SqliteCommand> command) : IDisposable
+/// <param name="own">The statements that belong to the reader and are closed with it. Null if somebody else closes them</param>
+internal sealed class LandReader(Func<string, object?[], SqliteCommand> command, Dictionary<string, SqliteCommand>? own = null) : IDisposable
 {
     /// <summary>The game asks for a column chunk by chunk, and for some columns at once.</summary>
     const int MostKept = 8;
@@ -25,6 +26,12 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
 
     public void Dispose()
     {
+        // The connection doesn't always know them all: it only finds what the garbage collector hasn't looked at yet. SQLite would keep the world open until later.
+        if (own != null)
+        {
+            foreach (var one in own.Values) one.Dispose();
+            own.Clear();
+        }
         format.Dispose();
         foreach (var one in tables.Values) one.Dispose();
         tables.Clear();
@@ -244,7 +251,7 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
     /// <summary>The newest ones, or 0.</summary>
     public long NewestTables() => Convert.ToInt64(Command($"select coalesce(max(id), 0) from {WorldLayout.Tables}").ExecuteScalar());
 
-    /// <summary>For a connection that only reads.</summary>
+    /// <summary>For a connection that only reads. Has to be closed before the connection.</summary>
     public static LandReader On(SqliteConnection connection, SqliteTransaction transaction)
     {
         var commands = new Dictionary<string, SqliteCommand>();
@@ -259,6 +266,6 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
             command.Parameters.Clear();
             for (int i = 0; i < values.Length; i++) command.Parameters.AddWithValue("$" + (i + 1), values[i] ?? DBNull.Value);
             return command;
-        });
+        }, commands);
     }
 }

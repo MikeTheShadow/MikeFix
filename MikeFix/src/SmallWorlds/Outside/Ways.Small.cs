@@ -83,7 +83,7 @@ internal static partial class Ways
             Run(small, null, "pragma synchronous=off");
             WorldLayout.Create(small);
             using var step = small.BeginTransaction();
-            new Filling(plain, state, small, step, note, stop).All();
+            using (var filling = new Filling(plain, state, small, step, note, stop)) filling.All();
             step.Commit();
         }
         SafeFiles.Flush(unfinished);
@@ -128,7 +128,7 @@ internal static partial class Ways
     }
 
     /// <summary>Writes the content of a world of the game into an empty small one.</summary>
-    sealed class Filling(SqliteConnection plain, SqliteTransaction state, SqliteConnection small, SqliteTransaction step, Action<string>? note, CancellationToken stop)
+    sealed class Filling(SqliteConnection plain, SqliteTransaction state, SqliteConnection small, SqliteTransaction step, Action<string>? note, CancellationToken stop) : IDisposable
     {
         readonly Dictionary<long, byte[]> list = [];
         long total;
@@ -158,6 +158,13 @@ internal static partial class Ways
         }
 
         readonly Dictionary<string, SqliteCommand> commands = [];
+
+        /// <summary>Before the connections are closed, see <see cref="LandReader.Dispose"/>.</summary>
+        public void Dispose()
+        {
+            foreach (var one in commands.Values) one.Dispose();
+            foreach (var one in reading.Values) one.Dispose();
+        }
 
         void Add(string table, long place, byte[] data, long sum)
         {
@@ -367,8 +374,16 @@ internal static partial class Ways
             if (!free.TryTake(out var one))
             {
                 var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly);
-                var state = connection.BeginTransaction(deferred: true);
-                one = (connection, state, LandReader.On(connection, state));
+                try
+                {
+                    var state = connection.BeginTransaction(deferred: true);
+                    one = (connection, state, LandReader.On(connection, state));
+                }
+                catch
+                {
+                    connection.Dispose();
+                    throw;
+                }
             }
             try { work(one.land); }
             finally { free.Add(one); }
