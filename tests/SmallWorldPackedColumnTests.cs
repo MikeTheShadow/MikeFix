@@ -322,6 +322,19 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
         Back(Apart, map, chunks, tables);
     }
 
+    /// <summary>Whatever nobody thought of: one column that isn't packed is no loss, but an error would stop all others.</summary>
+    [Fact]
+    public void An_error_nobody_thought_of_leaves_only_this_column_as_it_is()
+    {
+        var (map, chunks) = Column(1, SampleKind.Ordinary);
+        format.Fault = _ => throw new IndexOutOfRangeException();
+        Assert.Equal(2, ColumnFormat.Look(format.Pack(map, chunks, tables)).kind);
+        format.FaultAfterProof = _ => throw new OverflowException();
+        Assert.Null(format.Pack(map, chunks, tables));
+        (format.Fault, format.FaultAfterProof) = (null, null);
+        Back(Apart, map, chunks, tables);
+    }
+
     /// <summary>A packed column whose frame and sums are fine, so that only our own checks are left.</summary>
     /// <param name="change">Gets the opened rest</param>
     byte[] WithRest(byte[] packed, Func<byte[], byte[]> change)

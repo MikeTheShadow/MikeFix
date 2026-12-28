@@ -218,6 +218,10 @@ internal static class SmallWorldStart
                 reason = $"{name} was made smaller by MikeFix, and this version of MikeFix has only been tested with Vintage Story {string.Join(", ", TestedVersions)}, not with {gameVersion}. "
                     + "Wait for an update of MikeFix, or go back to the version of the game you had before.";
             }
+            else if (SafeFiles.WhyNotThisLink(database.DatabaseFilename) is { } link)
+            {
+                reason = $"{link}.";
+            }
             else if (pastUs)
             {
                 reason = $"This server reads chunks past MikeFix, and {name} was made smaller by MikeFix. Set \"Enabled\" to false below \"ChunkIo\" in stratum-performance.json, and start the server again.";

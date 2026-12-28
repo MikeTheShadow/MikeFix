@@ -38,6 +38,7 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
     /// <exception cref="WorldDamagedException">If it isn't there, but should be, or isn't what was saved</exception>
     public byte[]? Read(RecordKind kind, long position)
     {
+        if (!WorldLayout.Fits(kind, position)) return null;
         var (found, data, _) = Fresh(kind, position);
         if (data != null) return data;
         bool listed = Listed(kind, position);
@@ -49,6 +50,7 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
 
     public bool Exists(RecordKind kind, long position)
     {
+        if (!WorldLayout.Fits(kind, position)) return false;
         var there = Command($"select data is not null from {WorldLayout.TableOf(kind)} where position=$1", position).ExecuteScalar();
         if (there is 1L) return true;
         if (!Listed(kind, position)) return false;

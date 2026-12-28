@@ -92,6 +92,7 @@ internal sealed partial class WorldStore : IDisposable
         while (names.Read()) players.Add(names.GetString(0));
         names.Close();
         FindFresh();
+        MapChunks = land.Positions(RecordKind.MapChunk).Count;
         // The log has its name now, and nothing is saved before that name is on the disk. SQLite flushes the folder too, but doesn't say if that failed.
         SafeFiles.FlushFolderOf(path);
     }
@@ -811,11 +812,13 @@ internal sealed partial class WorldStore : IDisposable
 
     void Write(Call call)
     {
+        var written = new List<long>();
+        int more = 0;
         Step((ref long total) =>
         {
             switch (call)
             {
-                case Records records: Write(records, ref total); break;
+                case Records records: more = Write(records, written, ref total); break;
                 case PlayerCall player: Write(player, ref total); break;
                 case GameCall game: Write(game, ref total); break;
             }
@@ -823,7 +826,8 @@ internal sealed partial class WorldStore : IDisposable
         });
         if (call is Records changed)
         {
-            foreach (long position in changed.Rows.Keys) NoteFresh(changed.Kind, position, clock());
+            foreach (long position in written) NoteFresh(changed.Kind, position, clock());
+            if (changed.Kind == RecordKind.MapChunk) MapChunks += more;
         }
         if (call is PlayerCall { Data: null } gone) players.Remove(gone.Uid);
         else if (call is PlayerCall saved) players.Add(saved.Uid);
@@ -835,8 +839,11 @@ internal sealed partial class WorldStore : IDisposable
         if (rows != 1) throw new WorldDamagedException($"{rows} rows instead of one: {sql}");
     }
 
-    void Write(Records records, ref long total)
+    /// <param name="written">Gets what has a row of its own now. Not all have: what never was can also be deleted</param>
+    /// <returns>How many more records there are than before</returns>
+    int Write(Records records, List<long> written, ref long total)
     {
+        int more = 0;
         string table = WorldLayout.TableOf(records.Kind);
         var lists = new Dictionary<long, (byte[] bits, long? sum)>();
         var packed = new Dictionary<long, int>();
@@ -862,6 +869,8 @@ internal sealed partial class WorldStore : IDisposable
             long own = WorldLayout.Sum(table, position, data);
             Change($"insert or replace into {table}(position, data, sum) values($1,$2,$3)", position, data, own);
             total = unchecked(total + own - (old is long before ? before : 0));
+            written.Add(position);
+            more += (data != null ? 1 : 0) - ((list.bits[bit >> 3] & 1 << (bit & 7)) != 0 ? 1 : 0);
             if (data != null) list.bits[bit >> 3] |= (byte)(1 << (bit & 7));
             else list.bits[bit >> 3] &= (byte)~(1 << (bit & 7));
         }
@@ -872,6 +881,7 @@ internal sealed partial class WorldStore : IDisposable
             Change("insert or replace into mf_list(key, bits, sum) values($1,$2,$3)", key, bits, sum);
             total = unchecked(total + sum - (old ?? 0));
         }
+        return more;
     }
 
     /// <param name="heights">How many chunks each packed column has, as far as that was asked for. There can be none above its map chunk. Less than 0: it isn't packed</param>

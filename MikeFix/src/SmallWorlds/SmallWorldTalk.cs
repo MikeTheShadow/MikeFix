@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using MikeFix.SmallWorlds.Outside;
 
 namespace MikeFix.SmallWorlds;
@@ -9,7 +10,7 @@ namespace MikeFix.SmallWorlds;
 /// <param name="id">Of the savegame</param>
 /// <param name="isSmall">If the world that is open is a small one</param>
 /// <param name="readsPastUs">See <see cref="SmallWorldStart.ReadsPastUs"/></param>
-internal sealed class SmallWorldTalk(string world, string id, bool isSmall, string gameVersion, bool readsPastUs, MikeFixConfig config, Func<string, long?>? free = null)
+internal sealed partial class SmallWorldTalk(string world, string id, bool isSmall, string gameVersion, bool readsPastUs, MikeFixConfig config, Func<string, long?>? free = null)
 {
     const string Next = "at the next start of the world";
 
@@ -22,11 +23,31 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
 
     public string State()
     {
-        string now = isSmall ? $"{Name} is a small world: {Size()}." : $"{Name} is a normal world: {Size()}.";
+        string now = (isSmall ? $"{Name} is a small world: {Size()}." : $"{Name} is a normal world: {Size()}.") + Kept();
         return Wish.Read(world) is { } wish && wish.id == id && wish.aim == Aim.Small != isSmall
             ? $"{now} It is made {(wish.aim == Aim.Small ? "smaller" : "a normal one again")} {Next}. /smallworld cancel takes that back."
             : $"{now} {(isSmall ? "/smallworld disable tells how to make it a normal one again." : "/smallworld enable tells how to make it smaller.")}";
     }
+
+    /// <summary>Old worlds of earlier conversions. They are the largest files there are, and easily forgotten.</summary>
+    string Kept()
+    {
+        try
+        {
+            string real = SafeFiles.Real(world), its = Path.GetFileName(real);
+            var old = Directory.GetFiles(Path.GetDirectoryName(real)!, its + ".*").Where(file => Old().IsMatch(Path.GetFileName(file)[its.Length..])).Order(StringComparer.Ordinal).ToList();
+            if (old.Count == 0) return "";
+            string size = Report.Readable(old.Sum(file => Report.Size(file) + Report.Size(file + "-wal")));
+            return $" Of earlier times, {string.Join(" and ", old.Select(Path.GetFileName))} {(old.Count == 1 ? "is" : "are")} kept beside it ({size}). Delete {(old.Count == 1 ? "it" : "them")} when you are sure that all is well.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
+    [GeneratedRegex(@"^\.(before-mikefix|small)-\d+$")]
+    private static partial Regex Old();
 
     string Size() => Report.Readable(Report.Size(world) + Report.Size(world + "-wal"));
 
@@ -34,7 +55,7 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
     {
         if (isSmall) return "This world is small already.";
         if (!config.SmallWorlds) return "Small worlds are switched off. Set \"SmallWorlds\" to true in mikefix.json first, and start the world again.";
-        if (WhyNotHere(gameVersion, readsPastUs) is { } not) return $"That doesn't work here: {not}.";
+        if ((WhyNotHere(gameVersion, readsPastUs) ?? SafeFiles.WhyNotThisLink(world)) is { } not) return $"That doesn't work here: {not}.";
         if (Ways.WhyNotSmall(world, quick: true) is { } why) return $"This world can't be made smaller: {why}.";
         if (Ways.NoRoomToChange(world, free) is { } room) return $"{room}.";
         if (!IsConfirmed(word)) return $"""

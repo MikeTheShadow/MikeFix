@@ -26,61 +26,92 @@ internal static class Converting
     public static string? Begin(GameDatabase database, string id, bool allowed, bool corruptionProtection, ILogger log, Action<string> tell, string? whyNotSmall = null,
         Action<string>? say = null, CancellationToken stop = default)
     {
-        string path = SafeFiles.Real(database.DatabaseFilename), name = Path.GetFileName(path);
-        if (!Wish.Exists(path)) return null;
-        if (Wish.Read(path, out bool begun) is not { } wish || wish.id != id)
+        string file = database.DatabaseFilename, path = SafeFiles.Real(file), name = Path.GetFileName(path);
+        // The last exchange of files was cut off, by the wish or by the program for outside. Nobody may play before that is finished.
+        bool cutOff = File.Exists(path + Exchange.Note);
+        if (!cutOff && !Wish.Exists(path)) return null;
+        var wish = Wish.Read(path, out bool begun);
+        if (!cutOff && (wish == null || wish.Value.id != id))
         {
             Remove(path, log);
             return null;
         }
         // It waits until small worlds are switched on again, or somebody takes it back.
-        if (wish.aim == Aim.Small && !allowed) return null;
+        if (!cutOff && !begun && wish!.Value.aim == Aim.Small && !allowed) return null;
+        string aim = wish?.aim == Aim.Normal ? "a normal one again" : "smaller";
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
+        string? not = SafeFiles.WhyNotThisLink(file);
         if (place?.GetValue(database) is not SQLiteDbConnectionv2 theirs || AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(theirs) is not SqliteConnection connection)
         {
+            not ??= "this version of the game keeps its world file elsewhere";
+            (theirs, connection) = (null!, null!);
+        }
+        if (not != null)
+        {
+            if (cutOff) return $"{name} is not finished, and can't be finished from here: {not}. Please read {Path.GetFileName(Exchange.NoteOf(path))} beside the world";
             Remove(path, log);
+            tell($"The world was not made {aim}, and is as it was: {not}");
             return null;
         }
         bool isSmall = WorldCheck.IsSmall(connection);
-        if (isSmall == (wish.aim == Aim.Small))
+        if (!cutOff && isSmall == (wish!.Value.aim == Aim.Small))
         {
             Remove(path, log);
+            // The last start got as far as that, or the program for outside has finished it.
+            if (begun) tell($"The world is {(isSmall ? "small" : "a normal one")} now. The old one is still beside it, if nobody has deleted it. /smallworld names it");
             return null;
         }
-        string aim = wish.aim == Aim.Small ? "smaller" : "a normal one again";
-        if (wish.aim == Aim.Small && whyNotSmall != null)
+        if (!cutOff && !begun && wish!.Value.aim == Aim.Small && whyNotSmall != null)
         {
             Remove(path, log);
             tell($"The world was not made smaller, and is as it was: {whyNotSmall}");
             return null;
         }
 
-        // Before anything else: whatever ends the program from here on, the next start doesn't try it again.
-        try { Wish.Write(path, wish.aim, id, begun: true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        string? text, again = null;
+        IDisposable alone;
+        try { alone = Exchange.Alone(path); }
+        // Somebody else is at it, maybe with this very wish. What is there now is about to be replaced.
+        catch (IOException e) when (e.InnerException is not UnauthorizedAccessException) { return $"{e.Message}. Try again when that is over."; }
+        catch (IOException e)
         {
+            if (cutOff) return $"{name} is not finished: {e.Message}. Please read {Path.GetFileName(Exchange.NoteOf(path))} beside the world";
             tell($"The world was not made {aim}, because nothing can be written beside it: {e.Message}");
             return null;
         }
-        // Nothing of the game reaches the file while it is exchanged. The log of a small world is folded by nobody but the store.
-        place.SetValue(database, new RefusedConnection("The world is being changed"));
-        if (isSmall) WorldCheck.NoFoldingOnClose(connection);
-        theirs.Dispose();
-        string? text;
-        try
+        using (alone)
         {
-            text = begun ? CutOff(path, aim) : Change(path, wish.aim, log, say, stop);
-        }
-        catch (OperationCanceledException)
-        {
-            // Nobody is there to be told now. The wish stays as begun, so the next start does it.
-            log.Notification("The world was not made {0}, because the game is ending. It is as it was", aim);
-            text = null;
-        }
-        catch (Exception e)
-        {
-            log.Error("The world was not made {0}: {1}", aim, e);
-            text = $"The world was not made {aim}, and is as it was: {e.Message}";
+            // Before anything else: whatever ends the program from here on, the next start doesn't try it again.
+            try
+            {
+                if (!cutOff) Wish.Write(path, wish!.Value.aim, id, begun: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                tell($"The world was not made {aim}, because nothing can be written beside it: {e.Message}");
+                return null;
+            }
+            // Nothing of the game reaches the file while it is exchanged. The log of a small world is folded by nobody but the store.
+            place.SetValue(database, new RefusedConnection("The world is being changed"));
+            if (isSmall) WorldCheck.NoFoldingOnClose(connection);
+            theirs.Dispose();
+            try
+            {
+                if (cutOff) text = Finish(path, out again);
+                else if (begun) text = CutOff(path, aim);
+                else text = Change(path, wish!.Value.aim, log, say, stop);
+            }
+            catch (OperationCanceledException)
+            {
+                // Nobody is there to be told now. The wish stays as begun, so the next start does it.
+                log.Notification("The world was not made {0}, because the game is ending. It is as it was", aim);
+                text = null;
+            }
+            catch (Exception e)
+            {
+                log.Error("The world was not made {0}: {1}", aim, e);
+                text = $"The world was not made {aim}, and is as it was: {e.Message}";
+            }
         }
         if (text != null)
         {
@@ -89,10 +120,12 @@ internal static class Converting
         }
         // What is there now can't be opened by the game, and somebody has to look at it. A normal start would call the world corrupted.
         if (File.Exists(path + Exchange.Note)) return $"{text}. This isn't finished: please read {Path.GetFileName(Exchange.NoteOf(path))} beside the world";
+        if (again != null) return again;
         try
         {
             string? error = null;
-            if (!database.OpenConnection(path, 2, out error, requireWriteAccess: true, corruptionProtection, doIntegrityCheck: false)) return $"{name} could not be opened again: {error}";
+            // With the name it had, also if that is a link.
+            if (!database.OpenConnection(file, 2, out error, requireWriteAccess: true, corruptionProtection, doIntegrityCheck: false)) return $"{name} could not be opened again: {error}";
             database.UpgradeToWriteAccess();
             return null;
         }
@@ -103,20 +136,34 @@ internal static class Converting
         }
     }
 
-    /// <summary>The last start was ended in the middle. The new file is no use any more, and may take a lot of room.</summary>
+    /// <summary>The last start was ended in the middle, before the world itself was touched. The new file is no use any more, and may take a lot of room.</summary>
     static string CutOff(string path, string aim)
     {
-        Exchange.Continue(path);
+        Exchange.Continue(path, alone: true);
         return $"The world was to be made {aim} at the last start, but the game was ended in the middle. Nothing is lost. If you still want it, use the command again";
+    }
+
+    /// <summary>The last start, or the program for outside, was ended while the new world was put in place of the old one.</summary>
+    /// <param name="again">Why the world has to be opened anew, if that is so</param>
+    static string Finish(string path, out string? again)
+    {
+        string before = Exchange.StateOf(path).World;
+        var outcome = Exchange.Continue(path, out string? kept, alone: true);
+        // The game has already read something from the file that was there, and would save it into this one.
+        again = Exchange.StateOf(path).World == before ? null : "Another world was being put in this place, and the game was ended in the middle. That is finished now, and nothing is lost. Please open the world again.";
+        string old = kept == null ? "" : $" The old one is kept as {Path.GetFileName(kept)}, beside it";
+        return outcome switch
+        {
+            Exchange.Outcome.Done => $"What was cut off the last time is finished now: the new world is in place.{old}",
+            Exchange.Outcome.Stayed => $"Another world was to be put in this place, and that was cut off. The world that you have played in since then stays.{old}",
+            _ => $"Another world was to be put in this place, and that was cut off. The world is as it was.{old}"
+        };
     }
 
     static string Change(string path, Aim aim, ILogger log, Action<string>? say, CancellationToken stop)
     {
         var time = System.Diagnostics.Stopwatch.StartNew();
         string name = Path.GetFileName(path);
-        using var alone = Exchange.Alone(path);
-        // Something the program for outside had begun. A world that was put in place only now isn't the one the player saw.
-        if (Exchange.Continue(path, alone: true) != Exchange.Outcome.Nothing) throw new IOException("Something else was cut off before, and is finished now. Look at the world, and use the command again if you still want this");
         long before = Report.Size(path) + Report.Size(path + "-wal");
         log.Notification("{0} is being made {1}. This can take minutes. The world itself isn't touched until the new file is complete", name, aim == Aim.Small ? "smaller" : "a normal world");
         say?.Invoke($"The world is being made {(aim == Aim.Small ? "smaller" : "a normal one again")}. This can take minutes. If you cancel it, the world stays as it is");

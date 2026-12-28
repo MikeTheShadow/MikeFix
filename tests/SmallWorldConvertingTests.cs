@@ -256,6 +256,136 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Equal(before, Content(World));
     }
 
+    sealed class Cut : Exception;
+
+    /// <summary>
+    /// The game is killed at every single step of putting the new file in place, and started again. Either the world opens, or, as long as only the stub is there, the program for outside
+    /// finishes it. Nothing is ever left lying about, and the player hears what became of it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void Killed_at_any_step_the_next_start_finishes_it(bool back, bool allowed)
+    {
+        var outcomes = new HashSet<string>();
+        for (int cut = 0; ; cut++)
+        {
+            foreach (var file in Directory.GetFiles(files.Folder)) File.Delete(file);
+            told.Clear();
+            MakePlain(3, odd: false);
+            var before = Content(World);
+            if (back)
+            {
+                Ways.ToSmall(World);
+                File.Move(World + Exchange.New, World, overwrite: true);
+            }
+            Wish.Write(World, back ? Aim.Normal : Aim.Small, "id", begun: true);
+            if (back) Ways.ToNormal(World);
+            else Ways.ToSmall(World);
+            int step = 0;
+            try
+            {
+                Exchange.Put(World, back ? "small" : "before-mikefix", () =>
+                {
+                    if (step++ == cut) throw new Cut();
+                });
+                break;
+            }
+            catch (Cut) { }
+
+            int starts = 0;
+            string at = $"cut before step {cut}";
+            bool finished = false;
+            while (!finished)
+            {
+                Assert.True(starts++ < 3, at + ": it never opens");
+                using var database = new GameDatabase(log);
+                bool opened;
+                try { opened = database.OpenConnection(World, 2, true, false); }
+                catch (Exception e) when (e is not Cut) { opened = false; }
+                if (!opened)
+                {
+                    // Only the stub: the game says that the world is corrupted, and the text beside it says what to do.
+                    Assert.True(File.Exists(Exchange.NoteOf(World)), at);
+                    database.Dispose();
+                    Exchange.Continue(World);
+                    outcomes.Add("stub");
+                    continue;
+                }
+                database.UpgradeToWriteAccess();
+                string? why = Converting.Begin(database, "id", allowed, true, log, told.Add);
+                Assert.False(File.Exists(World + Exchange.Note), at + ": still not finished");
+                if (why != null)
+                {
+                    Assert.Contains("again", why);
+                    outcomes.Add("again");
+                    continue;
+                }
+                Assert.Null(SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var small));
+                Assert.Equal(SmallWorldFiles.Bytes(1, 300), database.GetPlayerData("a"));
+                outcomes.Add(small == null ? "normal" : "small");
+                finished = true;
+            }
+            Assert.NotEmpty(told);
+            Assert.DoesNotContain(Beside(), name => name.Contains("mikefix-") && !name.Contains("before-mikefix"));
+            if (WorldCheck.IsSmallWithoutLog(World))
+            {
+                Ways.ToNormal(World);
+                File.Move(World + Exchange.New, World, overwrite: true);
+            }
+            Assert.Equal(before, Content(World));
+        }
+        Assert.Superset(new HashSet<string> { "stub", "normal", "small" }, outcomes);
+    }
+
+    /// <summary>Another server is at it right now. It would be the worst moment to play in this world.</summary>
+    [Fact]
+    public void While_another_program_works_on_it_the_world_stays_closed()
+    {
+        MakePlain(3);
+        byte[] before = File.ReadAllBytes(World);
+        Wish.Write(World, Aim.Small, "id", begun: true);
+        using (Exchange.Alone(World))
+        using (var database = Opened())
+        {
+            Assert.Contains("in use", Converting.Begin(database, "id", true, true, log, told.Add));
+        }
+        Assert.Empty(told);
+        Assert.NotNull(Wish.Read(World));
+        Assert.Equal(before, File.ReadAllBytes(World));
+    }
+
+    /// <summary>Whatever asks the game for the name of its world gets the same one as before.</summary>
+    [Fact]
+    public void A_world_behind_a_link_keeps_its_name()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        MakePlain();
+        string link = files.At("link.vcdbs");
+        File.CreateSymbolicLink(link, World);
+        Wish.Write(link, Aim.Small, "id");
+        using var database = new GameDatabase(log);
+        Assert.True(database.OpenConnection(link, 2, true, false));
+        database.UpgradeToWriteAccess();
+        Assert.Null(Start(database, out var small));
+        Assert.NotNull(small);
+        Assert.Equal(link, database.DatabaseFilename);
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    /// <summary>On Windows, SQLite puts the log beside the link and not beside the file, so two programs can miss each other's saves.</summary>
+    [Fact]
+    public void On_Windows_a_world_behind_a_link_is_left_alone()
+    {
+        MakePlain(3);
+        string link = files.At("link.vcdbs");
+        File.CreateSymbolicLink(link, World);
+        Assert.Null(SafeFiles.WhyNotThisLink(World, windows: true));
+        Assert.Null(SafeFiles.WhyNotThisLink(link, windows: false));
+        Assert.Contains("link", SafeFiles.WhyNotThisLink(link, windows: true));
+    }
+
     /// <summary>The loading screen of the game has a button for that, and shows what is said.</summary>
     [Theory]
     [InlineData(false, "Packing")]
@@ -368,6 +498,24 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Contains("/smallworld disable confirm", Talk(true).Disable(null));
         Talk(true).Disable("confirm");
         Assert.Equal((Aim.Normal, "id"), Wish.Read(World));
+    }
+
+    /// <summary>Whoever wanted more room on the disk should not forget the largest file of all.</summary>
+    [Fact]
+    public void Old_worlds_that_are_still_there_are_named()
+    {
+        MakePlain(3);
+        Assert.DoesNotContain("kept", Talk(true).State());
+        File.WriteAllBytes(World + ".before-mikefix-1", new byte[3 << 20]);
+        File.WriteAllBytes(World + ".before-mikefix-1-wal", new byte[1 << 20]);
+        File.WriteAllBytes(World + ".small-2", new byte[1 << 20]);
+        File.WriteAllBytes(files.At("other.vcdbs.small-1"), new byte[1 << 20]);
+        string text = Talk(true).State();
+        Assert.Contains("world.vcdbs.before-mikefix-1", text);
+        Assert.Contains("world.vcdbs.small-2", text);
+        Assert.Contains("5.0 MB", text);
+        Assert.DoesNotContain("other", text);
+        Assert.DoesNotContain("-wal", text);
     }
 
     [Fact]

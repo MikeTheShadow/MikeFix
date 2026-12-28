@@ -123,10 +123,15 @@ internal sealed class ColumnFormat : IDisposable
     public byte[]? Pack(byte[] mapChunk, IReadOnlyList<byte[]> chunks, ColumnTables? tables)
     {
         if (chunks.Count > MostChunks || mapChunk.LongLength + chunks.Sum(chunk => chunk.LongLength) > MostColumn) return null;
-        byte[]? packed = tables == null || chunks.Count is 0 or > ColumnParts.MostHeight ? null : PackApart(mapChunk, chunks, tables);
-        if (packed != null && Comes(packed, mapChunk, chunks, tables)) return packed;
-        packed = PackWhole(mapChunk, chunks);
-        return packed != null && Comes(packed, mapChunk, chunks, null) ? packed : null;
+        return (tables == null || chunks.Count is 0 or > ColumnParts.MostHeight ? null : Proven(() => PackApart(mapChunk, chunks, tables), mapChunk, chunks, tables))
+            ?? Proven(() => PackWhole(mapChunk, chunks), mapChunk, chunks, null);
+    }
+
+    /// <summary>Null if it doesn't come back, and also after any error: what isn't packed is only larger, but an error would keep all other columns from being packed as well.</summary>
+    byte[]? Proven(Func<byte[]?> pack, byte[] mapChunk, IReadOnlyList<byte[]> chunks, ColumnTables? tables)
+    {
+        try { return pack() is { } packed && Comes(packed, mapChunk, chunks, tables) ? packed : null; }
+        catch (Exception e) when (e is not (AccessViolationException or DllNotFoundException)) { return null; }
     }
 
     /// <summary>If all of it comes back, unpacked by the other side.</summary>

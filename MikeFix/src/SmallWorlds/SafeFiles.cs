@@ -25,6 +25,14 @@ internal static class SafeFiles
         return new FileInfo(full).LinkTarget != null ? File.ResolveLinkTarget(full, true)?.FullName ?? full : full;
     }
 
+    /// <summary>
+    /// SQLite puts the log beside the real file, except on Windows, where it is beside the link. The game opens the world by the link and small worlds by the real file, so
+    /// each would miss what the other has in its log.
+    /// </summary>
+    /// <returns>Null if the world can be used by this name</returns>
+    public static string? WhyNotThisLink(string file, bool? windows = null) => (windows ?? OperatingSystem.IsWindows()) && new FileInfo(file).LinkTarget != null
+        ? $"{Path.GetFileName(file)} is a link to {Real(file)}, and on Windows small worlds only work without one. A link to the folder instead of the file is fine" : null;
+
     /// <summary>If both names lead to the same place, also through a linked folder or with other capitals where the system doesn't tell them apart.</summary>
     public static bool IsSame(string one, string other)
     {

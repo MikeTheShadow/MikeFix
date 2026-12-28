@@ -101,23 +101,27 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
     {
         var columns = Ready(store.FreshColumns(), left, isLoaded, AtOnce);
         if (columns.Count == 0 || !HasTables()) return false;
-        var packed = new List<(Land, byte[]?)>();
+        var packed = new List<(Land land, byte[]? bytes)>();
+        var notPacked = new Dictionary<long, long>();
         foreach (var (column, version) in columns)
         {
             if (stop.IsCancellationRequested) return false;
             var land = store.LandOf(column);
             byte[]? bytes = land.MapChunk == null ? null : format.Pack(land.MapChunk, land.Chunks!, Tables);
             if (bytes != null || land.IsHidden || land.Packed == null && land.Fresh.Any(record => record.gone)) packed.Add((land, bytes));
-            // Until it changes.
-            if (bytes == null) left[column] = version;
+            if (bytes == null) notPacked[column] = version;
         }
-        // Only what was left alone, but there may be more behind it.
-        if (packed.Count == 0) return true;
         BeforeSwap?.Invoke();
         if (!AreSound()) return false;
-        int done = store.Swap(packed).Count;
-        PackedColumns += done;
-        return done > 0;
+        var done = packed.Count == 0 ? [] : store.Swap(packed);
+        PackedColumns += done.Count;
+        // Until it changes. If something of it still has to be taken away, that is tried again.
+        foreach (var (column, version) in notPacked)
+        {
+            if (done.Contains(column) || packed.All(one => one.land.Column != column)) left[column] = version;
+        }
+        // If all were left alone, there may be more behind them.
+        return done.Count > 0 || packed.Count == 0;
     }
 
     /// <summary>
@@ -134,11 +138,11 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
     bool HasTables()
     {
         if (Tables == null && store.NewestTables() is > 0 and var newest) Use(newest);
-        if (samples >= EnoughToLearn) return true;
+        // What was learned stays in the world forever, so there are never more than two.
+        if (samples >= EnoughToLearn || number >= 2) return true;
         int least = Tables == null ? LeastToLearn : LearnAgain;
-        var columns = store.Positions(RecordKind.MapChunk);
         // Last time there were enough, but not enough of them were complete.
-        if (columns.Count >= least && columns.Count >= tooFew) Learn(columns.Order().ToList(), Tables == null ? LeastToLearn : (int)samples + 1);
+        if (store.MapChunks >= least && store.MapChunks >= tooFew) Learn(store.Positions(RecordKind.MapChunk).Order().ToList(), Tables == null ? LeastToLearn : (int)samples + 1);
         return Tables != null;
     }
 
@@ -155,7 +159,7 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         foreach (int i in ColumnLearning.Choose(columns.Select(column => ((int)(column & 0x3FFFFF), (int)(column >> 27 & 0x3FFFFF))).ToList(), EnoughToLearn))
         {
             stop.Token.ThrowIfCancellationRequested();
-            if (store.LandOf(columns[i]) is { MapChunk: { } mapChunk, Chunks: { } chunks }) learning.Add(mapChunk, chunks);
+            if (store.LandOf(columns[i]) is { MapChunk: { } mapChunk, Chunks: { Length: > 0 } chunks }) learning.Add(mapChunk, chunks);
         }
         if (learning.Count < least)
         {

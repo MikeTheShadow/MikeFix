@@ -42,6 +42,9 @@ internal sealed partial class WorldStore
         }
     }
 
+    /// <summary>How many there are, without looking into the file.</summary>
+    public int MapChunks { get; private set; }
+
     void NoteFresh(RecordKind kind, long position, long saved)
     {
         versions++;
@@ -228,13 +231,13 @@ internal sealed partial class WorldStore
     }, () => { });
 
     /// <returns>If there is anything to keep</returns>
-    delegate bool ChangeOf(ref long total);
+    internal delegate bool ChangeOf(ref long total);
 
     /// <summary>
     /// A step that only changes how something is kept. If it isn't possible right now, nothing has changed, and nothing is lost: what the game saved stays where it is.
     /// </summary>
     /// <param name="after">Once it is on the disk</param>
-    bool Beside(ChangeOf change, Action after)
+    internal bool Beside(ChangeOf change, Action after)
     {
         // Folding, copying and closing are more important.
         if (!Monitor.TryEnter(folding)) return false;
@@ -246,6 +249,12 @@ internal sealed partial class WorldStore
                 try
                 {
                     if (!Step(change)) return false;
+                }
+                catch (OutOfMemoryException)
+                {
+                    // Nobody needs this step, and the game may still have enough for its saves. Whether the step is in the log isn't known.
+                    logUnsure = true;
+                    return false;
                 }
                 catch (Exception e) when (WorldCheck.IsUnavailable(e))
                 {

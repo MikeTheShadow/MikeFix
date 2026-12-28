@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using HarmonyLib;
 using Microsoft.Data.Sqlite;
 using MikeFix.SmallWorlds;
 using MikeFix.SmallWorlds.Outside;
@@ -134,6 +135,130 @@ public sealed class SmallWorldPackingTests : IDisposable
         Assert.Equal((11, 1, 0, 0), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk"), Rows("mf_mapregion")));
         Assert.Equal(2, Rows("mf_region"));
         SaveColumn(store, 3, 99);
+        CompareAll(store);
+    }
+
+    /// <summary>The game also deletes what was never there. That leaves nothing in the file, so nothing may wait for being packed, again and again.</summary>
+    [Fact]
+    public void Deleting_what_is_not_there_never_keeps_the_packer_busy()
+    {
+        using var store = New(12);
+        PackAll(store);
+        for (int i = 0; i < 40; i++) Save(store, RecordKind.Chunk, (WorldLayout.At(Column(i), 9), null));
+        for (int i = 0; i < 10; i++) Save(store, RecordKind.MapRegion, (100 + i, null));
+        Save(store, RecordKind.MapChunk, (Column(50), null));
+        Assert.Empty(store.FreshColumns());
+        Assert.Empty(store.FreshRegions());
+        // And what is really there is packed as ever, also in the same column.
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), 0), PackedSamples.Column(77, SampleKind.Ordinary, 1).chunks[0]));
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((0, 0, 12), (Rows("mf_chunk"), store.FreshColumns().Count, Rows("mf_column")));
+        CompareAll(store);
+    }
+
+    /// <summary>Asked again and again by the packer, so it can't be counted each time.</summary>
+    [Fact]
+    public void The_store_knows_how_many_map_chunks_there_are()
+    {
+        var store = New(12);
+        void Right() => Assert.Equal(store.Positions(RecordKind.MapChunk).Count, store.MapChunks);
+        Right();
+        Save(store, RecordKind.MapChunk, (Column(3), null), (Column(4), PackedSamples.Column(1, SampleKind.Ordinary, 1).mapChunk), (Column(20), [8, 1]), (Column(21), null));
+        Assert.Equal(12, store.MapChunks);
+        Right();
+        PackAll(store);
+        Save(store, RecordKind.MapChunk, (Column(5), null));
+        Save(store, RecordKind.MapChunk, (Column(5), null));
+        Save(store, RecordKind.MapChunk, (Column(3), [8, 1]));
+        Right();
+        store.Dispose();
+        store = Open();
+        using (store) Right();
+    }
+
+    /// <summary>What was learned stays in the world forever, so it can't be more and more.</summary>
+    [Fact]
+    public void Nothing_is_learned_a_third_time()
+    {
+        using var store = New(12);
+        PackAll(store);
+        for (int i = 12; i < 90; i++)
+        {
+            // At first some aren't complete, so each time there is a little more to learn from.
+            if (i * 7 % 10 > 3) SaveColumn(store, i, i, 1);
+            if (i > 45) SaveColumn(store, i - 34, i, 1);
+            else Save(store, RecordKind.MapChunk, (Column(i), [8, 1]));
+            if (i % 10 != 9) continue;
+            now += 100_000;
+            PackAll(store);
+        }
+        Assert.Equal(2, store.NewestTables());
+        CompareAll(store);
+    }
+
+    /// <summary>Packing isn't needed. If there is no memory for it, the game goes on saving.</summary>
+    [Fact]
+    public void Too_little_memory_for_packing_stops_nothing()
+    {
+        using var store = New(12);
+        Assert.False(store.Beside((ref long _) => throw new OutOfMemoryException(), () => Assert.Fail("done")));
+        Assert.Equal(Trouble.None, store.State);
+        SaveColumn(store, 1, 50);
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal(12, Rows("mf_column"));
+        CompareAll(store);
+    }
+
+    /// <summary>A folding or a copy is going on in the moment something could be put in place.</summary>
+    [Fact]
+    public void What_could_not_be_put_in_place_is_tried_again()
+    {
+        using var store = New(12);
+        PackAll(store);
+        // Can't be packed: a chunk in the middle is missing. Of the packed column, nothing counts any more.
+        Save(store, RecordKind.Chunk, Enumerable.Range(0, Height).Select(y => (WorldLayout.At(Column(3), y), y == 1 ? null : (byte[]?)[8, 1])).ToArray());
+        Save(store, RecordKind.MapChunk, (Column(3), [8, 1]));
+        now += 100_000;
+        using (var packer = Packer(store))
+        {
+            object folding = AccessTools.Field(typeof(WorldStore), "folding").GetValue(store)!;
+            using var busy = new ManualResetEventSlim();
+            using var over = new ManualResetEventSlim();
+            var other = new Thread(() =>
+            {
+                lock (folding)
+                {
+                    busy.Set();
+                    over.Wait();
+                }
+            });
+            other.Start();
+            busy.Wait();
+            packer.Step();
+            Assert.Equal(12, Rows("mf_column"));
+            over.Set();
+            other.Join();
+            while (packer.Step()) { }
+        }
+        Assert.Equal(11, Rows("mf_column"));
+        CompareAll(store);
+    }
+
+    /// <summary>Nothing can be at such a place. That is no sign of damage.</summary>
+    [Fact]
+    public void A_place_that_can_not_be_is_empty()
+    {
+        using var store = New(12);
+        PackAll(store);
+        foreach (var kind in Enum.GetValues<RecordKind>())
+        foreach (long position in new[] { -1, Column(3) | long.MinValue, kind == RecordKind.Chunk ? long.MinValue : WorldLayout.At(Column(3), 1) })
+        {
+            Assert.Null(store.Read(kind, position));
+            Assert.False(store.Exists(kind, position));
+        }
+        Assert.Equal(Trouble.None, store.State);
         CompareAll(store);
     }
 
@@ -302,6 +427,14 @@ public sealed class SmallWorldPackingTests : IDisposable
             Assert.Equal(Height, Rows("mf_chunk"));
             packer.BeforeSwap = null;
             // They are read from the file again.
+            Assert.True(packer.Step());
+            Assert.Equal(0, Rows("mf_chunk"));
+            // Before the packing, so badly that nothing works with them.
+            SaveColumn(store, 4, 81);
+            now += 100_000;
+            foreach (var row in packer.Tables!.Voxels) Array.Fill(row, ushort.MaxValue);
+            Assert.False(packer.Step());
+            Assert.Equal(Height, Rows("mf_chunk"));
             Assert.True(packer.Step());
             Assert.Equal(0, Rows("mf_chunk"));
         }
