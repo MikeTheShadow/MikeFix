@@ -28,9 +28,9 @@ internal static class Converting
     {
         string file = database.DatabaseFilename, path = SafeFiles.Real(file), name = Path.GetFileName(path);
         // The last exchange of files was cut off, by the wish or by the program for outside. Nobody may play before that is finished.
-        bool cutOff = File.Exists(path + Exchange.Note);
-        if (!cutOff && !Wish.Exists(path)) return null;
-        var wish = Wish.Read(path, out bool begun);
+        if (!File.Exists(path + Exchange.Note) && !Wish.Exists(path)) return null;
+        var seen = Look(path);
+        var (cutOff, _, wish, begun, _) = seen;
         if (!cutOff && (wish == null || wish.Value.id != id))
         {
             Remove(path, log);
@@ -81,11 +81,8 @@ internal static class Converting
         }
         using (alone)
         {
-            bool changed;
-            try { changed = HasChanged(path, cutOff, wish != null, begun, isSmall); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { changed = true; }
             // Whoever held the lock a moment ago. What was found out before it doesn't count any more.
-            if (changed) return $"Another program was just at {name}. Please open the world again.";
+            if (Look(path) != seen || !cutOff && seen.IsSmall != isSmall) return $"Another program was just at {name}. Please open the world again.";
             // Before anything else: whatever ends the program from here on, the next start doesn't try it again.
             try
             {
@@ -141,12 +138,22 @@ internal static class Converting
         }
     }
 
-    /// <summary>If somebody else was at the world between the first look and the lock.</summary>
-    internal static bool HasChanged(string path, bool cutOff, bool wished, bool begun, bool isSmall)
+    /// <summary>All that decides what is done with a world. Two looks are equal if nobody was at it in between.</summary>
+    /// <param name="Wished">If there is a wish at all, also one that nobody can read</param>
+    /// <param name="IsSmall">What the file by itself is. Null if that can't be told, as in the middle of an exchange</param>
+    internal readonly record struct Seen(bool CutOff, bool Wished, (Aim aim, string id)? Wish, bool Begun, bool? IsSmall);
+
+    internal static Seen Look(string path)
     {
-        if (File.Exists(path + Exchange.Note) != cutOff || Wish.Exists(path) != wished) return true;
-        if (wished && (Wish.Read(path, out bool nowBegun) == null || nowBegun != begun)) return true;
-        return !cutOff && WorldCheck.IsSmallWithoutLog(path) != isSmall;
+        bool cutOff = File.Exists(path + Exchange.Note), wished = Wish.Exists(path);
+        var wish = Wish.Read(path, out bool begun);
+        bool? isSmall = null;
+        try
+        {
+            if (!cutOff) isSmall = WorldCheck.IsSmallWithoutLog(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException) { }
+        return new(cutOff, wished, wish, begun, isSmall);
     }
 
     /// <summary>The last start was ended in the middle, before the world itself was touched. The new file is no use any more, and may take a lot of room.</summary>

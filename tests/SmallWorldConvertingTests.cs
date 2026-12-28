@@ -416,20 +416,42 @@ public sealed class SmallWorldConvertingTests : IDisposable
     public void Whoever_was_faster_is_noticed_once_the_lock_is_held()
     {
         MakePlain(2, odd: false);
-        Assert.False(Converting.HasChanged(World, cutOff: false, wished: false, begun: false, isSmall: false));
-        Wish.Write(World, Aim.Small, "id");
-        Assert.False(Converting.HasChanged(World, cutOff: false, wished: true, begun: false, isSmall: false));
-        Assert.True(Converting.HasChanged(World, cutOff: false, wished: false, begun: false, isSmall: false));
-        Wish.Write(World, Aim.Small, "id", begun: true);
-        Assert.True(Converting.HasChanged(World, cutOff: false, wished: true, begun: false, isSmall: false));
-        Assert.True(Converting.HasChanged(World, cutOff: true, wished: true, begun: true, isSmall: false));
-        File.WriteAllText(World + Exchange.Note, "");
-        Assert.True(Converting.HasChanged(World, cutOff: false, wished: true, begun: true, isSmall: false));
-        File.Delete(World + Exchange.Note);
+        var steps = new Action[]
+        {
+            () => Wish.Write(World, Aim.Small, "id"), () => Wish.Write(World, Aim.Small, "id", begun: true), () => Wish.Write(World, Aim.Normal, "id", begun: true), () => File.WriteAllText(World + Exchange.Note, ""),
+            () => File.Delete(World + Exchange.Note), () => File.WriteAllText(World + Wish.Name, "rubbish"),
+            () =>
+            {
+                Ways.ToSmall(World);
+                File.Move(World + Exchange.New, World, overwrite: true);
+            }
+        };
+        foreach (var step in steps)
+        {
+            var before = Converting.Look(World);
+            Assert.Equal(before, Converting.Look(World));
+            step();
+            Assert.NotEqual(before, Converting.Look(World));
+        }
+    }
+
+    /// <summary>A wish nobody can read must not keep a world closed for ever.</summary>
+    [Fact]
+    public void An_unreadable_wish_beside_a_cut_off_exchange_does_not_matter()
+    {
+        MakePlain(2, odd: false);
         Ways.ToSmall(World);
-        File.Move(World + Exchange.New, World, overwrite: true);
-        Assert.True(Converting.HasChanged(World, cutOff: false, wished: true, begun: true, isSmall: false));
-        Assert.False(Converting.HasChanged(World, cutOff: false, wished: true, begun: true, isSmall: true));
+        int step = 0;
+        Assert.Throws<Cut>(() => Exchange.Put(World, "before-mikefix", () =>
+        {
+            if (step++ == 2) throw new Cut();
+        }));
+        File.WriteAllText(World + Wish.Name, "rubbish");
+        using var database = Opened();
+        Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add));
+        Assert.False(File.Exists(World + Exchange.Note));
+        Assert.Single(told);
+        Assert.False(File.Exists(World + Wish.Name));
     }
 
     /// <summary>Another server is at it right now. It would be the worst moment to play in this world.</summary>
