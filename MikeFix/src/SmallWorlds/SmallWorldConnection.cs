@@ -140,7 +140,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
 
     IEnumerable<DbChunk> All(RecordKind kind)
     {
-        foreach (long position in store.Positions(kind).Order())
+        foreach (long position in LandReader.ColumnByColumn(store.Positions(kind)))
         {
             // Deleted since the question was asked.
             if (store.Read(kind, position) is not { } data) continue;

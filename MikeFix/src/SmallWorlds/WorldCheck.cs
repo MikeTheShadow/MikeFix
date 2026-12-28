@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds.Packed;
 using SQLitePCL;
 
 namespace MikeFix.SmallWorlds;
@@ -99,7 +100,8 @@ internal static class WorldCheck
             or raw.SQLITE_CANTOPEN or raw.SQLITE_AUTH
     };
 
-    public static Result Check(string path, Func<bool>? stop = null)
+    /// <param name="deep">Also unpacks all that is packed. Otherwise only its bytes are compared with their checksums: they were proven when they were packed</param>
+    public static Result Check(string path, Func<bool>? stop = null, bool deep = false)
     {
         Result result;
         try
@@ -109,7 +111,7 @@ internal static class WorldCheck
             var mode = Length(path + "-journal") > 0 ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly;
             using (var connection = Open(path, mode, stop: stop))
             {
-                result = Check(connection);
+                result = Check(connection, deep);
                 if (result.Verdict == Verdict.Sound) return CheckLog(path, connection);
             }
             if (result.Verdict == Verdict.Unavailable || Length(path + "-wal") == 0) return result;
@@ -158,14 +160,15 @@ internal static class WorldCheck
 
     static Result Failed(Exception e) => new(IsUnavailable(e) ? Verdict.Unavailable : Verdict.Damaged, [e.Message]);
 
-    public static Result Check(SqliteConnection connection)
+    public static Result Check(SqliteConnection connection, bool deep = false)
     {
         var problems = new List<string>();
         try
         {
             using var transaction = connection.BeginTransaction(deferred: true);
             if (!IsSmall(connection, transaction)) return new(Verdict.UnknownFormat, ["This is not a world that was made smaller"]);
-            return new Reading(connection, transaction, problems).All();
+            using var land = deep ? LandReader.On(connection, transaction) : null;
+            return new Reading(connection, transaction, problems, land).All();
         }
         // Rows in a broken page can be of any shape, and each shape is an exception of its own.
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -177,7 +180,8 @@ internal static class WorldCheck
         }
     }
 
-    sealed class Reading(SqliteConnection connection, SqliteTransaction transaction, List<string> problems)
+    /// <param name="land">For unpacking, if that is wanted</param>
+    sealed class Reading(SqliteConnection connection, SqliteTransaction transaction, List<string> problems, LandReader? land)
     {
         long total;
 
@@ -282,20 +286,24 @@ internal static class WorldCheck
                 if (bits?.Length != WorldLayout.ListBytes || !WorldLayout.FitsList(key) || WorldLayout.Sum("mf_list", key, bits) != sum) Problem($"mf_list {key} is damaged");
                 if (bits?.Length == WorldLayout.ListBytes && WorldLayout.FitsList(key)) list[key] = bits;
             }
+            var fresh = new Dictionary<RecordKind, HashSet<long>>();
             foreach (var kind in Enum.GetValues<RecordKind>())
             {
                 string table = WorldLayout.TableOf(kind);
+                var found = fresh[kind] = [];
                 foreach (var row in Rows($"select position, data, sum from {table}"))
                 {
                     long position = row.GetInt64(0), sum = row.GetInt64(2);
                     byte[]? data = Blob(row, 1);
                     AddToTotal(sum);
+                    found.Add(position);
                     bool sound = WorldLayout.Sum(table, position, data) == sum && WorldLayout.Fits(kind, position);
                     if (!sound) Problem($"{table} {position} is damaged");
                     bool listed = Take(list, kind, position);
                     if (sound && listed != (data != null)) Problem(listed ? $"{table} {position} was deleted, but mf_list has it" : $"{table} {position} is not in mf_list");
                 }
             }
+            Packed(list, fresh);
             foreach (var (key, bits) in list)
             {
                 for (int bit = 0; bit < WorldLayout.ListBytes * 8; bit++)
@@ -304,6 +312,66 @@ internal static class WorldCheck
                     var (kind, position) = WorldLayout.FromList(key, bit);
                     Problem($"{WorldLayout.TableOf(kind)} {position} is lost");
                 }
+            }
+        }
+
+        void Packed(Dictionary<long, byte[]> list, Dictionary<RecordKind, HashSet<long>> fresh)
+        {
+            var known = new HashSet<long>();
+            foreach (var row in Rows($"select id, samples, data, sum from {WorldLayout.Tables}"))
+            {
+                long number = row.GetInt64(0), sum = row.GetInt64(3);
+                AddToTotal(sum);
+                using var tables = LandReader.Tables(number, row.GetInt64(1), Blob(row, 2), sum);
+                if (tables == null) Problem($"{WorldLayout.Tables} {number} is damaged");
+                known.Add(number);
+            }
+            foreach (var row in Rows($"select position, data, sum from {WorldLayout.Columns}"))
+            {
+                long column = row.GetInt64(0), sum = row.GetInt64(2);
+                byte[]? data = Blob(row, 1);
+                AddToTotal(sum);
+                int height = 0;
+                if (data == null || WorldLayout.Sum(WorldLayout.Columns, column, data) != sum || !WorldLayout.Fits(RecordKind.MapChunk, column)) Problem($"{WorldLayout.Columns} {column} is damaged");
+                else
+                {
+                    try
+                    {
+                        (_, long tables, height) = ColumnFormat.Look(data);
+                        if (tables != 0 && !known.Contains(tables)) Problem($"{WorldLayout.Columns} {column} needs the tables {tables}, which are not there");
+                        else land?.Unpack(column, data);
+                    }
+                    catch (PackedDataException e) { Problem($"{WorldLayout.Columns} {column} is damaged: {e.Message}"); }
+                    catch (WorldDamagedException e) { Problem(e.Message); }
+                }
+                bool readable = height > 0;
+                if (!fresh[RecordKind.MapChunk].Contains(column)) Hold(RecordKind.MapChunk, column, readable);
+                // If it can't be read, one line is enough: what it held isn't lost on top of that.
+                for (int y = 0; y < (readable ? Math.Min(height, WorldLayout.Heights) : WorldLayout.Heights); y++)
+                {
+                    long position = WorldLayout.At(column, y);
+                    if (!fresh[RecordKind.Chunk].Contains(position)) Hold(RecordKind.Chunk, position, readable);
+                }
+                if (height > WorldLayout.Heights) Problem($"{WorldLayout.Columns} {column} is higher than any world");
+            }
+            foreach (var row in Rows($"select position, data, sum from {WorldLayout.Regions}"))
+            {
+                long region = row.GetInt64(0), sum = row.GetInt64(2);
+                byte[]? data = Blob(row, 1);
+                AddToTotal(sum);
+                bool readable = data != null && WorldLayout.Sum(WorldLayout.Regions, region, data) == sum;
+                if (!readable) Problem($"{WorldLayout.Regions} {region} is damaged");
+                else if (land != null)
+                {
+                    try { RegionFormat.Unpack(data); }
+                    catch (PackedDataException e) { Problem($"{WorldLayout.Regions} {region} can't be unpacked: {e.Message}"); }
+                }
+                if (!fresh[RecordKind.MapRegion].Contains(region)) Hold(RecordKind.MapRegion, region, readable);
+            }
+
+            void Hold(RecordKind kind, long position, bool expected)
+            {
+                if (!Take(list, kind, position) && expected) Problem($"{WorldLayout.TableOf(kind)} {position} is not in mf_list");
             }
         }
 

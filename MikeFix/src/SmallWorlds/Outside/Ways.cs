@@ -81,12 +81,9 @@ internal static class Ways
         "CREATE INDEX index_playeruid on playerdata(playeruid)"
     ];
 
-    /// <summary>What has to be the same in both. Rows without content are what is left of deleted records; the game has no such rows.</summary>
+    /// <summary>What has to be the same in both, besides the land.</summary>
     static readonly (string small, string normal, string insert)[] sameRows =
     [
-        ("select position, data from mf_chunk where data is not null order by position", "select position, data from chunk order by position", "insert into chunk values($1,$2)"),
-        ("select position, data from mf_mapchunk where data is not null order by position", "select position, data from mapchunk order by position", "insert into mapchunk values($1,$2)"),
-        ("select position, data from mf_mapregion where data is not null order by position", "select position, data from mapregion order by position", "insert into mapregion values($1,$2)"),
         ("select savegameid, data from gamedata order by 1", "select savegameid, data from gamedata order by 1", "insert into gamedata values($1,$2)"),
         ("select playerid, playeruid, data from playerdata order by 1", "select playerid, playeruid, data from playerdata order by 1", "insert into playerdata values($1,$2,$3)")
     ];
@@ -105,6 +102,7 @@ internal static class Ways
         using (var small = WorldCheck.Open(world, SqliteOpenMode.ReadOnly))
         // One state of it from the first row to the last comparison.
         using (var state = small.BeginTransaction(deferred: true))
+        using (var land = LandReader.On(small, state))
         {
             using (var normal = WorldCheck.Open(unfinished, SqliteOpenMode.ReadWriteCreate))
             {
@@ -113,6 +111,19 @@ internal static class Ways
                 Run(normal, null, "pragma synchronous=off");
                 using var step = normal.BeginTransaction();
                 foreach (var table in theirTables) Run(normal, step, table);
+                foreach (var kind in Enum.GetValues<RecordKind>())
+                {
+                    using var write = normal.CreateCommand();
+                    write.Transaction = step;
+                    write.CommandText = $"insert into {TheirTable(kind)} values($1,$2)";
+                    foreach (long position in LandReader.ColumnByColumn(land.Positions(kind)))
+                    {
+                        write.Parameters.Clear();
+                        write.Parameters.AddWithValue("$1", position);
+                        write.Parameters.AddWithValue("$2", land.Read(kind, position));
+                        write.ExecuteNonQuery();
+                    }
+                }
                 foreach (var (from, _, insert) in sameRows)
                 {
                     using var write = normal.CreateCommand();
@@ -134,6 +145,22 @@ internal static class Ways
 
             using var again = WorldCheck.Open(unfinished, SqliteOpenMode.ReadOnly);
             if (Rows(again, null, "pragma integrity_check").Select(row => (string)row[0]).ToList() is not ["ok"]) throw new IOException("The new file is damaged. Look at the disk");
+            // Unpacked once more for this, by a reader that has nothing in memory from the first time.
+            using var landAgain = LandReader.On(small, state);
+            foreach (var kind in Enum.GetValues<RecordKind>())
+            {
+                using var read = again.CreateCommand();
+                read.CommandText = $"select data from {TheirTable(kind)} where position=$1";
+                var positions = landAgain.Positions(kind);
+                foreach (long position in LandReader.ColumnByColumn(positions))
+                {
+                    read.Parameters.Clear();
+                    read.Parameters.AddWithValue("$1", position);
+                    if (read.ExecuteScalar() is not byte[] there || !there.AsSpan().SequenceEqual(landAgain.Read(kind, position))) throw new IOException($"The new file is not the same ({TheirTable(kind)} {position}). Look at the disk");
+                    records++;
+                }
+                if ((long)Rows(again, null, $"select count(*) from {TheirTable(kind)}").Single()[0] != positions.Count) throw new IOException("The new file has more in it than the world");
+            }
             foreach (var (from, to, _) in sameRows)
             {
                 using var other = Rows(again, null, to).GetEnumerator();
@@ -150,6 +177,8 @@ internal static class Ways
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;
     });
+
+    static string TheirTable(RecordKind kind) => WorldLayout.TableOf(kind)["mf_".Length..];
 
     static bool IsSame(object[] one, object[] other) =>
         one.Length == other.Length && one.Zip(other).All(pair => pair is (byte[] a, byte[] b) ? a.AsSpan().SequenceEqual(b) : pair.First.Equals(pair.Second));
@@ -182,18 +211,23 @@ internal static class Ways
         {
             var state = Rows(to, step, "select total, game, world from mf_state").Single();
             long total = unchecked(WorldLayout.Sum("mf_state", 1, state[2] as byte[]) + (long)state[1]);
-            foreach (var table in new[] { "mf_chunk", "mf_mapchunk", "mf_mapregion", "mf_list", "mf_player" })
+            foreach (var table in new[] { "mf_chunk", "mf_mapchunk", "mf_mapregion", "mf_list", "mf_player", WorldLayout.Columns, WorldLayout.Regions, WorldLayout.Tables })
             foreach (var row in Rows(to, step, $"select sum from {table}")) total = unchecked(total + (long)row[0]);
             if (total != (long)state[0]) throw new NotPossibleException("Checksums or whole records are missing in this world, so nobody can say which content would be the right one. Use a backup");
 
             Run(to, step, "update mf_state set writer=1");
-            foreach (var (table, key, content) in new[] { ("mf_chunk", "position", "data"), ("mf_mapchunk", "position", "data"), ("mf_mapregion", "position", "data"), ("mf_list", "key", "bits") })
+            foreach (var (table, key, content) in new[] { ("mf_chunk", "position", "data"), ("mf_mapchunk", "position", "data"), ("mf_mapregion", "position", "data"), ("mf_list", "key", "bits"), (WorldLayout.Columns, "position", "data"), (WorldLayout.Regions, "position", "data") })
             {
                 foreach (var row in Rows(to, step, $"select {key}, sum, {content} from {table}").Where(row => WorldLayout.Sum(table, (long)row[0], row[2] as byte[]) != (long)row[1]).ToList())
                 {
                     var found = Rows(from, null, $"select {content} from {table} where {key}=$1", row[0]).FirstOrDefault();
                     if (Note($"{table} {row[0]}", found != null && WorldLayout.Sum(table, (long)row[0], found[0] as byte[]) == (long)row[1])) Run(to, step, $"update {table} set {content}=$2 where {key}=$1", row[0], found![0]);
                 }
+            }
+            foreach (var row in Rows(to, step, $"select id, sum, samples, data from {WorldLayout.Tables}").Where(row => TablesSum(row[0], row[2], row[3]) != (long)row[1]).ToList())
+            {
+                var found = Rows(from, null, $"select samples, data from {WorldLayout.Tables} where id=$1", row[0]).FirstOrDefault();
+                if (Note($"{WorldLayout.Tables} {row[0]}", found != null && TablesSum(row[0], found[0], found[1]) == (long)row[1])) Run(to, step, $"update {WorldLayout.Tables} set samples=$2, data=$3 where id=$1", row[0], found![0], found[1]);
             }
             foreach (var row in Rows(to, step, "select m.playerid, m.sum, p.playeruid, p.data from mf_player m left join playerdata p not indexed on p.playerid=m.playerid").Where(row => PlayerSum(row[0], row[2], row[3]) != (long)row[1]).ToList())
             {
@@ -219,6 +253,7 @@ internal static class Ways
             (found ? replaced : missing).Add(name);
             return found;
         }
+        static long TablesSum(object number, object samples, object data) => WorldLayout.Sum(WorldLayout.NameOfTables((long)samples), (long)number, data as byte[]);
         static long PlayerSum(object number, object uid, object data) => WorldLayout.PlayerSum((long)number, uid as string, data as byte[]);
     });
 

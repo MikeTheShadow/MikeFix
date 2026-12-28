@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds.Packed;
 using SQLitePCL;
 
 namespace MikeFix.SmallWorlds;
@@ -36,7 +37,7 @@ internal sealed class WorldRefusedException(Result result) : Exception(string.Jo
 /// Reads and saves the records of a small world. Every call that saves is one step: after a crash all of it is there or nothing, and everything from the
 /// calls before. "Nothing" is only ever answered for what was never saved or was deleted.
 /// </summary>
-internal sealed class WorldStore : IDisposable
+internal sealed partial class WorldStore : IDisposable
 {
     const long LongestWait = 60_000, PauseBetweenTries = 5_000;
 
@@ -82,12 +83,15 @@ internal sealed class WorldStore : IDisposable
         this.alone = alone;
         this.connection = connection;
         this.clock = clock ?? (() => Environment.TickCount64);
+        land = new(Command);
         // First of all: the next step already changes the file.
         SetSafe(connection);
         Pragma(connection, "journal_mode", "wal", "wal");
         Number = (byte[])Command("select world from mf_state").ExecuteScalar()!;
         using var names = Command("select playeruid from playerdata where playeruid is not null").ExecuteReader();
         while (names.Read()) players.Add(names.GetString(0));
+        names.Close();
+        FindFresh();
         // The log has its name now, and nothing is saved before that name is on the disk. SQLite flushes the folder too, but doesn't say if that failed.
         SafeFiles.FlushFolderOf(path);
     }
@@ -153,6 +157,7 @@ internal sealed class WorldStore : IDisposable
         lock (gate)
         {
             closed = true;
+            land.Dispose();
             foreach (var command in commands.Values) command.Dispose();
             commands.Clear();
             connection.Dispose();
@@ -594,20 +599,7 @@ internal sealed class WorldStore : IDisposable
         {
             if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return Own(data);
         }
-        return Reading(() =>
-        {
-            string table = WorldLayout.TableOf(kind);
-            using (var row = Command($"select data, sum from {table} where position=$1", position).ExecuteReader())
-            {
-                if (row.Read())
-                {
-                    var data = Blob(row, 0);
-                    if (WorldLayout.Sum(table, position, data) != row.GetInt64(1)) throw new WorldDamagedException($"{table} {position} is damaged");
-                    if (data != null) return data;
-                }
-            }
-            return Listed(kind, position) ? throw new WorldDamagedException($"{table} {position} is lost") : null;
-        });
+        return Reading(() => land.Read(kind, position));
     });
 
     public bool Exists(RecordKind kind, long position) => Locked(() =>
@@ -616,36 +608,13 @@ internal sealed class WorldStore : IDisposable
         {
             if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return data != null;
         }
-        return Reading(() =>
-        {
-            string table = WorldLayout.TableOf(kind);
-            bool there = Command($"select 1 from {table} where position=$1 and data is not null", position).ExecuteScalar() != null;
-            if (!there && Listed(kind, position)) throw new WorldDamagedException($"{table} {position} is lost");
-            return there;
-        });
+        return Reading(() => land.Exists(kind, position));
     });
 
     /// <summary>All positions that hold a record.</summary>
     public IReadOnlyCollection<long> Positions(RecordKind kind) => Locked(() =>
     {
-        var found = Reading(() =>
-        {
-            var positions = new HashSet<long>();
-            using var row = Command("select key, bits, sum from mf_list").ExecuteReader();
-            while (row.Read())
-            {
-                long key = row.GetInt64(0);
-                byte[] bits = CheckedBits(key, Blob(row, 1), row.GetInt64(2));
-                for (int bit = 0; bit < WorldLayout.ListBytes * 8; bit++)
-                {
-                    if ((bits[bit >> 3] & 1 << (bit & 7)) == 0) continue;
-                    var (other, position) = WorldLayout.FromList(key, bit);
-                    if (other != kind) break;
-                    positions.Add(position);
-                }
-            }
-            return positions;
-        });
+        var found = Reading(() => land.Positions(kind));
         foreach (var call in waiting)
         {
             if (call is not Records records || records.Kind != kind) continue;
@@ -714,28 +683,7 @@ internal sealed class WorldStore : IDisposable
         }
     }
 
-    static byte[]? Blob(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetFieldValue<byte[]>(column);
-
-    bool Listed(RecordKind kind, long position)
-    {
-        if (!WorldLayout.Fits(kind, position)) return false;
-        var (key, bit) = WorldLayout.InList(kind, position);
-        return Bits(key) is { } bits && (bits[bit >> 3] & 1 << (bit & 7)) != 0;
-    }
-
-    byte[]? Bits(long key) => Bits(key, out _);
-
-    byte[]? Bits(long key, out long sum)
-    {
-        sum = 0;
-        using var row = Command("select bits, sum from mf_list where key=$1", key).ExecuteReader();
-        if (!row.Read()) return null;
-        sum = row.GetInt64(1);
-        return CheckedBits(key, Blob(row, 0), sum);
-    }
-
-    static byte[] CheckedBits(long key, byte[]? bits, long sum) =>
-        bits?.Length == WorldLayout.ListBytes && WorldLayout.Sum("mf_list", key, bits) == sum ? bits : throw new WorldDamagedException($"mf_list {key} is damaged");
+    static byte[]? Blob(SqliteDataReader row, int column) => LandReader.Blob(row, column);
 
     // ---- saving
 
@@ -863,24 +811,19 @@ internal sealed class WorldStore : IDisposable
 
     void Write(Call call)
     {
-        // Takes the right to write at once, so that nothing read below can be out of date.
-        using var step = connection.BeginTransaction(deferred: false);
-        transaction = step;
-        try
+        Step((ref long total) =>
         {
-            long total = Convert.ToInt64(Command("select total from mf_state").ExecuteScalar() ?? throw new WorldDamagedException("mf_state is lost"));
             switch (call)
             {
                 case Records records: Write(records, ref total); break;
                 case PlayerCall player: Write(player, ref total); break;
                 case GameCall game: Write(game, ref total); break;
             }
-            Change("update mf_state set total=$1, writer=0", total);
-            step.Commit();
-        }
-        finally
+            return true;
+        });
+        if (call is Records changed)
         {
-            transaction = null;
+            foreach (long position in changed.Rows.Keys) NoteFresh(changed.Kind, position, clock());
         }
         if (call is PlayerCall { Data: null } gone) players.Remove(gone.Uid);
         else if (call is PlayerCall saved) players.Add(saved.Uid);
@@ -896,21 +839,23 @@ internal sealed class WorldStore : IDisposable
     {
         string table = WorldLayout.TableOf(records.Kind);
         var lists = new Dictionary<long, (byte[] bits, long? sum)>();
+        var packed = new Dictionary<long, int>();
         foreach (var (position, data) in records.Rows)
         {
             var old = Command($"select sum from {table} where position=$1", position).ExecuteScalar();
             var (key, bit) = WorldLayout.InList(records.Kind, position);
             if (!lists.TryGetValue(key, out var list))
             {
-                var bits = Bits(key, out long sum);
+                var bits = land.Bits(key, out long sum);
                 lists[key] = list = bits == null ? (new byte[WorldLayout.ListBytes], null) : (bits, sum);
             }
             if (old == null)
             {
+                bool isPacked = (list.bits[bit >> 3] & 1 << (bit & 7)) != 0;
                 // A new record in its place would hide what is wrong.
-                if ((list.bits[bit >> 3] & 1 << (bit & 7)) != 0) throw new WorldDamagedException($"{table} {position} is lost");
-                // Deleting what isn't there leaves no trace.
-                if (data == null) continue;
+                if (isPacked && !IsPacked(records.Kind, position, packed)) throw new WorldDamagedException($"{table} {position} is lost");
+                // Deleting what isn't there leaves no trace. What is packed is hidden by a record without content.
+                if (data == null && !isPacked) continue;
             }
             else if (old is not long) throw new WorldDamagedException($"{table} {position} has no checksum");
 
@@ -927,6 +872,21 @@ internal sealed class WorldStore : IDisposable
             Change("insert or replace into mf_list(key, bits, sum) values($1,$2,$3)", key, bits, sum);
             total = unchecked(total + sum - (old ?? 0));
         }
+    }
+
+    /// <param name="heights">How many chunks each packed column has, as far as that was asked for</param>
+    bool IsPacked(RecordKind kind, long position, Dictionary<long, int> heights)
+    {
+        if (kind == RecordKind.MapRegion) return Command($"select 1 from {WorldLayout.Regions} where position=$1", position).ExecuteScalar() != null;
+        long column = WorldLayout.ColumnOf(position);
+        if (!heights.TryGetValue(column, out int height))
+        {
+            // If it is damaged, whoever reads it finds out. What is new goes on top of it all the same: nobody shall lose their evening for one bad column.
+            try { height = land.Packed(WorldLayout.Columns, column, out _) is { } packed ? ColumnFormat.Look(packed).chunks : 0; }
+            catch (Exception e) when (e is WorldDamagedException or PackedDataException) { height = WorldLayout.Heights; }
+            heights[column] = height;
+        }
+        return kind == RecordKind.MapChunk ? height > 0 : WorldLayout.HeightOf(position) < height;
     }
 
     void Write(PlayerCall player, ref long total)

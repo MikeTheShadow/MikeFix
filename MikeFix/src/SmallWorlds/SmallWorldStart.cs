@@ -209,7 +209,7 @@ internal static class SmallWorldStart
     /// <summary>What is wrong, without the names of tables and numbers that say nothing to a player. Those are in the log.</summary>
     public static string InWords(IReadOnlyList<string> problems)
     {
-        string[] land = ["mf_chunk ", "mf_mapchunk ", "mf_mapregion ", "mf_list "];
+        string[] land = ["mf_chunk ", "mf_mapchunk ", "mf_mapregion ", "mf_list ", "mf_column ", "mf_region "];
         int pieces = problems.Count(problem => land.Any(table => problem.StartsWith(table, StringComparison.Ordinal)));
         var others = problems.Where(problem => !land.Any(table => problem.StartsWith(table, StringComparison.Ordinal)))
             .Select(problem => problem.Contains("mf_", StringComparison.Ordinal) ? "its own notes are damaged" : problem).Distinct().ToList();

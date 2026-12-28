@@ -1,0 +1,481 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Microsoft.Data.Sqlite;
+using MikeFix.SmallWorlds;
+using MikeFix.SmallWorlds.Outside;
+using MikeFix.SmallWorlds.Packed;
+using Xunit;
+
+namespace MikeFix.Tests;
+
+/// <summary>Land is packed while the world is open. Whatever happens meanwhile, every record comes back as it was saved last.</summary>
+public sealed class SmallWorldPackingTests : IDisposable
+{
+    const int Height = 3;
+
+    readonly SmallWorldFiles files = new();
+    /// <summary>What was saved last: null for deleted.</summary>
+    readonly Dictionary<(RecordKind kind, long position), byte[]?> saved = [];
+    long now = 1_000_000;
+
+    public void Dispose() => files.Dispose();
+
+    static long Column(int i) => 500 + i % 30 | (long)(700 + i / 30) << 27;
+
+    void Save(WorldStore store, RecordKind kind, params (long position, byte[]? data)[] rows)
+    {
+        store.Save(kind, rows);
+        foreach (var (position, data) in rows) saved[(kind, position)] = data;
+    }
+
+    void SaveColumn(WorldStore store, int i, int seed, int height = Height)
+    {
+        var (map, chunks) = PackedSamples.Column(seed, SampleKind.Ordinary, height);
+        Save(store, RecordKind.Chunk, chunks.Select((chunk, y) => (WorldLayout.At(Column(i), y), (byte[]?)chunk)).ToArray());
+        Save(store, RecordKind.MapChunk, (Column(i), map));
+    }
+
+    WorldStore New(int columns, int height = Height)
+    {
+        var store = WorldStore.CreateNew(files.At("world"), () => now);
+        for (int i = 0; i < columns; i++) SaveColumn(store, i, i, height);
+        for (int i = 0; i < 3; i++) Save(store, RecordKind.MapRegion, (i, SmallWorldPackedRegionTests.Region(i)));
+        store.SavePlayer("a", [1, 2, 3]);
+        store.SaveGameData([4, 5]);
+        now += 100_000;
+        return store;
+    }
+
+    WorldStore Open() => WorldStore.Open(files.At("world"), () => now);
+
+    /// <summary>Few columns are enough here, so that the tests are quick.</summary>
+    static WorldPacker Packer(WorldStore store, Func<long, bool>? loaded = null) => new(store, loaded ?? (_ => false), _ => false, _ => { }) { LeastToLearn = 10, EnoughToLearn = 20, LearnAgain = 40 };
+
+    static void PackAll(WorldStore store, Func<long, bool>? loaded = null)
+    {
+        using var packer = Packer(store, loaded);
+        while (packer.Step()) { }
+    }
+
+    void Compare(WorldStore store)
+    {
+        foreach (var ((kind, position), data) in saved)
+        {
+            Assert.Equal(data, store.Read(kind, position));
+            Assert.Equal(data != null, store.Exists(kind, position));
+        }
+        foreach (var kind in Enum.GetValues<RecordKind>()) Assert.Equal(saved.Where(record => record.Key.kind == kind && record.Value != null).Select(record => record.Key.position).Order(), store.Positions(kind).Order());
+    }
+
+    /// <summary>Everything there, also after opening again, and in one file that is sound to the last voxel.</summary>
+    void CompareAll(WorldStore store)
+    {
+        Compare(store);
+        Assert.True(store.Close());
+        var result = WorldCheck.Check(files.At("world"), deep: true);
+        Assert.Empty(result.Problems);
+        Assert.Equal(Verdict.Sound, result.Verdict);
+        using var again = Open();
+        Compare(again);
+        Assert.Equal([1, 2, 3], again.Player("a"));
+        Assert.Equal([4, 5], again.GameData());
+    }
+
+    long Rows(string table)
+    {
+        using var world = SmallWorldFiles.Connect(files.At("world"));
+        return (long)SmallWorldFiles.Run(world, $"select count(*) from {table}")!;
+    }
+
+    [Fact]
+    public void All_land_is_packed_and_comes_back()
+    {
+        using var store = New(30);
+        PackAll(store);
+        Assert.Equal((30, 3, 1), (Rows("mf_column"), Rows("mf_region"), Rows("mf_tables")));
+        Assert.Equal((0, 0, 0), (Rows("mf_chunk"), Rows("mf_mapchunk"), Rows("mf_mapregion")));
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void What_changes_after_packing_counts_and_is_packed_again()
+    {
+        using var store = New(12);
+        PackAll(store);
+        var (map, chunks) = PackedSamples.Column(77, SampleKind.Noise, 2);
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), 1), chunks[0]), (WorldLayout.At(Column(4), 0), chunks[1]));
+        Save(store, RecordKind.MapChunk, (Column(5), map));
+        // One more on top.
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(6), Height), chunks[1]));
+        Compare(store);
+        Assert.Equal((12, 3), (Rows("mf_column"), Rows("mf_chunk")));
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((12, 0, 0), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk")));
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Deleted_land_stays_deleted()
+    {
+        using var store = New(12);
+        PackAll(store);
+        // All of one, the highest chunk of another, and a chunk in the middle of a third, which can't be packed any more.
+        Save(store, RecordKind.Chunk, Enumerable.Range(0, Height).Select(y => (WorldLayout.At(Column(3), y), (byte[]?)null)).ToArray());
+        Save(store, RecordKind.MapChunk, (Column(3), null));
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(4), Height - 1), null), (WorldLayout.At(Column(5), 1), null));
+        Save(store, RecordKind.MapRegion, (1, null));
+        Compare(store);
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((11, 1, 0, 0), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk"), Rows("mf_mapregion")));
+        Assert.Equal(2, Rows("mf_region"));
+        SaveColumn(store, 3, 99);
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void A_column_that_is_replaced_completely_but_can_not_be_packed_leaves_nothing_old()
+    {
+        using var store = New(12);
+        PackAll(store);
+        for (int y = 0; y < Height; y++) Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), y), y == 1 ? null : new byte[] { 1, 2 }));
+        Save(store, RecordKind.MapChunk, (Column(3), [8, 1]));
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((11, 2, 1), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk")));
+        CompareAll(store);
+    }
+
+    /// <summary>The most dangerous moment there is: the game saves a chunk while its column is being packed.</summary>
+    [Fact]
+    public void A_save_while_a_column_is_packed_is_never_lost()
+    {
+        using var store = New(12);
+        PackAll(store);
+        SaveColumn(store, 1, 101);
+        SaveColumn(store, 2, 102);
+        now += 100_000;
+        using (var packer = Packer(store))
+        {
+            int times = 0;
+            packer.BeforeSwap = () =>
+            {
+                if (times++ > 0) return;
+                Save(store, RecordKind.Chunk, (WorldLayout.At(Column(1), 0), PackedSamples.Column(200, SampleKind.Ordinary, 1).chunks[0]));
+                Save(store, RecordKind.MapRegion, (0, SmallWorldPackedRegionTests.Region(9)));
+                Save(store, RecordKind.Chunk, (WorldLayout.At(Column(2), 0), null));
+            };
+            packer.Step();
+            Compare(store);
+            while (packer.Step()) { }
+            Compare(store);
+            now += 100_000;
+            while (packer.Step()) { }
+        }
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Land_in_use_or_saved_just_now_is_left_alone()
+    {
+        using var store = New(12);
+        PackAll(store, column => column == Column(2));
+        Assert.Equal((11, Height), (Rows("mf_column"), Rows("mf_chunk")));
+        SaveColumn(store, 5, 55);
+        now += 30_000;
+        PackAll(store);
+        Assert.Equal((12, Height), (Rows("mf_column"), Rows("mf_chunk")));
+        now += 40_000;
+        PackAll(store);
+        Assert.Equal((12, 0), (Rows("mf_column"), Rows("mf_chunk")));
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Little_land_is_not_packed_yet_and_much_is_learned_from_again()
+    {
+        using var store = New(9);
+        PackAll(store);
+        Assert.Equal((0, 0), (Rows("mf_column"), Rows("mf_tables")));
+        SaveColumn(store, 9, 9);
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((10, 1), (Rows("mf_column"), Rows("mf_tables")));
+        for (int i = 10; i < 45; i++) SaveColumn(store, i, i);
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((45, 2), (Rows("mf_column"), Rows("mf_tables")));
+        PackAll(store);
+        Assert.Equal(2, Rows("mf_tables"));
+        // Columns with the old tables and with the new ones.
+        using (var world = SmallWorldFiles.Connect(files.At("world")))
+        using (var command = world.CreateCommand())
+        {
+            command.CommandText = "select data from mf_column";
+            using var row = command.ExecuteReader();
+            var numbers = new HashSet<long>();
+            while (row.Read()) numbers.Add(ColumnFormat.Look((byte[])row[0]).tables);
+            Assert.Equal([1, 2], numbers.Order());
+        }
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Gaps_and_land_without_a_map_chunk_stay_as_they_are()
+    {
+        using var store = New(12);
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(20), 0), PackedSamples.Column(1, SampleKind.Air, 1).chunks[0]));
+        Save(store, RecordKind.MapChunk, (Column(21), PackedSamples.Column(1, SampleKind.Air, 1).mapChunk));
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), 5), PackedSamples.Column(1, SampleKind.Air, 1).chunks[0]));
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal((11, Height + 2, 2), (Rows("mf_column"), Rows("mf_chunk"), Rows("mf_mapchunk")));
+        CompareAll(store);
+    }
+
+    /// <summary>Records of a mod that writes something else there, or of a later game.</summary>
+    [Fact]
+    public void Records_of_an_unknown_form_are_kept_byte_for_byte()
+    {
+        using var store = New(12);
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), 0), SmallWorldFiles.Bytes(1, 5000)), (WorldLayout.At(Column(4), 0), []));
+        Save(store, RecordKind.MapRegion, (2, SmallWorldFiles.Bytes(2, 5000)));
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal(0, Rows("mf_chunk"));
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Nothing_is_packed_while_there_is_trouble_and_a_failed_step_changes_nothing()
+    {
+        using var store = New(12);
+        PackAll(store);
+        SaveColumn(store, 2, 80);
+        now += 100_000;
+        using (var packer = Packer(store))
+        using (var other = SmallWorldFiles.Connect(files.At("world")))
+        {
+            packer.BeforeSwap = () => SmallWorldFiles.Run(other, "begin immediate");
+            Assert.False(packer.Step());
+            Compare(store);
+            Assert.Equal(Trouble.None, store.State);
+            // A save has to wait now, and nothing is packed as long as it does.
+            packer.BeforeSwap = () => Assert.Fail("packed");
+            Save(store, RecordKind.Chunk, (WorldLayout.At(Column(1), 0), PackedSamples.Column(5, SampleKind.Air, 1).chunks[0]));
+            Assert.Equal(Trouble.Waiting, store.State);
+            now += 100_000;
+            Assert.False(packer.Step());
+            Compare(store);
+            SmallWorldFiles.Run(other, "rollback");
+        }
+        store.Retry();
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal(0, Rows("mf_chunk"));
+        CompareAll(store);
+    }
+
+    /// <summary>A wrong bit in memory would pass the comparison: what is packed and what is unpacked would both use it.</summary>
+    [Fact]
+    public void Tables_that_change_in_memory_are_noticed()
+    {
+        using var store = New(12);
+        PackAll(store);
+        SaveColumn(store, 2, 80);
+        now += 100_000;
+        using (var packer = Packer(store))
+        {
+            packer.BeforeSwap = () => packer.Tables!.Voxels[0][1]++;
+            Assert.False(packer.Step());
+            Assert.Equal(Height, Rows("mf_chunk"));
+            packer.BeforeSwap = null;
+            // They are read from the file again.
+            Assert.True(packer.Step());
+            Assert.Equal(0, Rows("mf_chunk"));
+        }
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Folding_copying_and_closing_go_well_with_packing()
+    {
+        using var store = New(30);
+        using (var stop = new CancellationTokenSource())
+        {
+            var packing = new Thread(() =>
+            {
+                using var packer = Packer(store);
+                while (!stop.IsCancellationRequested) packer.Step();
+            });
+            packing.Start();
+            for (int i = 0; i < 12; i++)
+            {
+                SaveColumn(store, i, 300 + i);
+                now += 100_000;
+                if (i % 4 == 1) store.Fold();
+                if (i % 4 == 3) store.CopyTo(files.At("copy"));
+                Compare(store);
+            }
+            stop.Cancel();
+            packing.Join();
+        }
+        PackAll(store);
+        var copy = WorldCheck.Check(files.At("copy"), deep: true);
+        Assert.Equal(Verdict.Sound, copy.Verdict);
+        CompareAll(store);
+    }
+
+    // ---- damage
+
+    void Spoil(string sql, params object?[] values)
+    {
+        using var world = SmallWorldFiles.Connect(files.At("world"));
+        SmallWorldFiles.Run(world, sql, values);
+    }
+
+    IReadOnlyList<string> Problems(bool deep = false)
+    {
+        var result = WorldCheck.Check(files.At("world"), deep: deep);
+        Assert.Equal(Verdict.Damaged, result.Verdict);
+        return result.Problems;
+    }
+
+    [Theory]
+    [InlineData("update mf_column set data=cast(substr(data,1,50)||x'ff'||substr(data,52) as blob) where position=$1", "mf_column {0} is damaged")]
+    [InlineData("delete from mf_column where position=$1", "mf_mapchunk {0} is lost")]
+    [InlineData("update mf_column set position=position+1000 where position=$1", "mf_column {1} is damaged")]
+    [InlineData("update mf_region set data=x'0102' where position=1", "mf_region 1 is damaged")]
+    [InlineData("delete from mf_region where position=1", "mf_mapregion 1 is lost")]
+    [InlineData("delete from mf_tables", "mf_column {0} needs the tables 1, which are not there")]
+    [InlineData("update mf_tables set samples=samples+1", "mf_tables 1 is damaged")]
+    [InlineData("update mf_tables set data=cast(substr(data,1,50)||x'ff'||substr(data,52) as blob)", "mf_tables 1 is damaged")]
+    public void Every_damage_is_noticed_at_opening(string sql, string problem)
+    {
+        using (var store = New(12))
+        {
+            PackAll(store);
+            Assert.True(store.Close());
+        }
+        Spoil(sql, Column(3));
+        Assert.Contains(string.Format(problem, Column(3), Column(3) + 1000), Problems());
+        Assert.Throws<WorldRefusedException>(Open);
+    }
+
+    /// <summary>All checksums fit here. Only somebody who looks inside can see it.</summary>
+    [Fact]
+    public void Packed_land_that_says_something_else_than_the_list_is_noticed()
+    {
+        using (var store = New(12))
+        {
+            PackAll(store);
+            Assert.True(store.Close());
+        }
+        byte[] data;
+        long before;
+        using (var world = SmallWorldFiles.Connect(files.At("world")))
+        {
+            data = (byte[])SmallWorldFiles.Run(world, "select data from mf_column where position=$1", Column(3))!;
+            before = WorldLayout.Sum("mf_column", Column(3), data);
+        }
+        byte[] high = data.ToArray();
+        // The number of chunks stands in the fourth byte.
+        Assert.Equal(Height, high[3]);
+        high[3]++;
+        Put(high);
+        Assert.Contains($"mf_chunk {WorldLayout.At(Column(3), Height)} is not in mf_list", Problems());
+        byte[] odd = data.ToArray();
+        odd[^30] ^= 1;
+        Put(odd);
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(files.At("world")).Verdict);
+        Assert.Contains(Problems(true), problem => problem.StartsWith($"mf_column {Column(3)} can't be unpacked"));
+        // And whoever reads it gets an error, never other land.
+        using (var store = Open())
+        {
+            Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.Chunk, Column(3)));
+            Assert.Equal(Trouble.Damaged, store.State);
+        }
+
+        void Put(byte[] bytes)
+        {
+            using var world = SmallWorldFiles.Connect(files.At("world"));
+            long sum = WorldLayout.Sum("mf_column", Column(3), bytes);
+            SmallWorldFiles.Run(world, "update mf_column set data=$2, sum=$3 where position=$1", Column(3), bytes, sum);
+            SmallWorldFiles.AddToTotal(world, unchecked(sum - before));
+            before = sum;
+        }
+    }
+
+    [Theory]
+    [InlineData("delete from mf_column where position=$1")]
+    [InlineData("update mf_column set data=x'01' where position=$1")]
+    [InlineData("update mf_tables set data=x'01' where $1=$1")]
+    public void Damage_while_the_world_is_open_is_an_error_and_never_nothing(string sql)
+    {
+        using var first = New(12);
+        PackAll(first);
+        first.Close();
+        using var store = Open();
+        Spoil(sql, Column(3));
+        Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.Chunk, WorldLayout.At(Column(3), 1)));
+        Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.MapChunk, Column(3)));
+        Assert.Equal(Trouble.Damaged, store.State);
+        using var packer = Packer(store);
+        Assert.False(packer.Step());
+    }
+
+    [Fact]
+    public void Nothing_is_saved_over_a_packed_column_that_is_lost()
+    {
+        using var first = New(12);
+        PackAll(first);
+        first.Close();
+        using var store = Open();
+        Spoil("delete from mf_column where position=$1", Column(3));
+        Assert.Throws<WorldDamagedException>(() => store.Save(RecordKind.Chunk, [(Column(3), [1])]));
+        Assert.Equal(Trouble.Stopped, store.State);
+    }
+
+    // ---- outside of the game
+
+    [Fact]
+    public void A_packed_world_becomes_a_normal_one_again()
+    {
+        using (var store = New(30))
+        {
+            PackAll(store);
+            Save(store, RecordKind.Chunk, (WorldLayout.At(Column(3), 1), PackedSamples.Column(5, SampleKind.Air, 1).chunks[0]), (WorldLayout.At(Column(4), Height - 1), null), (WorldLayout.At(Column(50), 0), [9]));
+            Save(store, RecordKind.MapRegion, (7, [7, 7]));
+            Assert.True(store.Close());
+        }
+        Assert.Equal(saved.Values.Count(data => data != null) + 2, Ways.ToNormal(files.At("world")));
+        using var normal = SmallWorldFiles.Connect(files.At("world") + Exchange.New);
+        foreach (var ((kind, position), data) in saved)
+        {
+            Assert.Equal(data, SmallWorldFiles.Run(normal, $"select data from {WorldLayout.TableOf(kind)["mf_".Length..]} where position=$1", position));
+        }
+        Assert.Equal((long)saved.Count(record => record.Key.kind == RecordKind.Chunk && record.Value != null), SmallWorldFiles.Run(normal, "select count(*) from chunk"));
+    }
+
+    [Fact]
+    public void Damaged_packed_records_come_back_from_a_backup()
+    {
+        using (var store = New(12))
+        {
+            PackAll(store);
+            store.CopyTo(files.At("backup"));
+            Assert.True(store.Close());
+        }
+        Spoil("update mf_column set data=x'01' where position=$1", Column(3));
+        Spoil("update mf_tables set data=x'01'");
+        Spoil("update mf_region set data=x'01' where position=2");
+        Assert.Equal(3, Ways.Rescue(files.At("world"), files.At("backup")).Count);
+        File.Move(files.At("world") + Exchange.New, files.At("world"), true);
+        using var again = Open();
+        CompareAll(again);
+    }
+}

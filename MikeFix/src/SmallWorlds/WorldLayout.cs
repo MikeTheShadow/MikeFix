@@ -34,6 +34,19 @@ internal static class WorldLayout
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 
+    /// <summary>Packed columns, by the position of their map chunk; packed map regions; and what was learned to pack them.</summary>
+    public const string Columns = "mf_column", Regions = "mf_region", Tables = "mf_tables";
+
+    /// <summary>Tables also have a number that isn't in their content.</summary>
+    public static string NameOfTables(long samples) => $"{Tables}/{samples}";
+
+    const long HeightMask = 511L << 54;
+
+    /// <summary>The map chunk below a chunk.</summary>
+    public static long ColumnOf(long position) => position & ~HeightMask;
+    public static int HeightOf(long position) => (int)(position >> 54);
+    public static long At(long column, int height) => column | (long)height << 54;
+
     /// <summary>Fills an empty database. The text of these statements is part of the format: <see cref="Unexpected"/> compares it.</summary>
     public static void Create(SqliteConnection connection)
     {
@@ -69,6 +82,10 @@ internal static class WorldLayout
             }
         }
 
+        // What is packed never has to note that something was deleted: a fresh record does.
+        foreach (var table in new[] { Columns, Regions }) Run($"create table {table}(position integer primary key, data blob not null, sum integer not null) strict");
+        Run($"create table {Tables}(id integer primary key check(id>0), samples integer not null, data blob not null, sum integer not null) strict");
+
         // As the game makes them.
         Run("CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)");
         Run("CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)");
@@ -82,7 +99,8 @@ internal static class WorldLayout
     }
 
     /// <summary>Far above the heights, so that there is room if the game ever makes worlds higher.</summary>
-    const int Heights = 512, MapChunkLayer = 0x10000, MapRegionLayer = 0x10001;
+    public const int Heights = 512;
+    const int MapChunkLayer = 0x10000, MapRegionLayer = 0x10001;
 
     public static bool FitsList(long key) => key >= 0 && key >> 44 is < Heights or MapChunkLayer or MapRegionLayer;
 

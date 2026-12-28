@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using MikeFix.SmallWorlds.Packed;
+
+namespace MikeFix.SmallWorlds;
+
+/// <summary>
+/// Makes an open small world smaller, a few columns at a time: reads what was saved, packs it, unpacks it again and compares, and only then puts it in place.
+/// The game never waits for the packing itself. Whatever goes wrong in here, the records of the game stay as they are.
+/// </summary>
+/// <param name="isLoaded">If the game has this column in memory and will save it again. Asked on the thread of the packer, without any lock of the store</param>
+/// <param name="note">For the log</param>
+internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, Func<long, bool> isRegionLoaded, Action<string> note) : IDisposable
+{
+    const long SettledMs = 60_000;
+    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20;
+
+    /// <summary>In complete columns. Fewer say too little about a world, and are little to save.</summary>
+    internal int LeastToLearn = 250, EnoughToLearn = 600, LearnAgain = 1200;
+
+    /// <summary>For tests: something is packed and proven, but not in place yet.</summary>
+    internal Action? BeforeSwap;
+
+    /// <summary>What the newest columns are packed with. Null until there are some.</summary>
+    internal ColumnTables? Tables;
+
+    readonly ColumnFormat format = new();
+    readonly CancellationTokenSource stop = new();
+    /// <summary>Columns and regions that can't be packed as they are, by the version they had.</summary>
+    readonly Dictionary<long, long> left = [], leftRegions = [];
+    long number, samples, tooFew;
+    ulong sum;
+    Thread? thread;
+
+    /// <summary>If there is room on the disk for it, and time.</summary>
+    public Func<bool>? MayWork;
+
+    public void Start()
+    {
+        thread = new Thread(Run) { IsBackground = true, Name = "MikeFix small world", Priority = ThreadPriority.BelowNormal };
+        thread.Start();
+    }
+
+    /// <summary>Stops after the column it is at.</summary>
+    public void Dispose()
+    {
+        if (stop.IsCancellationRequested) return;
+        stop.Cancel();
+        thread?.Join();
+        format.Dispose();
+        Tables?.Dispose();
+    }
+
+    void Run()
+    {
+        var time = new Stopwatch();
+        while (!stop.IsCancellationRequested)
+        {
+            bool more = false;
+            time.Restart();
+            try { more = Step(); }
+            catch (OperationCanceledException) { return; }
+            catch (ObjectDisposedException) { return; }
+            // An exception on this thread would end the whole game. What it means for the world is known to the store.
+            catch (Exception e) { Quietly($"Packing failed, and is tried again later: {e}"); }
+            // As long a rest as the work took: the game needs the processor more.
+            stop.Token.WaitHandle.WaitOne(more ? Math.Max(LeastRestMs, (int)time.ElapsedMilliseconds) : WaitMs);
+        }
+    }
+
+    void Quietly(string text)
+    {
+        try { note(text); }
+        catch (Exception) { }
+    }
+
+    /// <summary>One small piece of work. False if there is nothing to do right now.</summary>
+    public bool Step()
+    {
+        if (stop.IsCancellationRequested || !store.MayPack || MayWork?.Invoke() == false) return false;
+        return PackColumns() || PackRegions();
+    }
+
+    List<(long place, long version)> Ready(IEnumerable<(long place, long saved, long version)> all, Dictionary<long, long> left, Func<long, bool> isLoaded, int most) =>
+        all.Where(one => store.Since(one.saved) >= SettledMs && left.GetValueOrDefault(one.place) != one.version && !isLoaded(one.place)).Take(most).Select(one => (one.place, one.version)).ToList();
+
+    // ---- columns
+
+    bool PackColumns()
+    {
+        var columns = Ready(store.FreshColumns(), left, isLoaded, AtOnce);
+        if (columns.Count == 0 || !HasTables()) return false;
+        var packed = new List<(Land, byte[]?)>();
+        foreach (var (column, version) in columns)
+        {
+            if (stop.IsCancellationRequested) return false;
+            var land = store.LandOf(column);
+            byte[]? bytes = land.MapChunk == null ? null : format.Pack(land.MapChunk, land.Chunks!, Tables);
+            if (bytes != null || land.IsHidden || land.Packed == null && land.Fresh.Any(record => record.gone)) packed.Add((land, bytes));
+            // Until it changes.
+            if (bytes == null) left[column] = version;
+        }
+        // Only what was left alone, but there may be more behind it.
+        if (packed.Count == 0) return true;
+        BeforeSwap?.Invoke();
+        return AreSound() && store.Swap(packed).Count > 0;
+    }
+
+    /// <summary>
+    /// A flipped bit in the tables would pass the comparison after packing, because both ways use them. So they are looked at before anything that was made with them counts.
+    /// </summary>
+    bool AreSound()
+    {
+        if (Tables!.Sum() == sum) return true;
+        Quietly("What was learned about the world has changed in memory. What was packed with it is thrown away. This can be a sign of bad memory in this computer");
+        Tables = null;
+        return false;
+    }
+
+    bool HasTables()
+    {
+        if (Tables == null && store.NewestTables() is > 0 and var newest) Use(newest);
+        if (samples >= EnoughToLearn) return true;
+        int least = Tables == null ? LeastToLearn : LearnAgain;
+        var columns = store.Positions(RecordKind.MapChunk);
+        // Last time there were enough, but not enough of them were complete.
+        if (columns.Count >= least && columns.Count >= tooFew) Learn(columns.Order().ToList(), Tables == null ? LeastToLearn : (int)samples + 1);
+        return Tables != null;
+    }
+
+    void Use(long newest)
+    {
+        Tables = store.LoadTables(newest, out samples);
+        (number, sum) = (newest, Tables.Sum());
+    }
+
+    void Learn(List<long> columns, int least)
+    {
+        var time = Stopwatch.StartNew();
+        using var learning = new ColumnLearning();
+        foreach (int i in ColumnLearning.Choose(columns.Select(column => ((int)(column & 0x3FFFFF), (int)(column >> 27 & 0x3FFFFF))).ToList(), EnoughToLearn))
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            if (store.LandOf(columns[i]) is { MapChunk: { } mapChunk, Chunks: { } chunks }) learning.Add(mapChunk, chunks);
+        }
+        if (learning.Count < least)
+        {
+            tooFew = columns.Count + columns.Count / 10 + 1;
+            return;
+        }
+        byte[] saved;
+        using (var learned = learning.Build(number + 1, 1, stop.Token)) saved = learned.Save();
+        if (!store.AddTables(number + 1, learning.Count, saved)) return;
+        // From the file, so that what is used is what is there.
+        Use(number + 1);
+        Quietly($"Learned from {learning.Count} columns how to pack this world, in {time.ElapsedMilliseconds} ms");
+    }
+
+    // ---- map regions
+
+    bool PackRegions()
+    {
+        var regions = Ready(store.FreshRegions(), leftRegions, isRegionLoaded, RegionsAtOnce);
+        var packed = new List<(long, long, byte[]?)>();
+        foreach (var (region, version) in regions)
+        {
+            if (stop.IsCancellationRequested) return false;
+            var (data, sumOfFresh) = store.FreshRegion(region);
+            byte[]? bytes = data == null ? null : RegionFormat.Pack(data);
+            if (bytes == null && data != null) leftRegions[region] = version;
+            else packed.Add((region, sumOfFresh, bytes));
+        }
+        if (packed.Count == 0) return regions.Count > 0;
+        BeforeSwap?.Invoke();
+        bool any = false;
+        foreach (var (region, sumOfFresh, bytes) in packed) any |= store.SwapRegion(region, sumOfFresh, bytes);
+        return any;
+    }
+}

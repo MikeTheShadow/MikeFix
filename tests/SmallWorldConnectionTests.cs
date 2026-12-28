@@ -107,8 +107,9 @@ public sealed class SmallWorldConnectionTests : IDisposable
         void Same(System.Func<IGameDbConnection, byte[]> question) => Assert.Equal(question(plain), question(small));
         void SameList(System.Func<IGameDbConnection, IEnumerable<DbChunk>> question)
         {
-            var expected = question(plain).ToList();
-            var found = question(small).ToList();
+            // In another order: the game doesn't ask for one, and column by column nothing has to be unpacked twice.
+            var expected = question(plain).OrderBy(x => x.Position.ToChunkIndex()).ToList();
+            var found = question(small).OrderBy(x => x.Position.ToChunkIndex()).ToList();
             Assert.NotEmpty(expected);
             Assert.Equal(expected.Select(x => x.Position.ToChunkIndex()), found.Select(x => x.Position.ToChunkIndex()));
             Assert.Equal(expected.Select(x => x.Data), found.Select(x => x.Data));
