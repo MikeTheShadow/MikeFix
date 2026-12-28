@@ -250,6 +250,19 @@ public sealed class SmallWorldPackedColumnTests : IDisposable
     [MemberData(nameof(NotUnderstood))]
     public void What_is_not_understood_is_kept_byte_for_byte(string what) => BackByHand(Whole, odd[what]);
 
+    /// <summary>The comparison after packing would find these too. But nothing should depend on that alone.</summary>
+    [Fact]
+    public void What_would_be_lost_is_noticed_before_packing()
+    {
+        var (maps, chunks) = Parts(3, SampleKind.Ordinary, 1);
+        byte[] map = maps.Record(), chunk = chunks[0].Record();
+        Assert.True(format.Take(map, [chunk], out _, out _));
+        foreach (int number in new[] { 1, 2, 3, 16 }) Assert.False(format.Take(map, [[.. chunk, .. chunks[0].Fields()[number]]], out _, out _));
+        var fields = maps.Fields();
+        fields[3] = [.. Join(Enumerable.Repeat(Number(3, 5), 1023)), .. Number(3, 1ul << 32 | 5)];
+        Assert.False(format.Take(Join(fields.Values), [chunk], out _, out _));
+    }
+
     [Fact]
     public void Odd_numbers_in_a_height_map_are_kept_byte_for_byte()
     {
