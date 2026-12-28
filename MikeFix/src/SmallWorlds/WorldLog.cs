@@ -11,6 +11,9 @@ namespace MikeFix.SmallWorlds;
 /// The log is a header of 32 bytes and then pages, each with a header of 24 bytes in front. The checksum of each page goes on from the one stored with the
 /// page before it. So a page that fits the stored checksum of a page that ended a step is the beginning of a later step.
 ///
+/// But that later step also has to have an end. A step that failed can leave its first pages, without one. If the next step, over them, breaks off within the
+/// head of its last page, what is left behind it looks like the beginning of a step.
+///
 /// What can't be told apart from a crash: damage in the last step, or of exactly the checksum that ends the step before it.
 /// </summary>
 internal static class WorldLog
@@ -73,7 +76,8 @@ internal static class WorldLog
         ulong number = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(16)), numberBefore = 0;
         var before = Checksum.At(header.AsSpan(24));
         // SQLite flushes the header before it writes the first page. So a page that fits a damaged header was saved.
-        bool endsStep = !headerSound, first = true;
+        bool endsStep = !headerSound, first = true, begins = false;
+        ulong numberOfStep = 0;
         var page = new byte[PageHeaderBytes + pageSize];
         while (file.ReadAtLeast(page, page.Length, false) == page.Length)
         {
@@ -82,7 +86,12 @@ internal static class WorldLog
             // There is no page 0, but zeros would fit the checksum of zeros.
             bool fits = Number(page) != 0 && before.Of(page.AsSpan(0, 8), bigEndian).Of(page.AsSpan(PageHeaderBytes), bigEndian) == stored;
             if (sound) sound = fits && own == number;
-            else if (fits && endsStep && (headerSound ? own == number : first || own == numberBefore)) return true;
+            else
+            {
+                if (fits && endsStep && (headerSound ? own == number : first || own == numberBefore)) (begins, numberOfStep) = (true, own);
+                // Whether the end itself is sound doesn't matter: only a step that was written to its end has one.
+                if (begins && own == numberOfStep && Number(page.AsSpan(4)) != 0) return true;
+            }
             first = false;
             endsStep = Number(page.AsSpan(4)) != 0;
             before = stored;

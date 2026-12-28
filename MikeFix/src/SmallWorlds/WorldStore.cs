@@ -217,7 +217,7 @@ internal sealed partial class WorldStore : IDisposable
     {
         try
         {
-            if (!Locked(() => MayFold)) return false;
+            if (!Locked(() => MayFold && !neverFold)) return false;
             try
             {
                 // The long part, on a connection of its own, so that saves go on.
@@ -318,7 +318,48 @@ internal sealed partial class WorldStore : IDisposable
     const long MostLeft = 2000;
 
     /// <param name="left">Pages of the log that aren't in the world file yet</param>
-    static bool Checkpoint(SqliteConnection connection, string how, out long left)
+    bool Checkpoint(SqliteConnection connection, string how, out long left)
+    {
+        bool done;
+        try { done = CheckpointAlone(connection, how, out left); }
+        catch (SqliteException e) when (e.SqliteExtendedErrorCode == raw.SQLITE_IOERR_FSYNC && foldedUnsure)
+        {
+            neverFold = true;
+            throw;
+        }
+        if (done && left == 0 && how == "truncate")
+        {
+            foldedUnsure = false;
+            return true;
+        }
+        // If a save came meanwhile, or someone reads an older state, SQLite folds only a part, counts that as done and doesn't flush it. If flushing fails
+        // later, the system may have forgotten that part, but SQLite would only write the rest again, and then empty the log.
+        bool? flushed;
+        try
+        {
+            FlushingWorld?.Invoke();
+            flushed = LogFlush.FlushWorld(connection);
+        }
+        catch (IOException) { flushed = false; }
+        if (flushed == true) return done;
+        lock (gate)
+        {
+            if (flushed == null) foldedUnsure = true;
+            else if (!LogFlush.ForgetFolded(connection)) neverFold = true;
+        }
+        return done && flushed == null;
+    }
+
+    /// <summary>Only with a SQLite that doesn't let its files be flushed: a part was folded, and nobody knows if it is on the disk.</summary>
+    bool foldedUnsure;
+
+    /// <summary>Something that was folded may be lost, and SQLite can't be told. The log stays as it is, with everything in it, until the world is opened again.</summary>
+    bool neverFold;
+
+    /// <summary>For tests: what was folded is flushed now. An IOException is the same as a disk that fails.</summary>
+    internal Action? FlushingWorld;
+
+    static bool CheckpointAlone(SqliteConnection connection, string how, out long left)
     {
         using var command = connection.CreateCommand();
         command.CommandText = $"pragma wal_checkpoint({how})";
@@ -375,7 +416,7 @@ internal sealed partial class WorldStore : IDisposable
                 while (true)
                 {
                     if (writing != Trouble.Stopped && (logUnsure || waiting.Count > 0)) WriteAll();
-                    if (logUnsure || waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || Empty()) break;
+                    if (logUnsure || waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || neverFold || Empty()) break;
                     if (time.Elapsed >= limit) break;
                     Thread.Sleep(100);
                 }

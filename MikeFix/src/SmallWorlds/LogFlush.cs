@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Microsoft.Data.Sqlite;
 
 namespace MikeFix.SmallWorlds;
@@ -21,8 +22,10 @@ internal sealed class LogFlush : IDisposable
 
     // SQLITE_FCNTL_JOURNAL_POINTER; and SQLITE_IOERR_FSYNC.
     const int LogOfConnection = 28, Failed = 1034;
+    // SQLITE_FCNTL_FILE_POINTER
+    const int WorldOfConnection = 7;
     // The table: a version number, then xClose, xRead, xWrite, xTruncate, xSync, and so on.
-    const int SyncAt = 5;
+    const int SyncAt = 5, SharedAt = 13;
 
     static readonly Lazy<FileControl?> control = new(Find);
 
@@ -55,18 +58,54 @@ internal sealed class LogFlush : IDisposable
     /// <returns>Null if that isn't possible with this SQLite</returns>
     public static LogFlush? Take(SqliteConnection connection, Func<Func<int>, int> around)
     {
-        if (control.Value == null || connection.Handle == null) return null;
+        var (file, table, length) = FileOf(connection, LogOfConnection);
+        return length == 0 ? null : new LogFlush(file, table, length, around);
+    }
+
+    /// <summary>An open file of SQLite and its functions. The length is 0 if that isn't possible with this SQLite.</summary>
+    static (nint file, nint table, int length) FileOf(SqliteConnection connection, int which)
+    {
+        if (control.Value == null || connection.Handle == null) return default;
         nint answer = Marshal.AllocHGlobal(nint.Size);
         try
         {
             Marshal.WriteIntPtr(answer, 0);
-            if (control.Value(connection.Handle.DangerousGetHandle(), 0, LogOfConnection, answer) != 0) return null;
+            if (control.Value(connection.Handle.DangerousGetHandle(), 0, which, answer) != 0) return default;
             nint file = Marshal.ReadIntPtr(answer), table = file == 0 ? 0 : Marshal.ReadIntPtr(file);
-            if (table == 0) return null;
+            if (table == 0) return default;
             int length = Marshal.ReadInt32(table) switch { 1 => 13, 2 => 17, 3 => 19, _ => 0 };
-            return length == 0 || Marshal.ReadIntPtr(table, SyncAt * nint.Size) == 0 ? null : new LogFlush(file, table, length, around);
+            return length == 0 || Marshal.ReadIntPtr(table, SyncAt * nint.Size) == 0 ? default : (file, table, length);
         }
         finally { Marshal.FreeHGlobal(answer); }
+    }
+
+    /// <summary>Flushes the world file. Not by opening it once more: on Linux and macOS, closing any file takes away all locks that this program has on it.</summary>
+    /// <returns>Null if that isn't possible with this SQLite</returns>
+    public static bool? FlushWorld(SqliteConnection connection)
+    {
+        var (file, table, length) = FileOf(connection, WorldOfConnection);
+        // 3: SQLITE_SYNC_FULL
+        return length == 0 ? null : Marshal.GetDelegateForFunctionPointer<Sync>(Marshal.ReadIntPtr(table, SyncAt * nint.Size))(file, 3) == 0;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int SharedMemory(nint file, int part, int size, int extend, out nint memory);
+
+    /// <summary>
+    /// Makes SQLite forget how much of the log it has folded already. Then everything is read from the log again, and folded again. That number is part of the
+    /// documented format of the memory that all connections share (nBackfill, at 96). SQLite itself sets it to 0 when it opens a world after a crash.
+    /// No step may be under way, and no folding.
+    /// </summary>
+    /// <returns>If it was possible</returns>
+    public static bool ForgetFolded(SqliteConnection connection)
+    {
+        const int PartSize = 32768, Version = 3007000, Folded = 96;
+        var (file, table, length) = FileOf(connection, WorldOfConnection);
+        nint function = length <= SharedAt ? 0 : Marshal.ReadIntPtr(table, SharedAt * nint.Size);
+        if (function == 0 || Marshal.GetDelegateForFunctionPointer<SharedMemory>(function)(file, 0, PartSize, 0, out nint memory) != 0 || memory == 0) return false;
+        if (Marshal.ReadInt32(memory) != Version) return false;
+        Marshal.WriteInt32(memory, Folded, 0);
+        Thread.MemoryBarrier();
+        return true;
     }
 
     /// <summary>

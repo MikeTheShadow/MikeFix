@@ -433,7 +433,8 @@ public class ChunkSnapshotTests(ITestOutputHelper output)
     {
         var harmony = new Harmony("mikefix-tests-chunk-meshes");
         ChunkMeshesPatch.Apply(harmony);
-        Assert.Equal(8, Harmony.GetAllPatchedMethods().Count(m => Harmony.GetPatchInfo(m).Owners.Contains(harmony.Id)));
+        // With fewer than four cores there is nobody to help, and the game stays as it is.
+        Assert.Equal(Environment.ProcessorCount < 4 ? 0 : 8, Harmony.GetAllPatchedMethods().Count(m => Harmony.GetPatchInfo(m).Owners.Contains(harmony.Id)));
         harmony.UnpatchAll(harmony.Id);
     }
 }

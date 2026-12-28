@@ -406,4 +406,93 @@ public sealed class SmallWorldFoldingTests : IDisposable
         using var store = WorldStore.CreateNew(near);
         Assert.Equal(files.At("new"), store.Path);
     }
+
+    /// <summary>
+    /// With a reader of an older state, only a part of the log can be folded, and SQLite counts that part as done without flushing it. If flushing then fails,
+    /// the disk may have forgotten all of it, so it has to be written again before the log is emptied.
+    /// </summary>
+    [Fact]
+    public void What_a_failed_flush_of_the_world_forgot_is_folded_again()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            var before = SmallWorldFiles.Read(world);
+            for (int i = 0; i < 20; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 20_000))]);
+            int failed = 0;
+            store.FlushingWorld = () =>
+            {
+                failed++;
+                // As after a power cut: nothing that wasn't flushed is there.
+                using var file = new FileStream(world, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                file.Write(before);
+                throw new IOException("a broken disk");
+            };
+            using (var reader = WorldCheck.Open(world, Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, 1))
+            {
+                using var older = reader.BeginTransaction(deferred: true);
+                using (var read = reader.CreateCommand())
+                {
+                    read.Transaction = older;
+                    read.CommandText = "select total from mf_state";
+                    read.ExecuteScalar();
+                }
+                store.Save(RecordKind.Chunk, [(100, Bytes(100))]);
+                Assert.False(store.Fold());
+            }
+            Assert.True(failed > 0);
+            Assert.Equal(Trouble.None, store.State);
+            store.FlushingWorld = null;
+            Assert.True(store.Fold());
+            Assert.Equal(0, store.LogSize);
+            for (int i = 0; i < 20; i++) Assert.Equal(Bytes(i, 20_000), store.Read(RecordKind.Chunk, i));
+            Assert.True(store.Close());
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+        using var again = WorldStore.Open(world);
+        Assert.Equal(Bytes(19, 20_000), again.Read(RecordKind.Chunk, 19));
+        Assert.Equal(Bytes(100), again.Read(RecordKind.Chunk, 100));
+    }
+
+    const int Header = 32, Page = 4096 + 24;
+
+    /// <summary>A world with a log of two or three saves, let go without folding. Gives the number of pages in the log after each.</summary>
+    int[] WithLog(string world, int saves)
+    {
+        var ends = new int[saves];
+        using var store = WorldStore.Open(world);
+        for (int i = 0; i < saves; i++)
+        {
+            store.Save(RecordKind.Chunk, [(i, Bytes(i, 30_000))]);
+            ends[i] = (int)((store.LogSize - Header) / Page);
+        }
+        return ends;
+    }
+
+    /// <summary>A save failed before its end, and the next one, over it, broke off within the head of its last page. Behind that lies the rest of the first.</summary>
+    [Fact]
+    public void The_rest_of_a_failed_save_behind_a_torn_one_is_not_taken_for_a_save()
+    {
+        string world = files.Make("world");
+        var ends = WithLog(world, 2);
+        var log = SmallWorldFiles.Read(world + "-wal")[..(Header + (ends[1] - 1) * Page)];
+        // The size of the world, which only the last page of a save has.
+        log[Header + (ends[0] + 2) * Page + 7] = 99;
+        File.WriteAllBytes(world + "-wal", log);
+        using var store = WorldStore.Open(world);
+        Assert.Equal(Bytes(0, 30_000), store.Read(RecordKind.Chunk, 0));
+        Assert.Null(store.Read(RecordKind.Chunk, 1));
+    }
+
+    [Fact]
+    public void A_save_after_damage_is_noticed_even_if_its_own_end_is_damaged_too()
+    {
+        string world = files.Make("world");
+        var ends = WithLog(world, 3);
+        var log = SmallWorldFiles.Read(world + "-wal");
+        log[Header + ends[0] * Page + 500] ^= 1;
+        log[Header + (ends[2] - 1) * Page + 500] ^= 1;
+        File.WriteAllBytes(world + "-wal", log);
+        Assert.Equal(Verdict.DamagedLog, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
+    }
 }
