@@ -92,12 +92,12 @@ internal sealed class ByteWriter
 
     public void Varint(ulong value)
     {
-        while (value > 127)
-        {
-            U8((byte)(value | 128));
-            value >>= 7;
-        }
-        U8((byte)value);
+        const int Longest = 10;
+        var room = Next(Longest);
+        int used = 0;
+        for (; value > 127; value >>= 7) room[used++] = (byte)(value | 128);
+        room[used++] = (byte)value;
+        length -= Longest - used;
     }
 
     public void Raw(ReadOnlySpan<byte> value) => value.CopyTo(Next(value.Length));

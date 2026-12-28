@@ -46,16 +46,9 @@ internal static class PackedSamples
     /// <summary>A frame as the game makes it, or as a later version of zstd might.</summary>
     public static byte[] Frame(byte[] content, int level = -3)
     {
-        lock (gate)
-        {
-            int before = Zstd.GameLevel;
-            Zstd.GameLevel = level;
-            try { return zstd.PackForGame(content); }
-            finally { Zstd.GameLevel = before; }
-        }
+        lock (zstd) return zstd.PackForGame(content, level);
     }
 
-    public static readonly object gate = new();
     static readonly Zstd zstd = new();
 
     /// <summary>Voxels as the game keeps them: a plane of 32768 bits for each bit of the number.</summary>

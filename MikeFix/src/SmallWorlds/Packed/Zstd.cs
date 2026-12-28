@@ -105,7 +105,7 @@ internal sealed class Zstd : IDisposable
     const int MostInBlock = 128 << 10, LeastForBlock = 4;
 
     /// <summary>What the game uses for its own frames.</summary>
-    internal static int GameLevel = -3;
+    public const int GameLevel = -3;
 
     readonly ZstdHandle packer = new(ZstdLibrary.NewPacker(), ZstdLibrary.FreePacker), unpacker = new(ZstdLibrary.NewUnpacker(), ZstdLibrary.FreeUnpacker);
     readonly ZstdDictionary? dictionary;
@@ -137,10 +137,10 @@ internal sealed class Zstd : IDisposable
     }
 
     /// <summary>A frame as the game makes them.</summary>
-    public byte[] PackForGame(ReadOnlySpan<byte> content)
+    public byte[] PackForGame(ReadOnlySpan<byte> content, int level = GameLevel)
     {
         MakeRoom(content.Length);
-        int length = Checked(ZstdLibrary.PackAtLevel(packer, ref room[0], (nuint)room.Length, ref First(content), (nuint)content.Length, GameLevel));
+        int length = Checked(ZstdLibrary.PackAtLevel(packer, ref room[0], (nuint)room.Length, ref First(content), (nuint)content.Length, level));
         return room.AsSpan(0, length).ToArray();
     }
 
