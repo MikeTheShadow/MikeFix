@@ -247,6 +247,86 @@ public sealed class SmallWorldPackingTests : IDisposable
         CompareAll(store);
     }
 
+    /// <summary>The look-ahead asks this for hundreds of columns, only to know if they are finished.</summary>
+    [Fact]
+    public void The_outline_of_a_map_chunk_is_there_wherever_the_map_chunk_is()
+    {
+        using var store = New(12);
+        foreach (int i in Enumerable.Range(0, 12)) Assert.Equal(saved[(RecordKind.MapChunk, Column(i))], store.Outline(Column(i)));
+        PackAll(store);
+        foreach (int i in Enumerable.Range(0, 12)) Assert.Equal(PackedSamples.WithoutMaps(saved[(RecordKind.MapChunk, Column(i))]!), store.Outline(Column(i)));
+        Save(store, RecordKind.MapChunk, (Column(1), [8, 1]), (Column(2), null));
+        Assert.Equal([8, 1], store.Outline(Column(1)));
+        Assert.Null(store.Outline(Column(2)));
+        Assert.Null(store.Outline(Column(500)));
+        Assert.Null(store.Outline(-1));
+        using (var world = SmallWorldFiles.Connect(files.At("world"))) SmallWorldFiles.Run(world, "delete from mf_column where position=$1", Column(3));
+        Assert.Throws<WorldDamagedException>(() => store.Outline(Column(3)));
+    }
+
+    /// <summary>Other threads unpack what will be asked for. Only what fits the bytes that are in the file then may count.</summary>
+    [Fact]
+    public void What_was_unpacked_ahead_is_never_older_than_the_file()
+    {
+        using var store = New(40);
+        PackAll(store);
+        long[] all = [.. Enumerable.Range(0, 40).Select(Column)];
+        store.Expect([.. all, Column(500), -1], 3);
+        Compare(store);
+        Assert.InRange(store.TakenFromAhead, 1, 40);
+
+        store.Expect(all, 3);
+        store.WaitForAhead();
+        // One is changed, one replaced by another packed one, one deleted.
+        SaveColumn(store, 3, 99);
+        now += 100_000;
+        PackAll(store);
+        SaveColumn(store, 4, 98);
+        Save(store, RecordKind.MapChunk, (Column(5), null));
+        Save(store, RecordKind.Chunk, Enumerable.Range(0, Height).Select(y => (WorldLayout.At(Column(5), y), (byte[]?)null)).ToArray());
+        Compare(store);
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void What_was_unpacked_from_other_bytes_does_not_count()
+    {
+        using var format = new ColumnFormat();
+        var (one, two) = (PackedSamples.Column(1, SampleKind.Ordinary, 1), PackedSamples.Column(2, SampleKind.Ordinary, 1));
+        byte[] first = format.Pack(one.mapChunk, one.chunks, null)!, second = format.Pack(two.mapChunk, two.chunks, null)!;
+        using var ahead = new UnpackAhead(1);
+        foreach (var (now, fits) in new[] { (first, true), (second, false) })
+        {
+            ahead.Add(5, first, null, 10);
+            ahead.WaitForAll();
+            Assert.Equal(fits, ahead.Take(5, now) is { } land && land.mapChunk.AsSpan().SequenceEqual(one.mapChunk));
+            Assert.Null(ahead.Take(5, first));
+        }
+    }
+
+    [Fact]
+    public void An_error_while_unpacking_ahead_costs_nothing_but_time()
+    {
+        using var store = New(12);
+        PackAll(store);
+        store.FaultAhead = () => throw new InvalidOperationException();
+        store.Expect(Enumerable.Range(0, 12).Select(Column), 2);
+        Compare(store);
+        Assert.Equal(0, store.TakenFromAhead);
+    }
+
+    /// <summary>Whoever teleports from place to place asks for much that is never loaded.</summary>
+    [Fact]
+    public void Only_so_much_is_unpacked_ahead()
+    {
+        using var store = New(30, 1);
+        PackAll(store);
+        for (int i = 0; i < 3; i++) store.Expect(Enumerable.Range(0, 30).Select(Column), 2, most: 8);
+        store.WaitForAhead();
+        Assert.InRange(store.WaitingAhead, 1, 8);
+        Compare(store);
+    }
+
     /// <summary>A folding or a copy is going on in the moment something could be put in place.</summary>
     [Fact]
     public void What_could_not_be_put_in_place_is_tried_again()

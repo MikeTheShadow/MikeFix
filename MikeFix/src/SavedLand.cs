@@ -9,6 +9,7 @@ using Vintagestory.API.MathTools;
 using Vintagestory.API.Server;
 using Vintagestory.API.Util;
 using Vintagestory.Common;
+using Vintagestory.Common.Database;
 using Vintagestory.Server;
 
 namespace MikeFix;
@@ -36,6 +37,8 @@ internal static class SavedLandPatch
     static readonly AccessTools.FieldRef<ServerMain, EnumServerRunPhase> phaseOf = AccessTools.FieldRefAccess<ServerMain, EnumServerRunPhase>("RunPhase");
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentDictionary<long, ServerMapChunk>> columnsOf = AccessTools.FieldRefAccess<ServerMain, ConcurrentDictionary<long, ServerMapChunk>>("loadedMapChunks");
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentDictionary<long, ServerMapRegion>> regionsOf = AccessTools.FieldRefAccess<ServerMain, ConcurrentDictionary<long, ServerMapRegion>>("loadedMapRegions");
+
+    static readonly AccessTools.FieldRef<GameDatabase, IGameDbConnection> connectionOf = AccessTools.FieldRefAccess<GameDatabase, IGameDbConnection>("conn");
 
     static readonly ConditionalWeakTable<ServerMain, State> states = new();
 
@@ -93,6 +96,9 @@ internal static class SavedLandPatch
         }
         var map = server.WorldMap;
         var requested = requestedOf(server);
+        // In a small world, a whole column would have to be unpacked for its map chunk.
+        var small = connectionOf(database) as SmallWorlds.SmallWorldConnection;
+        var asked = new List<ulong>();
 
         bool Finished(int x, int z)
         {
@@ -101,6 +107,7 @@ internal static class SavedLandPatch
             if (state.Finished.TryGetValue(index, out bool known)) return known;
             if (!columnsOf(server).TryGetValue(index, out var column))
             {
+                if (small != null) return state.Finished[index] = small.PassOf(ChunkPos.ToChunkIndex(x, 0, z)) == (int)EnumWorldGenPass.Done;
                 var saved = database.GetMapChunk(x, z);
                 column = saved == null ? null : ServerMapChunk.FromBytes(saved);
             }
@@ -120,11 +127,13 @@ internal static class SavedLandPatch
         {
             long index = map.MapChunkIndex2D(x, z);
             if (!requested.TryAdd(index, 1)) return false;
+            asked.Add(ChunkPos.ToChunkIndex(x, 0, z));
             lock (requestsLockOf(server)) requestsOf(server).Enqueue(index);
             return true;
         }
 
         state.Ahead.Next(wish.X, wish.Z, wish.FromRing, wish.ToRing, MostPerTick, Ready, Request);
+        if (small != null && asked.Count > 0 && MF.Config.SmallWorldUnpackAhead) small.Expect(asked);
     }
 
     /// <summary>Loading a column loads the regions around its own and generates those that are missing.</summary>

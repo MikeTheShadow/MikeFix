@@ -355,6 +355,32 @@ public sealed class SmallWorldConnectionTests : IDisposable
         }
     }
 
+    /// <summary>As the game itself reads it from the whole map chunk.</summary>
+    [Fact]
+    public void How_far_a_column_is_generated_is_known_without_its_maps()
+    {
+        Assert.True(new MikeFixConfig().SmallWorldUnpackAhead);
+        var store = WorldStore.CreateNew(files.At("small"));
+        using var small = new SmallWorldConnection(store, log, (_, _) => { });
+        for (int i = 0; i < 12; i++)
+        {
+            var map = new Vintagestory.Server.ServerMapChunk { RainHeightMap = new ushort[1024], WorldGenTerrainHeightMap = new ushort[1024], TopRockIdMap = new int[1024], SedimentaryThicknessMap = new ushort[1024], CaveHeightDistort = new byte[1024],
+                Moddata = new() { ["a"] = [32, 1, 2] }, CurrentIncompletePass = (Vintagestory.API.Server.EnumWorldGenPass)(i % 7) };
+            store.Save(RecordKind.Chunk, [(100 + i, PackedSamples.Column(i, SampleKind.Ordinary, 1).chunks[0])]);
+            store.Save(RecordKind.MapChunk, [(100 + i, map.ToBytes())]);
+        }
+        Same();
+        using (var packer = new WorldPacker(store, _ => false, _ => false, _ => { }) { LeastToLearn = 10, SettledMs = -1 }) while (packer.Step()) { }
+        Assert.Empty(store.FreshColumns());
+        Same();
+        Assert.Null(small.PassOf(5));
+
+        void Same()
+        {
+            for (ulong i = 100; i < 112; i++) Assert.Equal((int)Vintagestory.Server.ServerMapChunk.FromBytes(small.GetMapChunk(i)).CurrentIncompletePass, small.PassOf(i));
+        }
+    }
+
     [Fact]
     public void Backups_are_only_made_if_the_player_wants_them()
     {

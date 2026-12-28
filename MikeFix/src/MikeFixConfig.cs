@@ -217,6 +217,13 @@ public class MikeFixConfig
     public bool SmallWorldPackInBackground = true;
 
     /// <summary>
+    /// Unpacks land of a small world on up to four threads as soon as <see cref="RequestSavedLandEarly"/> has asked for it, so that it is ready when the game reads it. Off: each column is
+    /// unpacked when the game reads it.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SmallWorldUnpackAhead = true;
+
+    /// <summary>
     /// Makes a checked copy of an open small world every so often, on a thread of its own while the game goes on. Worlds in the format of the game are left to the game.
     /// </summary>
     [Group(Group.UsesMoreCores)]

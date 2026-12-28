@@ -485,6 +485,34 @@ internal sealed class ColumnFormat : IDisposable
         return new(side.Opened.AsSpan(0, length));
     }
 
+    /// <summary>
+    /// The map chunk without its maps, for whoever only wants to know something small about it: a tenth of the work. The checksum of the content can't be compared here, so this must
+    /// never be saved.
+    /// </summary>
+    /// <exception cref="PackedDataException">If it is damaged, or needs other tables</exception>
+    public byte[] Outline(ReadOnlySpan<byte> packed, ColumnTables? tables)
+    {
+        if (packed.Length < SumLength) throw new PackedDataException("The column is cut off");
+        var reader = new ByteReader(packed[..^SumLength]);
+        var (kind, number, _) = ReadHead(ref reader);
+        if (kind == Whole)
+        {
+            var whole = Unpack(ref reader, side.Plain, MostColumn, side);
+            return whole.Raw((int)whole.Varint(MostColumn)).ToArray();
+        }
+        if (tables == null || tables.Number != number) throw new PackedDataException($"The column needs the tables {number}");
+        reader.Raw((int)reader.Varint(MostCore));
+        var rest = Unpack(ref reader, side.With(tables).zstd, MostRest, side);
+        var record = side.Record;
+        record.Clear();
+        for (byte mark; (mark = rest.U8()) != End;)
+        {
+            if (mark == AsItWas) record.Raw(rest.Raw((int)rest.Varint(MostRest)));
+            else if (mark is < FirstMap or >= FirstMap + ColumnParts.MapCount) throw Impossible;
+        }
+        return record.Span.ToArray();
+    }
+
     static PackedDataException Impossible => new("The column has an impossible form");
 
     /// <summary>Goes through all of the rest once and checks it. The core needs the lists before it can begin.</summary>

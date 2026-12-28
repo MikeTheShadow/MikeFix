@@ -51,6 +51,22 @@ internal static class PackedSamples
 
     static readonly Zstd zstd = new();
 
+    /// <summary>A map chunk without the six fields that are maps.</summary>
+    public static byte[] WithoutMaps(byte[] record)
+    {
+        var left = new List<byte>();
+        var reader = new ByteReader(record);
+        while (!reader.AtEnd)
+        {
+            var from = reader.Rest;
+            ulong tag = reader.Varint();
+            if ((tag & 7) == 2) reader.Raw((int)reader.Varint());
+            else reader.Varint();
+            if ((tag >> 3) is not (3 or 7 or 11 or 12 or 13 or 18)) left.AddRange(from[..(from.Length - reader.Rest.Length)]);
+        }
+        return [.. left];
+    }
+
     /// <summary>Voxels as the game keeps them: a plane of 32768 bits for each bit of the number.</summary>
     public static byte[] Planes(byte[] voxels, int bits)
     {

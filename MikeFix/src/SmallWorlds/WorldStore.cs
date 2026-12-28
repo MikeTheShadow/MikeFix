@@ -158,6 +158,7 @@ internal sealed partial class WorldStore : IDisposable
         lock (gate)
         {
             closed = true;
+            ahead?.Dispose();
             land.Dispose();
             foreach (var command in commands.Values) command.Dispose();
             commands.Clear();
@@ -601,6 +602,16 @@ internal sealed partial class WorldStore : IDisposable
             if (call is Records records && records.Kind == kind && records.Rows.TryGetValue(position, out var data)) return Own(data);
         }
         return Reading(() => land.Read(kind, position));
+    });
+
+    /// <summary>A map chunk, or only what isn't a map in it if it is packed. Nothing for saving.</summary>
+    public byte[]? Outline(long column) => Locked(() =>
+    {
+        foreach (var call in NewestFirst())
+        {
+            if (call is Records { Kind: RecordKind.MapChunk } records && records.Rows.TryGetValue(column, out var data)) return Own(data);
+        }
+        return Reading(() => land.Outline(column));
     });
 
     public bool Exists(RecordKind kind, long position) => Locked(() =>

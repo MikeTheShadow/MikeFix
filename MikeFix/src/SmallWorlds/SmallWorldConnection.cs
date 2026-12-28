@@ -119,6 +119,34 @@ internal sealed class SmallWorldConnection : IGameDbConnection
 
     public byte[] GetChunk(ulong position) => store.Read(RecordKind.Chunk, Place(position))!;
     public byte[] GetMapChunk(ulong position) => store.Read(RecordKind.MapChunk, Place(position))!;
+    /// <summary>How far a column is generated, without opening its maps. Null if it was never saved.</summary>
+    public int? PassOf(ulong position)
+    {
+        if (store.Outline(Place(position)) is not { } record) return null;
+        var reader = new Packed.ByteReader(record);
+        int pass = 0;
+        while (!reader.AtEnd)
+        {
+            ulong tag = reader.Varint(uint.MaxValue);
+            switch (tag & 7)
+            {
+                case 0:
+                    int number = unchecked((int)reader.Varint());
+                    // As the game has it in ServerMapChunk.
+                    if (tag >> 3 == 4) pass = number;
+                    break;
+                case 1: reader.Raw(8); break;
+                case 2: reader.Raw((int)reader.Varint(int.MaxValue)); break;
+                case 5: reader.Raw(4); break;
+                default: throw new Packed.PackedDataException("Groups are not known");
+            }
+        }
+        return pass;
+    }
+
+    /// <summary>These columns were asked for and will be read soon.</summary>
+    public void Expect(IEnumerable<ulong> positions) => store.Expect(positions.Select(Place), Math.Clamp(Environment.ProcessorCount / 4, 1, 4));
+
     public byte[] GetMapRegion(ulong position) => store.Read(RecordKind.MapRegion, Place(position))!;
 
     public void SetChunks(IEnumerable<DbChunk> chunks) => Save(RecordKind.Chunk, chunks);

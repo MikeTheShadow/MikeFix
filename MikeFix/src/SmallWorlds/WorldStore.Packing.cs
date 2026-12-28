@@ -119,6 +119,42 @@ internal sealed partial class WorldStore
         return (data, sum);
     }));
 
+    // ---- reading ahead
+
+    UnpackAhead? ahead;
+
+    /// <summary>For tests.</summary>
+    internal int TakenFromAhead { get; private set; }
+    internal Action? FaultAhead;
+    internal int WaitingAhead => Locked(() => ahead?.Count ?? 0);
+    internal void WaitForAhead() => Locked(() => { ahead?.WaitForAll(); return 0; });
+
+    /// <summary>These columns will be read soon. Other threads begin to unpack them now.</summary>
+    /// <param name="most">So many are kept until they are asked for: about 20 MB</param>
+    public void Expect(IEnumerable<long> columns, int threads, int most = 256) => Locked(() => Reading(() =>
+    {
+        foreach (long column in columns)
+        {
+            if (!WorldLayout.Fits(RecordKind.MapChunk, column) || ahead?.Knows(column) == true || land.Packed(WorldLayout.Columns, column, out _) is not { } packed) continue;
+            long number;
+            try { number = ColumnFormat.Look(packed).tables; }
+            // Whoever reads it is told.
+            catch (PackedDataException) { continue; }
+            if (ahead == null)
+            {
+                ahead = new(threads) { Fault = () => FaultAhead?.Invoke() };
+                land.Ahead = (one, bytes) =>
+                {
+                    var ready = ahead.Take(one, bytes);
+                    if (ready != null) TakenFromAhead++;
+                    return ready;
+                };
+            }
+            ahead.Add(column, packed, number == 0 ? null : land.TablesOf(number), most);
+        }
+        return 0;
+    }));
+
     public long NewestTables() => Locked(() => Reading(land.NewestTables));
 
     public ColumnTables LoadTables(long number, out long samples)

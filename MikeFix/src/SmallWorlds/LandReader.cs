@@ -16,6 +16,9 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
     /// <summary>The game asks for a column chunk by chunk, and for some columns at once.</summary>
     const int MostKept = 8;
 
+    /// <summary>Gives what was unpacked already from exactly these bytes, or null.</summary>
+    public Func<long, byte[], (byte[] mapChunk, byte[][] chunks)?>? Ahead;
+
     readonly LinkedList<(long column, byte[] mapChunk, byte[][] chunks)> kept = [];
     readonly Dictionary<long, ColumnTables> tables = [];
     ColumnFormat format = new();
@@ -46,6 +49,19 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
         data = found ? null : FromPacked(kind, position);
         if (data != null == listed) return data;
         throw new WorldDamagedException($"{WorldLayout.TableOf(kind)} {position} {(listed ? "is lost" : "is not in mf_list")}");
+    }
+
+    /// <summary>A map chunk, or only what isn't a map in it if it is packed. Nothing for saving.</summary>
+    /// <exception cref="WorldDamagedException">If it isn't there, but should be, or isn't what was saved</exception>
+    public byte[]? Outline(long column)
+    {
+        if (!WorldLayout.Fits(RecordKind.MapChunk, column)) return null;
+        var (found, data, _) = Fresh(RecordKind.MapChunk, column);
+        if (data != null) return data;
+        bool listed = Listed(RecordKind.MapChunk, column);
+        if (!found && listed && Packed(WorldLayout.Columns, column, out _) is { } packed) data = Opened(column, packed, tables => format.Outline(packed, tables));
+        if (data != null == listed) return data;
+        throw new WorldDamagedException($"{WorldLayout.TableOf(RecordKind.MapChunk)} {column} {(listed ? "is lost" : "is not in mf_list")}");
     }
 
     public bool Exists(RecordKind kind, long position)
@@ -154,7 +170,7 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
             return (node.Value.mapChunk, node.Value.chunks);
         }
         if (Packed(WorldLayout.Columns, column, out _) is not { } packed) return null;
-        var (mapChunk, chunks) = Unpack(column, packed);
+        var (mapChunk, chunks) = Ahead?.Invoke(column, packed) ?? Unpack(column, packed);
         kept.AddFirst((column, mapChunk, chunks));
         if (kept.Count > MostKept) kept.RemoveLast();
         return (mapChunk, chunks);
@@ -171,14 +187,16 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
         }
     }
 
-    public (byte[] mapChunk, byte[][] chunks) Unpack(long column, byte[] packed)
+    public (byte[] mapChunk, byte[][] chunks) Unpack(long column, byte[] packed) => Opened(column, packed, tables => format.Unpack(packed, tables));
+
+    T Opened<T>(long column, byte[] packed, Func<ColumnTables?, T> open)
     {
         for (bool again = false; ; again = true)
         {
             try
             {
                 var (_, number, _) = ColumnFormat.Look(packed);
-                return format.Unpack(packed, number == 0 ? null : TablesOf(number));
+                return open(number == 0 ? null : TablesOf(number));
             }
             catch (PackedDataException e)
             {
@@ -192,7 +210,7 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command)
         }
     }
 
-    ColumnTables TablesOf(long number)
+    public ColumnTables TablesOf(long number)
     {
         if (!tables.TryGetValue(number, out var found)) tables[number] = found = LoadTables(number, out _) ?? throw new WorldDamagedException($"{WorldLayout.Tables} {number} is lost");
         return found;
