@@ -75,6 +75,8 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         packer.Start();
     }
 
+    bool warned;
+
     public void Upkeep()
     {
         // Folding can take longer than the pause between two calls.
@@ -84,6 +86,11 @@ internal sealed class SmallWorldConnection : IGameDbConnection
             if (!closing) room?.Tick();
             if (!closing) store.Retry();
             if (!closing && store.LogSize > WorldStore.FoldAbove) store.Fold();
+            if (store.NeverFolds && !warned)
+            {
+                warned = true;
+                log.Warning("The small world: the disk made errors while the log was folded into the world file. All that is saved is in the log, which grows until the world is opened again. Look at the disk.");
+            }
             if (!closing) backups?.Tick();
         }
         catch (ObjectDisposedException) { }
@@ -263,7 +270,8 @@ internal sealed class SmallWorldConnection : IGameDbConnection
 
         // What waits is in no file yet, so nobody could check it.
         Result? InTrouble() => store.State is SmallWorlds.Trouble.Damaged or SmallWorlds.Trouble.Stopped ? new(Verdict.Damaged, ["the world file was found damaged while playing"])
-            : store.State != SmallWorlds.Trouble.None || store.Unsaved > 0 ? new(Verdict.Unavailable, ["not everything can be saved right now"]) : null;
+            : store.State != SmallWorlds.Trouble.None || store.Unsaved > 0 ? new(Verdict.Unavailable, ["not everything can be saved right now"])
+            : store.NeverFolds ? new(Verdict.Unavailable, ["the disk has made errors since the world was opened. Close the world, look at the disk, and try it again"]) : null;
     }
 
     /// <summary>The game says "Backup complete!" whatever happens, and an exception here would end it. So a failure is told right after that.</summary>

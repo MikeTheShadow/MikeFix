@@ -331,6 +331,20 @@ public sealed class SmallWorldCleanupTests : IDisposable
         Assert.False(File.Exists(World + ".before-mikefix-1"));
     }
 
+    [Fact]
+    public void A_disk_that_made_errors_while_folding_keeps_the_old_world()
+    {
+        using var small = OpenSmall(out var store);
+        MakeOld(".before-mikefix-1");
+        store.Save(RecordKind.MapRegion, [(77, SmallWorldFiles.Bytes(3, 4000))]);
+        store.Forgetting = () => false;
+        store.FlushingWorld = () => throw new IOException("a broken disk");
+        Assert.False(store.Fold());
+        Assert.True(store.NeverFolds);
+        Assert.Contains("Nothing was deleted", Confirmed(new OldWorlds(World, Id, small.CheckAll)));
+        Assert.True(File.Exists(World + ".before-mikefix-1"));
+    }
+
     /// <summary>The log can't be folded meanwhile, and would grow more than it has to.</summary>
     [Fact]
     public void Packing_rests_while_the_world_is_checked()

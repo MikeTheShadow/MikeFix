@@ -454,6 +454,74 @@ public sealed class SmallWorldFoldingTests : IDisposable
         Assert.Equal(Bytes(100), again.Read(RecordKind.Chunk, 100));
     }
 
+    /// <summary>A world with 20 chunks in its log, of which a part was folded and then forgotten by the disk.</summary>
+    static void ForgetAPart(WorldStore store, string world, Action error)
+    {
+        var before = SmallWorldFiles.Read(world);
+        for (int i = 0; i < 20; i++) store.Save(RecordKind.Chunk, [(i, Bytes(i, 20_000))]);
+        store.FlushingWorld = () =>
+        {
+            using (var file = new FileStream(world, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) file.Write(before);
+            error();
+        };
+        using (var reader = WorldCheck.Open(world, Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, 1))
+        {
+            using var older = reader.BeginTransaction(deferred: true);
+            using (var read = reader.CreateCommand())
+            {
+                read.Transaction = older;
+                read.CommandText = "select total from mf_state";
+                read.ExecuteScalar();
+            }
+            store.Save(RecordKind.Chunk, [(100, Bytes(100))]);
+            try { Assert.False(store.Fold()); }
+            catch (OutOfMemoryException) { }
+        }
+        store.FlushingWorld = null;
+    }
+
+    [Fact]
+    public void Folding_begins_anew_whatever_went_wrong_in_the_middle()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            ForgetAPart(store, world, () => throw new OutOfMemoryException());
+            Assert.True(store.Fold());
+            Assert.False(store.NeverFolds);
+            Assert.True(store.Close());
+        }
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
+        using var again = WorldStore.Open(world);
+        Assert.Equal(Bytes(19, 20_000), again.Read(RecordKind.Chunk, 19));
+    }
+
+    /// <summary>If SQLite can't be told to fold it all again, only the log has everything. Then it has to stay, also at the end.</summary>
+    [Fact]
+    public void If_folding_can_not_begin_anew_the_log_stays()
+    {
+        string world = files.Make("world");
+        using (var store = WorldStore.Open(world))
+        {
+            store.Forgetting = () => false;
+            ForgetAPart(store, world, () => throw new IOException("a broken disk"));
+            Assert.True(store.NeverFolds);
+            Assert.False(store.Fold());
+            Assert.True(store.LogSize > 0);
+            Assert.Equal(Trouble.None, store.State);
+            store.Save(RecordKind.Chunk, [(101, Bytes(101))]);
+            // A disk that makes errors may say that there is no log. Only with an open file on Linux and macOS can that be shown.
+            if (!OperatingSystem.IsWindows()) File.Move(world + "-wal", world + "-away");
+            Assert.False(store.Close());
+            if (!OperatingSystem.IsWindows()) File.Move(world + "-away", world + "-wal");
+        }
+        using var again = WorldStore.Open(world);
+        for (int i = 0; i < 20; i++) Assert.Equal(Bytes(i, 20_000), again.Read(RecordKind.Chunk, i));
+        Assert.Equal(Bytes(101), again.Read(RecordKind.Chunk, 101));
+        Assert.False(again.NeverFolds);
+        Assert.True(again.Fold());
+    }
+
     const int Header = 32, Page = 4096 + 24;
 
     /// <summary>A world with a log of two or three saves, let go without folding. Gives the number of pages in the log after each.</summary>

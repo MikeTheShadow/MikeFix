@@ -271,7 +271,7 @@ internal sealed partial class WorldStore : IDisposable
         // Then the game has to wait for all of it.
         return Locked(() =>
         {
-            try { return MayFold && Checkpoint(own, "passive", out _); }
+            try { return MayFold && Checkpoint(connection, "passive", out _); }
             catch
             {
                 logUnsure = true;
@@ -317,44 +317,54 @@ internal sealed partial class WorldStore : IDisposable
     /// <summary>Pages of the log, 4 KB each.</summary>
     const long MostLeft = 2000;
 
+    /// <summary>
+    /// If a save comes meanwhile, or someone reads an older state, SQLite folds only a part, counts that as done and doesn't flush it. If flushing fails later,
+    /// the system may have forgotten that part, but SQLite would only write the rest again, and then empty the log. So each part is flushed here, and after
+    /// anything that goes wrong, all of the log is folded again.
+    /// </summary>
     /// <param name="left">Pages of the log that aren't in the world file yet</param>
     bool Checkpoint(SqliteConnection connection, string how, out long left)
     {
-        bool done;
-        try { done = CheckpointAlone(connection, how, out left); }
-        catch (SqliteException e) when (e.SqliteExtendedErrorCode == raw.SQLITE_IOERR_FSYNC && foldedUnsure)
-        {
-            neverFold = true;
-            throw;
-        }
-        if (done && left == 0 && how == "truncate")
-        {
-            foldedUnsure = false;
-            return true;
-        }
-        // If a save came meanwhile, or someone reads an older state, SQLite folds only a part, counts that as done and doesn't flush it. If flushing fails
-        // later, the system may have forgotten that part, but SQLite would only write the rest again, and then empty the log.
-        bool? flushed;
+        bool safe = false;
         try
         {
+            bool done = CheckpointAlone(connection, how, out left);
+            if (done && left == 0 && how == "truncate") return safe = true;
             FlushingWorld?.Invoke();
-            flushed = LogFlush.FlushWorld(connection);
+            // Null: SQLite doesn't let it be flushed. Then the next error ends all folding.
+            safe = LogFlush.FlushWorld(connection) != false;
+            return done && safe;
         }
-        catch (IOException) { flushed = false; }
-        if (flushed == true) return done;
-        lock (gate)
+        catch (IOException)
         {
-            if (flushed == null) foldedUnsure = true;
-            else if (!LogFlush.ForgetFolded(connection)) neverFold = true;
+            left = long.MaxValue;
+            return false;
         }
-        return done && flushed == null;
+        finally
+        {
+            if (!safe) FoldAllAgain(connection);
+        }
     }
 
-    /// <summary>Only with a SQLite that doesn't let its files be flushed: a part was folded, and nobody knows if it is on the disk.</summary>
-    bool foldedUnsure;
+    void FoldAllAgain(SqliteConnection connection)
+    {
+        lock (gate)
+        {
+            bool possible = false;
+            try { possible = Forgetting?.Invoke() ?? LogFlush.ForgetFolded(connection); }
+            catch (Exception) { }
+            if (!possible) neverFold = true;
+        }
+    }
 
     /// <summary>Something that was folded may be lost, and SQLite can't be told. The log stays as it is, with everything in it, until the world is opened again.</summary>
     bool neverFold;
+
+    /// <summary>If folding was given up until the world is opened again. Nothing is lost by that, but the disk isn't to be trusted.</summary>
+    public bool NeverFolds { get { lock (gate) return neverFold; } }
+
+    /// <summary>For tests: instead of telling SQLite to fold everything again. False if that wasn't possible.</summary>
+    internal Func<bool>? Forgetting;
 
     /// <summary>For tests: what was folded is flushed now. An IOException is the same as a disk that fails.</summary>
     internal Action? FlushingWorld;
@@ -411,16 +421,18 @@ internal sealed partial class WorldStore : IDisposable
         {
             if (closed) return closedWell;
             var time = Stopwatch.StartNew();
+            bool emptied = false;
             try
             {
                 while (true)
                 {
                     if (writing != Trouble.Stopped && (logUnsure || waiting.Count > 0)) WriteAll();
-                    if (logUnsure || waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || neverFold || Empty()) break;
+                    if (logUnsure || waiting.Count > 0 ? writing == Trouble.Stopped : Current != Trouble.None || neverFold || (emptied = Empty())) break;
                     if (time.Elapsed >= limit) break;
                     Thread.Sleep(100);
                 }
-                if (MayFold && LogSize == 0)
+                // The size alone says little: a disk that makes errors may say that there is no log.
+                if (emptied && MayFold && LogSize == 0)
                 {
                     using var command = connection.CreateCommand();
                     command.CommandText = "pragma journal_mode=delete";
