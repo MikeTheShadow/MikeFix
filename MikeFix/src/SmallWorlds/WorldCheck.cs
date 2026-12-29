@@ -303,9 +303,10 @@ internal static class WorldCheck
                     byte[]? data = Blob(row, 1);
                     AddToTotal(sum);
                     found.Add(position);
-                    bool sound = WorldLayout.Sum(table, position, data) == sum && WorldLayout.Fits(kind, position);
+                    bool fits = WorldLayout.Fits(kind, position);
+                    bool sound = WorldLayout.Sum(table, position, data) == sum && fits;
                     if (!sound) Problem($"{table} {position} is damaged");
-                    bool listed = Take(list, kind, position);
+                    bool listed = fits && Take(list, kind, position);
                     if (sound && listed != (data != null)) Problem(listed ? $"{table} {position} was deleted, but mf_list has it" : $"{table} {position} is not in mf_list");
                 }
             }
@@ -338,8 +339,9 @@ internal static class WorldCheck
                 byte[]? data = Blob(row, 1);
                 AddToTotal(sum);
                 int height = 0;
+                bool fits = WorldLayout.Fits(RecordKind.MapChunk, column);
                 bool readable = false;
-                if (data == null || WorldLayout.Sum(WorldLayout.Columns, column, data) != sum || !WorldLayout.Fits(RecordKind.MapChunk, column)) Problem($"{WorldLayout.Columns} {column} is damaged");
+                if (data == null || WorldLayout.Sum(WorldLayout.Columns, column, data) != sum || !fits) Problem($"{WorldLayout.Columns} {column} is damaged");
                 else
                 {
                     try
@@ -352,12 +354,15 @@ internal static class WorldCheck
                     catch (PackedDataException e) { Problem($"{WorldLayout.Columns} {column} is damaged: {e.Message}"); }
                     catch (WorldDamagedException e) { Problem(e.Message); }
                 }
-                if (!fresh[RecordKind.MapChunk].Contains(column)) Hold(RecordKind.MapChunk, column, readable);
-                // If it can't be read, one line is enough: what it held isn't lost on top of that.
-                for (int y = 0; y < (readable ? Math.Min(height, WorldLayout.Heights) : WorldLayout.Heights); y++)
+                if (fits)
                 {
-                    long position = WorldLayout.At(column, y);
-                    if (!fresh[RecordKind.Chunk].Contains(position)) Hold(RecordKind.Chunk, position, readable);
+                    if (!fresh[RecordKind.MapChunk].Contains(column)) Hold(RecordKind.MapChunk, column, readable);
+                    // If it can't be read, one line is enough: what it held isn't lost on top of that.
+                    for (int y = 0; y < (readable ? Math.Min(height, WorldLayout.Heights) : WorldLayout.Heights); y++)
+                    {
+                        long position = WorldLayout.At(column, y);
+                        if (!fresh[RecordKind.Chunk].Contains(position)) Hold(RecordKind.Chunk, position, readable);
+                    }
                 }
                 if (height > WorldLayout.Heights) Problem($"{WorldLayout.Columns} {column} is higher than any world");
             }
@@ -366,14 +371,15 @@ internal static class WorldCheck
                 long region = row.GetInt64(0), sum = row.GetInt64(2);
                 byte[]? data = Blob(row, 1);
                 AddToTotal(sum);
-                bool readable = data != null && WorldLayout.Sum(WorldLayout.Regions, region, data) == sum;
+                bool fits = WorldLayout.Fits(RecordKind.MapRegion, region);
+                bool readable = data != null && WorldLayout.Sum(WorldLayout.Regions, region, data) == sum && fits;
                 if (!readable) Problem($"{WorldLayout.Regions} {region} is damaged");
                 else if (land != null)
                 {
                     try { RegionFormat.Unpack(data); }
                     catch (PackedDataException e) { Problem($"{WorldLayout.Regions} {region} can't be unpacked: {e.Message}"); }
                 }
-                if (!fresh[RecordKind.MapRegion].Contains(region)) Hold(RecordKind.MapRegion, region, readable);
+                if (fits && !fresh[RecordKind.MapRegion].Contains(region)) Hold(RecordKind.MapRegion, region, readable);
             }
 
             void Hold(RecordKind kind, long position, bool expected)

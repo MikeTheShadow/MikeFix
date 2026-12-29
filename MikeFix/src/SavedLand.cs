@@ -47,7 +47,7 @@ internal static class SavedLandPatch
     sealed class State
     {
         public Wish? Wish;
-        public bool Broken;
+        public bool Broken, UnpackBroken;
         public readonly LookAhead Ahead = new();
         /// <summary>Only for as long as the player stays in one chunk: land can be deleted and generated anew.</summary>
         public readonly Dictionary<long, bool> Finished = [];
@@ -76,15 +76,67 @@ internal static class SavedLandPatch
     static void BeforeChunkThreadTick(object __instance)
     {
         var server = serverOfSupply(__instance);
-        if (phaseOf(server) != EnumServerRunPhase.RunGame || !states.TryGetValue(server, out var state) || state.Broken) return;
-        var wish = Interlocked.Exchange(ref state.Wish, null);
-        if (wish == null) return;
-        try { Fulfil(server, databaseOf(threadOf(__instance)), state, wish); }
+        if (phaseOf(server) != EnumServerRunPhase.RunGame) return;
+        GameDatabase? database = null;
+        if (states.TryGetValue(server, out var state) && !state.Broken && Interlocked.Exchange(ref state.Wish, null) is { } wish)
+        {
+            database = databaseOf(threadOf(__instance));
+            try { Fulfil(server, database, state, wish); }
+            catch (Exception e)
+            {
+                state.Broken = true;
+                ServerMain.Logger.Warning("[MikeFix] Not asking for saved land early any more: {0}", e);
+            }
+        }
+        if (!MF.Config.SmallWorldUnpackAhead) return;
+        database ??= databaseOf(threadOf(__instance));
+        if (database == null || connectionOf(database) is not SmallWorlds.SmallWorldConnection small) return;
+        state ??= states.GetOrCreateValue(server);
+        if (state.UnpackBroken) return;
+        try { UnpackQueued(server, small); }
         catch (Exception e)
         {
-            state.Broken = true;
-            ServerMain.Logger.Warning("[MikeFix] Not asking for saved land early any more: {0}", e);
+            state.UnpackBroken = true;
+            ServerMain.Logger.Warning("[MikeFix] Not unpacking queued land ahead any more: {0}", e);
         }
+    }
+
+    /// <summary>
+    /// Also on a server, for LAN guests, or when <see cref="MikeFixConfig.RequestSavedLandEarly"/> is off:
+    /// peek the columns the game has already queued for loading so up to four threads can unpack them ahead of time.
+    /// </summary>
+    static void UnpackQueued(ServerMain server, SmallWorlds.SmallWorldConnection small)
+    {
+        var loaded = columnsOf(server);
+        var map = server.WorldMap;
+        var positions = SelectQueued(requestsOf(server), requestsLockOf(server), loaded.ContainsKey, index =>
+        {
+            var pos = map.MapChunkPosFromChunkIndex2D(index);
+            return map.IsValidChunkPos(pos.X, 0, pos.Y) ? ChunkPos.ToChunkIndex(pos.X, 0, pos.Y) : null;
+        }, MostPerTick);
+        if (positions.Count > 0) small.Expect(positions);
+    }
+
+    internal static List<ulong> SelectQueued(UniqueQueue<long> requests, object requestsLock, Func<long, bool> isLoaded, Func<long, ulong?> toPosition, int most)
+    {
+        List<long>? queued = null;
+        lock (requestsLock)
+        {
+            if (requests.Count == 0) return [];
+            foreach (long index in requests)
+            {
+                if (isLoaded(index)) continue;
+                (queued ??= new(Math.Min(requests.Count, most))).Add(index);
+                if (queued.Count >= most) break;
+            }
+        }
+        if (queued == null) return [];
+        var positions = new List<ulong>(queued.Count);
+        foreach (long index in queued)
+        {
+            if (toPosition(index) is { } pos) positions.Add(pos);
+        }
+        return positions;
     }
 
     static void Fulfil(ServerMain server, GameDatabase database, State state, Wish wish)

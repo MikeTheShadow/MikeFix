@@ -20,15 +20,75 @@ internal sealed record Loss(int Kept, long Bytes);
 /// </summary>
 internal static partial class Ways
 {
-    /// <param name="backup">A copy of the world, or an old one that was kept with its log</param>
+    /// <param name="backup">A copy of the world, or an old one that was kept with its log (also the normal world from before converting)</param>
     public static void Restore(string world, string backup) => Prepare(world, 1, backup = SafeFiles.Real(backup), world =>
     {
         if (!File.Exists(backup)) throw new NotPossibleException($"There is no file {backup}");
         if (SafeFiles.IsSame(world, backup)) throw new NotPossibleException("That is the world itself, not a backup of it");
-        if (WorldCheck.Check(backup) is { Verdict: not Verdict.Sound } result) throw new NotPossibleException($"This backup can't be used, it is not sound: {result.Problems[0]}");
-        WorldStore.CopyChecked(backup, world + Exchange.New);
-        return true;
+        var result = WorldCheck.Check(backup);
+        if (result.Verdict == Verdict.Sound)
+        {
+            WorldStore.CopyChecked(backup, world + Exchange.New);
+            return true;
+        }
+        if (result.Verdict == Verdict.UnknownFormat && IsSoundNormal(backup))
+        {
+            CopyNormalChecked(backup, world + Exchange.New);
+            return true;
+        }
+        throw new NotPossibleException($"This backup can't be used, it is not sound: {result.Problems[0]}");
     });
+
+    /// <summary>A normal world of the game, as kept beside a small world from before converting. Never mistakes a small world of a newer format for a normal one.</summary>
+    static bool IsSoundNormal(string path)
+    {
+        if (Size(path + "-journal") > 0) return false;
+        try
+        {
+            if (WorldCheck.IsSmallWithoutLog(path)) return false;
+            using var connection = WorldCheck.Open(path, SqliteOpenMode.ReadOnly, 5);
+            if (WorldCheck.IsSmall(connection)) return false;
+            if (Convert.ToInt64(Rows(connection, null, "select count(*) from sqlite_master where type='table' and name in ('chunk', 'mapchunk', 'mapregion', 'gamedata', 'playerdata')").Single()[0]) != 5) return false;
+            if (WorldLog.HasSavesAfterDamage(path, Convert.ToInt32(Rows(connection, null, "pragma page_size").Single()[0]))) return false;
+            return Rows(connection, null, "pragma integrity_check").Select(row => (string)row[0]).ToList() is ["ok"];
+        }
+        catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Copies a normal world with its log into one file, checks it with SQLite, and gives it its name only if it is sound.</summary>
+    static void CopyNormalChecked(string from, string target)
+    {
+        string unfinished = target + SafeFiles.Unfinished;
+        foreach (var end in new[] { "", "-journal", "-wal", "-shm" }) SafeFiles.Delete(unfinished + end);
+        try
+        {
+            using (var own = WorldCheck.Open(from, SqliteOpenMode.ReadOnly, 5))
+            using (var copy = own.CreateCommand())
+            {
+                copy.CommandTimeout = 0;
+                copy.CommandText = "vacuum into $1";
+                copy.Parameters.AddWithValue("$1", unfinished);
+                copy.ExecuteNonQuery();
+            }
+            SafeFiles.Flush(unfinished);
+            if (!IsSoundNormal(unfinished)) throw new WorldDamagedException("The copy of the normal world is not sound");
+            SafeFiles.Replace(unfinished, target);
+        }
+        catch (Exception e)
+        {
+            try
+            {
+                foreach (var end in new[] { "", "-journal", "-wal", "-shm" }) SafeFiles.Delete(unfinished + end);
+            }
+            catch (Exception other) when (other is IOException or UnauthorizedAccessException) { }
+            if (WorldCheck.IsDamage(e)) throw new WorldDamagedException(e.Message, e);
+            if (e is SqliteException) throw new IOException(e.Message, e);
+            throw;
+        }
+    }
 
     /// <summary>The world with the saves of its log up to the damage, or without that log if it doesn't belong there.</summary>
     public static Loss WithoutRest(string world) => Prepare(world, 2, null, world =>
@@ -47,7 +107,7 @@ internal static partial class Ways
                 else RemoveWork(world, "-wal", "-shm");
                 if (WorldCheck.Check(world + Exchange.Work).Verdict != Verdict.Sound) continue;
                 WorldStore.CopyChecked(world + Exchange.Work, world + Exchange.New);
-                return new Loss(steps, length - (steps > 0 ? end : WorldLog.HeaderBytes));
+                return new Loss(steps, Math.Max(0, length - (steps > 0 ? end : WorldLog.HeaderBytes)));
             }
         }
         throw new NotPossibleException($"The world itself is damaged, so leaving out a part of the log doesn't help ({result.Problems[0]}). Use a backup");
@@ -309,7 +369,7 @@ internal static partial class Ways
 
     static void RemoveWork(string world, params string[] ends)
     {
-        foreach (var end in ends) File.Delete(world + Exchange.Work + end);
+        foreach (var end in ends) SafeFiles.Delete(world + Exchange.Work + end);
     }
 
     static int PageSize(string world)

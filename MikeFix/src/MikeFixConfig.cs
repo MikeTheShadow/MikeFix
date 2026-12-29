@@ -221,7 +221,7 @@ public class MikeFixConfig
     public bool SmallWorldPackInBackground = true;
 
     /// <summary>
-    /// Unpacks land of a small world on up to four threads as soon as <see cref="RequestSavedLandEarly"/> has asked for it, so that it is ready when the game reads it. Off: each column is
+    /// Unpacks queued land of a small world on up to four threads ahead of time, so that it is ready when the game reads it. Off: each column is
     /// unpacked when the game reads it.
     /// </summary>
     [Group(Group.UsesMoreCores)]

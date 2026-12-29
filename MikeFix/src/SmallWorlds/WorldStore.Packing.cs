@@ -15,6 +15,16 @@ namespace MikeFix.SmallWorlds;
 /// <param name="IsHidden">Nothing of the packed column counts any more</param>
 internal sealed record Land(long Column, byte[]? MapChunk, byte[][]? Chunks, IReadOnlyList<(RecordKind kind, long position, long sum, bool gone)> Fresh, long? Packed, bool IsHidden);
 
+/// <summary>What is read under the lock before unpacking a packed column on a background thread.</summary>
+internal sealed record RawLand(
+    long Column,
+    bool HasFreshMap,
+    byte[]? FreshMap,
+    SortedDictionary<int, byte[]?> FreshChunks,
+    IReadOnlyList<(RecordKind kind, long position, long sum, bool gone)> Fresh,
+    byte[]? PackedBytes,
+    long? PackedSum);
+
 internal sealed partial class WorldStore
 {
     /// <summary>What was saved since a column was packed last.</summary>
@@ -81,7 +91,9 @@ internal sealed partial class WorldStore
     public long Since(long saved) => clock() - saved;
     public long Now => clock();
 
-    public Land LandOf(long column) => Locked(() => Reading(() =>
+    internal RawLand ReadRawLand(long column) => Locked(() => Reading(() => ReadRawLandCore(column)));
+
+    RawLand ReadRawLandCore(long column)
     {
         var fresh = new List<(RecordKind, long, long, bool)>();
         freshColumns.TryGetValue(column, out var known);
@@ -97,20 +109,30 @@ internal sealed partial class WorldStore
         var map = known?.Map == true ? land.Fresh(RecordKind.MapChunk, column) : default;
         if (map.found) fresh.Add((RecordKind.MapChunk, column, map.sum, map.data == null));
 
-        byte[]? mapChunk = map.data;
-        long? packed = null;
-        bool hidden = map.found;
-        if (land.Packed(WorldLayout.Columns, column, out long sumOfPacked) != null)
+        var packedBytes = land.Packed(WorldLayout.Columns, column, out long sumOfPacked);
+        return new RawLand(column, map.found, map.data, chunks, fresh, packedBytes, packedBytes != null ? sumOfPacked : null);
+    }
+
+    internal static Land Assemble(RawLand raw, (byte[] mapChunk, byte[][] chunks)? below)
+    {
+        var chunks = new SortedDictionary<int, byte[]?>(raw.FreshChunks);
+        byte[]? mapChunk = raw.FreshMap;
+        bool hidden = raw.HasFreshMap;
+        if (below is { } unpacked)
         {
-            packed = sumOfPacked;
-            var below = land.Column(column)!.Value;
-            if (!map.found) mapChunk = below.mapChunk;
-            for (int height = 0; height < below.chunks.Length; height++) hidden &= !chunks.TryAdd(height, below.chunks[height]);
+            if (!raw.HasFreshMap) mapChunk = unpacked.mapChunk;
+            for (int height = 0; height < unpacked.chunks.Length; height++) hidden &= !chunks.TryAdd(height, unpacked.chunks[height]);
         }
         var there = chunks.Where(chunk => chunk.Value != null).ToList();
         // At the edge of what was explored, nothing is above the map chunk yet.
         bool complete = mapChunk != null && (there.Count == 0 || there[^1].Key == there.Count - 1);
-        return new Land(column, complete ? mapChunk : null, complete ? there.Select(chunk => chunk.Value!).ToArray() : null, fresh, packed, packed != null && hidden);
+        return new Land(raw.Column, complete ? mapChunk : null, complete ? there.Select(chunk => chunk.Value!).ToArray() : null, raw.Fresh, raw.PackedSum, raw.PackedSum != null && hidden);
+    }
+
+    public Land LandOf(long column) => Locked(() => Reading(() =>
+    {
+        var raw = ReadRawLandCore(column);
+        return Assemble(raw, raw.PackedBytes == null ? null : land.Column(column)!.Value);
     }));
 
     public (byte[]? data, long sum) FreshRegion(long region) => Locked(() => Reading(() =>
@@ -143,6 +165,7 @@ internal sealed partial class WorldStore
             if (ahead == null)
             {
                 ahead = new(threads) { Fault = () => FaultAhead?.Invoke() };
+                land.OnTablesReset = ahead.Reset;
                 land.Ahead = (one, bytes) =>
                 {
                     var ready = ahead.Take(one, bytes);

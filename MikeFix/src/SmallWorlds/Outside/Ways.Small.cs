@@ -336,7 +336,10 @@ internal static partial class Ways
                             {
                                 command.Parameters.Clear();
                                 command.Parameters.AddWithValue("$1", position);
-                                if (command.ExecuteScalar() is not byte[] data || !data.AsSpan().SequenceEqual(reader.Read(kind, position))) throw new IOException($"{different} ({TheirTable(kind)} {position}). {look}");
+                                // Chunks hold zstd frames of the game, whose bytes may differ across zstd versions or levels while holding the same content.
+                                if (command.ExecuteScalar() is not byte[] data || reader.Read(kind, position) is not { } got
+                                    || !(kind == RecordKind.Chunk ? RecordContent.Same(data, got) : data.AsSpan().SequenceEqual(got)))
+                                    throw new IOException($"{different} ({TheirTable(kind)} {position}). {look}");
                             }
                             Interlocked.Add(ref records, part.Length);
                             lock (progress) progress.Add(part.Length);

@@ -479,4 +479,25 @@ public sealed class SmallWorldBackupTests : IDisposable
         File.WriteAllBytes(store.Path, new byte[9000]);
         Assert.Equal([.. All(disk), .. All()], BackupFolders.Of(store.Path, Standard).Select(backup => backup.File));
     }
+
+    [Fact]
+    public void World_number_and_backups_are_found_despite_a_bad_log()
+    {
+        Save(1);
+        Pass(Make(), 5);
+        byte[] expected = store.Number;
+        store.Dispose();
+        string copy = files.At("moved.vcdbs");
+        File.Copy(files.At("my world.vcdbs"), copy);
+        // A log from another database makes SQLite refuse the file unless read without the log.
+        using (var plain = SmallWorldFiles.Connect(files.At("other.vcdbs")))
+        {
+            SmallWorldFiles.Run(plain, "pragma journal_mode=wal");
+            SmallWorldFiles.Run(plain, "create table t(x)");
+            SmallWorldFiles.Run(plain, "insert into t values(randomblob(50000))");
+            File.Copy(files.At("other.vcdbs") + "-wal", copy + "-wal");
+        }
+        Assert.Equal(expected, BackupFolders.NumberOf(copy));
+        Assert.Equal(All(), BackupFolders.Of(copy, Standard).Select(backup => backup.File));
+    }
 }

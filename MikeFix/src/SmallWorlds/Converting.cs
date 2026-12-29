@@ -98,9 +98,9 @@ internal static class Converting
                 tell($"The world was not made {aim}, because nothing can be written beside it: {e.Message}");
                 return null;
             }
-            // Nothing of the game reaches the file while it is exchanged. The log of a small world is folded by nobody but the store.
+            // Nothing of the game reaches the file while it is exchanged. Also never fold a normal world's log on close: a cut-off exchange compares its checksums.
             place.SetValue(database, new RefusedConnection("The world is being changed"));
-            if (isSmall) WorldCheck.NoFoldingOnClose(connection);
+            WorldCheck.NoFoldingOnClose(connection);
             theirs.Dispose();
             // It keeps statements that nobody closes. As long as it is there, the connection finds them all.
             GC.KeepAlive(theirs);
@@ -133,8 +133,9 @@ internal static class Converting
         try
         {
             string? error = null;
-            // With the name it had, also if that is a link.
-            bool opened = database.OpenConnection(file, 2, out error, requireWriteAccess: true, corruptionProtection, doIntegrityCheck: false);
+            // With the name it had, also if that is a link. Never open a small world with journal_mode=Off: that would fold a damaged log before TakeOver checks it.
+            bool keepLog = corruptionProtection || IsSmallWithoutLog(path);
+            bool opened = database.OpenConnection(file, 2, out error, requireWriteAccess: true, keepLog, doIntegrityCheck: false);
             // Before anything else can go wrong: whoever closes it now, the log of a small world is folded by nobody but the store.
             if (place.GetValue(database) is SQLiteDbConnectionv2 its && AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(its) is SqliteConnection { State: System.Data.ConnectionState.Open } anew
                 && IsSmallOrUnknown(anew)) WorldCheck.NoFoldingOnClose(anew);
@@ -153,6 +154,13 @@ internal static class Converting
     {
         try { return WorldCheck.IsSmall(connection); }
         catch (SqliteException) { return true; }
+    }
+
+    static bool IsSmallWithoutLog(string path)
+    {
+        try { return WorldCheck.IsSmallWithoutLog(path); }
+        catch (SqliteException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>All that decides what is done with a world. Two looks are equal if nobody was at it in between.</summary>

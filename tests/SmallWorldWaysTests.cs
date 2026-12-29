@@ -442,4 +442,90 @@ public sealed class SmallWorldWaysTests : IDisposable
         new Commands(new StringReader(""), output, true).Restore(World, backup);
         Assert.Contains("from 2026-10-01 14:00", output.ToString());
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_normal_world_from_before_converting_can_be_restored(bool withWal)
+    {
+        files.Make("world.vcdbs");
+        string before = World + ".before-mikefix-1";
+        string error = "";
+        using (var game = new SQLiteDbConnectionv2(new NoLog()))
+        {
+            Assert.True(game.OpenOrCreate(before, ref error, true, true, false), error);
+            game.UpgradeToWriteAccess();
+            game.StoreGameData([1, 2, 3]);
+            game.SetPlayerData("hero", [9, 8, 7]);
+        }
+        if (withWal)
+        {
+            using var conn = SmallWorldFiles.Connect(before);
+            WorldCheck.NoFoldingOnClose(conn);
+            SmallWorldFiles.Run(conn, "pragma journal_mode=wal");
+            SmallWorldFiles.Run(conn, "update playerdata set data=x'040506' where playeruid='hero'");
+            Assert.True(new FileInfo(before + "-wal").Length > 0);
+        }
+        SmallWorldFiles.Flip(World, 9000);
+        Untouched(() => Ways.Restore(World, before));
+        Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(World + Exchange.New).Verdict);
+        using (var game = new SQLiteDbConnectionv2(new NoLog()))
+        {
+            Assert.True(game.OpenOrCreate(World + Exchange.New, ref error, true, true, true), error);
+            Assert.Equal(withWal ? [4, 5, 6] : [9, 8, 7], game.GetPlayerData("hero"));
+        }
+        var output = new StringWriter();
+        Assert.Equal(0, new Commands(TextReader.Null, output, true).Restore(World, before));
+        Assert.Contains("normal world", output.ToString());
+        Assert.Contains("without MikeFix", output.ToString());
+    }
+
+    [Theory]
+    [InlineData("damaged normal")]
+    [InlineData("damaged wal")]
+    [InlineData("newer small format")]
+    public void Unsound_normal_or_newer_small_backups_are_refused(string how)
+    {
+        files.Make("world.vcdbs");
+        string backup = files.At("backup.vcdbs");
+        if (how == "newer small format")
+        {
+            File.Copy(World, backup);
+            using var conn = SmallWorldFiles.Connect(backup);
+            SmallWorldFiles.Run(conn, "update mf_state set format=99, writer=0");
+        }
+        else
+        {
+            string error = "";
+            using (var game = new SQLiteDbConnectionv2(new NoLog()))
+            {
+                Assert.True(game.OpenOrCreate(backup, ref error, true, true, false), error);
+                game.UpgradeToWriteAccess();
+                game.StoreGameData([1, 2, 3]);
+                for (int i = 0; i < 6; i++) game.SetPlayerData("p" + i, SmallWorldFiles.Bytes(i, 9000));
+            }
+            if (how == "damaged normal")
+            {
+                using var stream = File.OpenWrite(backup);
+                stream.Position = 4096 * 2;
+                stream.Write(new byte[4096]);
+            }
+            else
+            {
+                long cut = 0;
+                using (var conn = SmallWorldFiles.Connect(backup))
+                {
+                    WorldCheck.NoFoldingOnClose(conn);
+                    SmallWorldFiles.Run(conn, "pragma journal_mode=wal");
+                    for (int i = 0; i < 6; i++)
+                    {
+                        if (i == 2) cut = new FileInfo(backup + "-wal").Length;
+                        SmallWorldFiles.Run(conn, "update playerdata set data=$1 where playeruid='p0'", SmallWorldFiles.Bytes(50 + i, 9000));
+                    }
+                }
+                SmallWorldFiles.Flip(backup + "-wal", cut + 500);
+            }
+        }
+        Refused(() => Ways.Restore(World, backup));
+    }
 }

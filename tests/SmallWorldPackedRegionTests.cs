@@ -45,6 +45,15 @@ public sealed class SmallWorldPackedRegionTests
         Assert.True(packed * 2 < simply, $"{packed} bytes, and {simply} without the differences");
         foreach (int field in maps) Assert.True(UsesDifferences(Field(field, Map(Smooth(field)))), $"field {field}");
         foreach (int field in dictionaries) Assert.True(UsesDifferences(Field(field, Entry("x", Map(Smooth(field))))), $"field {field}");
+        Assert.True(UsesDifferences(Field(21, Entry("hare", Map(Smooth(21))))), "field 21 (AnimalSpawnMaps)");
+    }
+
+    [Fact]
+    public void An_unexpected_submessage_falls_back_per_field_without_losing_other_maps()
+    {
+        byte[] mixed = Join([Field(1, Map(Smooth(1))), Field(21, 0xFF, 0xFF, 0xFF), Field(8, Entry("copper", Map(Smooth(8))))]);
+        Back(mixed, 1);
+        Assert.True(UsesDifferences(mixed));
     }
 
     /// <summary>If a map is written as differences, and not simply kept.</summary>
@@ -66,7 +75,7 @@ public sealed class SmallWorldPackedRegionTests
     public static TheoryData<string, int, bool> Odd => new()
     {
         { "the smallest and the largest numbers", 1, true }, { "from 2^31 without a sign", 1, false }, { "64 bits", 1, false }, { "a longer number than needed", 1, false }, { "not square", 1, false },
-        { "one number", 1, false }, { "no numbers", 1, false }, { "a map that isn't one", 2, false }, { "a longer tag than needed", 2, false }, { "a group", 2, false }, { "cut off", 2, false }, { "nothing", 1, false }, { "unknown fields", 1, false }, { "all zero", 1, true }
+        { "one number", 1, false }, { "no numbers", 1, false }, { "a map that isn't one", 1, false }, { "a longer tag than needed", 2, false }, { "a group", 2, false }, { "cut off", 2, false }, { "nothing", 1, false }, { "unknown fields", 1, false }, { "all zero", 1, true }
     };
 
     [Theory]

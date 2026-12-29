@@ -75,8 +75,10 @@ internal sealed class ByteWriter
     byte[] bytes = new byte[1 << 12];
     int length;
 
+    public int Length => length;
     public ReadOnlySpan<byte> Span => bytes.AsSpan(0, length);
     public void Clear() => length = 0;
+    public void Truncate(int to) => length = to;
 
     /// <summary>The next so many bytes, for writing. They can hold anything before that.</summary>
     public Span<byte> Next(int count)

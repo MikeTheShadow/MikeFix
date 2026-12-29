@@ -815,4 +815,52 @@ public sealed class SmallWorldPackingTests : IDisposable
     {
         protected override void LogImpl(Vintagestory.API.Common.EnumLogType logType, string format, params object[] args) { }
     }
+
+    [Fact]
+    public void Saving_over_a_damaged_packed_column_marks_damage_while_keeping_the_new_save()
+    {
+        using (var first = New(12))
+        {
+            PackAll(first);
+            Assert.True(first.Close());
+        }
+        using var store = Open();
+        Spoil("update mf_column set data=x'01' where position=$1", Column(3));
+        store.Save(RecordKind.Chunk, [(WorldLayout.At(Column(3), 0), [42, 43])]);
+        Assert.Equal(Trouble.Damaged, store.State);
+        Assert.Equal([42, 43], store.Read(RecordKind.Chunk, WorldLayout.At(Column(3), 0)));
+        Assert.False(store.Fold());
+    }
+
+    [Fact]
+    public void Background_repack_across_two_table_generations_unpacks_and_compares_cleanly()
+    {
+        using var store = New(12);
+        PackAll(store);
+        Assert.Equal(1, Rows("mf_tables"));
+        // Grow past LearnAgain so table #2 is trained, while column 2 was packed with table #1 and only one of its chunks is modified.
+        for (int i = 12; i < 45; i++) SaveColumn(store, i, i);
+        Save(store, RecordKind.Chunk, (WorldLayout.At(Column(2), 1), PackedSamples.Column(99, SampleKind.Ordinary, 1).chunks[0]));
+        now += 100_000;
+        PackAll(store);
+        Assert.Equal(2, Rows("mf_tables"));
+        Assert.Equal(0, Rows("mf_chunk"));
+        CompareAll(store);
+    }
+
+    [Fact]
+    public void Resetting_unpack_ahead_discards_stale_work_and_keeps_working()
+    {
+        using var store = New(12);
+        PackAll(store);
+        store.Expect(Enumerable.Range(0, 12).Select(Column), 2);
+        store.WaitForAhead();
+        var ahead = (UnpackAhead)AccessTools.Field(typeof(WorldStore), "ahead").GetValue(store)!;
+        ahead.Reset();
+        Assert.Equal(0, store.WaitingAhead);
+        store.Expect(Enumerable.Range(0, 12).Select(Column), 2);
+        store.WaitForAhead();
+        Compare(store);
+        Assert.True(store.TakenFromAhead > 0);
+    }
 }

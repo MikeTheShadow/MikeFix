@@ -128,17 +128,21 @@ internal static class BackupFolders
         return [.. found.Where(folder => folder.Count > 0).OrderByDescending(folder => folder[0].Name.Written).SelectMany(folder => folder)];
     }
 
-    /// <summary>The number that all copies of a world share, or null if it can't be read.</summary>
-    public static byte[]? NumberOf(string world) => Ask(world, "select world from mf_state") as byte[];
+    /// <summary>The number that all copies of a world share, or null if it can't be read. Reads the world file without its log first, so a bad log can't hide the world's backups.</summary>
+    public static byte[]? NumberOf(string world) => AskWithoutLog(world, "select world from mf_state") as byte[] ?? Ask(world, "select world from mf_state") as byte[];
 
     /// <summary>Two copies with the same total have the same content.</summary>
     public static long? TotalOf(string world) => Ask(world, "select total from mf_state") as long?;
 
-    static object? Ask(string world, string question)
+    static object? Ask(string world, string question) => Ask(() => WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1), question);
+
+    static object? AskWithoutLog(string world, string question) => Ask(() => WorldCheck.OpenWithoutLog(world), question);
+
+    static object? Ask(Func<SqliteConnection> open, string question)
     {
         try
         {
-            using var connection = WorldCheck.Open(world, SqliteOpenMode.ReadOnly, 1);
+            using var connection = open();
             using var command = connection.CreateCommand();
             command.CommandText = question;
             return command.ExecuteScalar();
@@ -216,7 +220,7 @@ internal sealed class Backups(WorldStore store, BackupSettings settings, string 
             string folder = BackupFolders.Open(standard, settings.Folder, store.Path, store.Number);
             using var alone = new FileStream(Path.Combine(folder, "lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1);
             // Left behind by a power cut.
-            foreach (var file in Directory.GetFiles(folder, "*" + SafeFiles.Unfinished + "*").Concat(Directory.GetFiles(folder, "*" + SafeFiles.Mark + "*"))) File.Delete(file);
+            foreach (var file in Directory.GetFiles(folder, "*" + SafeFiles.Unfinished + "*").Concat(Directory.GetFiles(folder, "*" + SafeFiles.Mark + "*"))) SafeFiles.Delete(file);
             var all = BackupFolders.All(folder).Select(backup => backup.Name).ToList();
             var last = all.MaxBy(name => name.Number);
 
@@ -263,6 +267,6 @@ internal sealed class Backups(WorldStore store, BackupSettings settings, string 
     {
         // Somebody has opened the backup itself as a world, and saved something.
         if (new FileInfo(backup + "-wal") is { Exists: true, Length: > 0 }) return;
-        foreach (var end in new[] { "", "-wal", "-shm" }) File.Delete(backup + end);
+        foreach (var end in new[] { "", "-wal", "-shm" }) SafeFiles.Delete(backup + end);
     }
 }

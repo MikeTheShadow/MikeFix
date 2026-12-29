@@ -41,7 +41,8 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
     /// <summary>For tests: how often it was tried.</summary>
     internal int TimesLearned;
 
-    readonly ColumnFormat format = new();
+    ColumnFormat format = new();
+    readonly Dictionary<long, ColumnTables> tablesCache = [];
     readonly CancellationTokenSource stop = new();
     /// <summary>Columns and regions that can't be packed as they are, by the version they had.</summary>
     readonly Dictionary<long, long> left = [], leftRegions = [];
@@ -67,7 +68,9 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         stop.Cancel();
         thread?.Join();
         format.Dispose();
-        Tables?.Dispose();
+        foreach (var one in tablesCache.Values) one.Dispose();
+        tablesCache.Clear();
+        Tables = null;
     }
 
     /// <summary>What fails once may fail every time, and each time is a long text in the log.</summary>
@@ -126,7 +129,7 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         foreach (var (column, version) in columns)
         {
             if (stop.IsCancellationRequested) return false;
-            var land = store.LandOf(column);
+            var land = ReadLand(column);
             byte[]? bytes = land.MapChunk == null ? null : format.Pack(land.MapChunk, land.Chunks!, Tables);
             if (bytes != null || land.IsHidden || land.Packed == null && land.Fresh.Any(record => record.gone)) packed.Add((land, bytes));
             if (bytes == null) notPacked[column] = version;
@@ -144,6 +147,32 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         return done.Count > 0 || packed.Count == 0;
     }
 
+    /// <summary>Reads the raw bytes under the store lock and unpacks any packed column on this thread without holding the lock.</summary>
+    Land ReadLand(long column)
+    {
+        var raw = store.ReadRawLand(column);
+        if (raw.PackedBytes == null) return WorldStore.Assemble(raw, null);
+        long packedTables = 0;
+        try
+        {
+            packedTables = ColumnFormat.Look(raw.PackedBytes).tables;
+            var tables = packedTables == 0 ? null : TablesFor(packedTables);
+            return WorldStore.Assemble(raw, format.Unpack(raw.PackedBytes, tables));
+        }
+        catch (PackedDataException)
+        {
+            // Keep the active Tables intact so AreSound() catches memory corruption; evict older cached tables and let the store verify real damage.
+            if (packedTables != 0 && packedTables != number && tablesCache.Remove(packedTables, out var stale)) stale.Dispose();
+            return store.LandOf(column);
+        }
+    }
+
+    ColumnTables TablesFor(long id)
+    {
+        if (!tablesCache.TryGetValue(id, out var found)) tablesCache[id] = found = store.LoadTables(id, out _);
+        return found;
+    }
+
     /// <summary>
     /// A flipped bit in the tables would pass the comparison after packing, because both ways use them. So they are looked at before anything that was made with them counts.
     /// </summary>
@@ -151,6 +180,10 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
     {
         if (Tables!.Sum() == sum) return true;
         Quietly("What was learned about the world has changed in memory. What was packed with it is thrown away. This can be a sign of bad memory in this computer");
+        format.Dispose();
+        format = new();
+        foreach (var one in tablesCache.Values) one.Dispose();
+        tablesCache.Clear();
         Tables = null;
         return false;
     }
@@ -170,7 +203,9 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
 
     void Use(long newest)
     {
-        Tables = store.LoadTables(newest, out samples);
+        var loaded = store.LoadTables(newest, out samples);
+        if (tablesCache.TryGetValue(newest, out var previous)) previous.Dispose();
+        tablesCache[newest] = Tables = loaded;
         (number, sum) = (newest, Tables.Sum());
     }
 
@@ -182,7 +217,7 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         foreach (int i in ColumnLearning.Choose(columns.Select(column => ((int)(column & 0x3FFFFF), (int)(column >> 27 & 0x3FFFFF))).ToList(), EnoughToLearn))
         {
             stop.Token.ThrowIfCancellationRequested();
-            if (store.LandOf(columns[i]) is { MapChunk: { } mapChunk, Chunks: { Length: > 0 } chunks }) learning.Add(mapChunk, chunks);
+            if (ReadLand(columns[i]) is { MapChunk: { } mapChunk, Chunks: { Length: > 0 } chunks }) learning.Add(mapChunk, chunks);
         }
         if (learning.Count < least)
         {

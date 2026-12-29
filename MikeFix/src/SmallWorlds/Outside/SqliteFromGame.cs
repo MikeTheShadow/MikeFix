@@ -45,8 +45,12 @@ internal static class SqliteFromGame
         }
         else if (OperatingSystem.IsMacOS())
         {
-            yield return "/Applications/Vintage Story.app";
-            yield return Path.Combine(home, "Applications/Vintage Story.app");
+            foreach (var app in new[] { "/Applications/Vintage Story.app", Path.Combine(home, "Applications/Vintage Story.app") })
+            {
+                yield return Path.Combine(app, "Contents/Resources");
+                yield return Path.Combine(app, "Contents/MacOS");
+                yield return app;
+            }
         }
         else
         {

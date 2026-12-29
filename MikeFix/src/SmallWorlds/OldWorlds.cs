@@ -132,8 +132,10 @@ internal sealed partial class OldWorlds(string world, string id, Func<Result> ch
             {
                 // The world before its log: without the log it would look like a whole world, but an older one.
                 SafeFiles.Delete(old.File);
+                SafeFiles.FlushFolderOf(old.File);
                 gone.Add(old);
                 foreach (var end in beside) SafeFiles.Delete(old.File + end);
+                SafeFiles.FlushFolderOf(old.File);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

@@ -772,4 +772,30 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.True(store.Close());
         Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
     }
+
+    [Fact]
+    public void Closing_waits_for_an_in_flight_upkeep_timer_callback()
+    {
+        string world = files.Make("small");
+        var store = WorldStore.Open(world);
+        using var entered = new System.Threading.ManualResetEventSlim();
+        using var release = new System.Threading.ManualResetEventSlim();
+        bool finished = false;
+        var small = new SmallWorldConnection(store, log, (_, _) => { });
+        // Trigger upkeep on a short timer and hold it inside store.Flushing while Dispose() starts.
+        for (int i = 0; i < 70; i++) store.Save(RecordKind.Chunk, [(5000 + i, Bytes(i, 1_000_000))]);
+        store.Flushing = () =>
+        {
+            entered.Set();
+            release.Wait(5000);
+            finished = true;
+        };
+        AccessTools.Field(typeof(SmallWorldConnection), "upkeep").SetValue(small, new System.Threading.Timer(_ => small.Upkeep(), null, 10, System.Threading.Timeout.Infinite));
+        Assert.True(entered.Wait(5000));
+        var disposing = System.Threading.Tasks.Task.Run(() => small.Dispose());
+        Assert.False(disposing.Wait(150));
+        release.Set();
+        Assert.True(disposing.Wait(5000));
+        Assert.True(finished);
+    }
 }

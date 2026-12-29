@@ -9,16 +9,19 @@ namespace MikeFix.SmallWorlds;
 /// <param name="id">Of the savegame</param>
 /// <param name="isSmall">If the world that is open is a small one</param>
 /// <param name="readsPastUs">See <see cref="SmallWorldStart.ReadsPastUs"/></param>
-internal sealed class SmallWorldTalk(string world, string id, bool isSmall, string gameVersion, bool readsPastUs, MikeFixConfig config, Func<string, long?>? free = null)
+internal sealed class SmallWorldTalk(string world, string id, bool isSmall, string gameVersion, bool readsPastUs, MikeFixConfig config, Func<string, long?>? free = null,
+    bool corruptionProtection = true, bool repairMode = false)
 {
     const string Next = "at the next start of the world";
 
     string Name => Path.GetFileName(world);
 
     /// <summary>Why a small world couldn't be opened here, or null.</summary>
-    public static string? WhyNotHere(string gameVersion, bool readsPastUs, bool untestedMac) =>
+    public static string? WhyNotHere(string gameVersion, bool readsPastUs, bool untestedMac, bool corruptionProtection = true, bool repairMode = false) =>
         !SmallWorldStart.TestedVersions.Contains(gameVersion) ? $"this version of MikeFix has only been tested with Vintage Story {string.Join(", ", SmallWorldStart.TestedVersions)}, not with {gameVersion}"
         : readsPastUs ? "this server reads chunks past MikeFix. Set \"Enabled\" to false below \"ChunkIo\" in stratum-performance.json first"
+        : !corruptionProtection ? "CorruptionProtection is switched off in serverconfig.json. Without it, the game turns off the log before MikeFix loads, which can lose saves after a crash. Set \"CorruptionProtection\" to true first"
+        : repairMode ? "repair mode (or RegenerateCorruptChunks) is switched on, which can replace damaged land with empty chunks instead of stopping. Switch it off first"
         : untestedMac ? "nobody has tested small worlds on a Mac yet. If you want to help with that, with a copy of a world, set \"SmallWorldsOnMac\" to true in mikefix.json" : null;
 
     public string State()
@@ -51,7 +54,7 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
     {
         if (isSmall) return "This world is small already.";
         if (!config.SmallWorlds) return "Small worlds are switched off. Set \"SmallWorlds\" to true in mikefix.json first, and start the world again.";
-        if ((WhyNotHere(gameVersion, readsPastUs, SmallWorldStart.IsUntestedMac(config)) ?? SafeFiles.WhyNotThisLink(world)) is { } not) return $"That doesn't work here: {not}.";
+        if ((WhyNotHere(gameVersion, readsPastUs, SmallWorldStart.IsUntestedMac(config), corruptionProtection, repairMode) ?? SafeFiles.WhyNotThisLink(world)) is { } not) return $"That doesn't work here: {not}.";
         if (Ways.WhyNotSmall(world, quick: true) is { } why) return $"This world can't be made smaller: {why}.";
         if (Ways.NoRoomToChange(world, free) is { } room) return $"{room}.";
         if (!IsConfirmed(word)) return $"""
@@ -69,11 +72,19 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
     public string Disable(string? word)
     {
         if (!isSmall) return "This is a normal world already." + (Wish.Read(world) is { aim: Aim.Small } ? " /smallworld cancel keeps it like that." : "");
-        if (!IsConfirmed(word)) return $"""
+        if (Ways.NoRoomToChange(world, free) is { } room) return $"{room}.";
+        if (!IsConfirmed(word))
+        {
+            long estimated = (Report.Size(world) + Report.Size(world + "-wal")) * 6 + (16L << 20);
+            string spaceNote = (free ?? SafeFiles.FreeSpace)(Path.GetDirectoryName(SafeFiles.Real(world))!) is { } available && available < estimated
+                ? $"\nCareful: only {Report.Readable(available)} are free on this disk, and turning it back may need roughly {Report.Readable(estimated)}."
+                : "";
+            return $"""
             {Name} becomes a normal world again {Next}, which opens without MikeFix and takes about five times as much room.
-            The small one is kept beside it until /smallworld cleanup. Nothing that was built since is lost.
+            The small one is kept beside it until /smallworld cleanup. Nothing that was built since is lost.{spaceNote}
             If you want this: /smallworld disable confirm
             """;
+        }
         return Leave(Aim.Normal, $"{Name} is made a normal world again {Next}. /smallworld cancel takes it back.");
     }
 

@@ -56,7 +56,8 @@ internal sealed class Commands(TextReader input, TextWriter output, bool yes, st
         if (Report.Size(real + "-wal") == 0 && BackupName.Of(Path.GetFileName(real)) is { } name) written = name.Written;
         output.WriteLine($"This puts the backup {Path.GetFileName(backup)} from {written:yyyy-MM-dd HH:mm} ({Age(DateTime.Now - written)}) in the place of {Path.GetFileName(world)}.");
         output.WriteLine("Everything that was built and collected since then is not in it.");
-        if (BackupFolders.NumberOf(world) is { } one && BackupFolders.NumberOf(world + Exchange.New) is { } other && !one.AsSpan().SequenceEqual(other)) output.WriteLine("CAREFUL: this is a backup of ANOTHER world.");
+        if (BackupFolders.NumberOf(world + Exchange.New) is not { } other) output.WriteLine("This is a normal world (not a small one), and opens without MikeFix.");
+        else if (BackupFolders.NumberOf(world) is { } one && !one.AsSpan().SequenceEqual(other)) output.WriteLine("CAREFUL: this is a backup of ANOTHER world.");
     });
 
     public int WithoutRest(string world) => Change(world, "with-damaged-log", world =>

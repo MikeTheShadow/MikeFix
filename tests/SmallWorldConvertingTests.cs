@@ -753,4 +753,160 @@ public sealed class SmallWorldConvertingTests : IDisposable
         using (var database = Opened()) Assert.Contains("SmallWorldsOnMac", SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out _, untestedMac: true));
         Assert.Equal(before, SmallWorldFiles.Read(World));
     }
+
+    // ---- cross-zstd conversion, WAL exchange safety, and server config guards
+
+    /// <summary>Once a world has at least 250 columns, ToSmall learns tables and packs columns as TakenApart. Chunks compressed with another zstd level still match by content.</summary>
+    [Fact]
+    public void Large_world_with_other_zstd_level_chunks_converts_both_ways()
+    {
+        MakePlain(columns: 260, odd: false);
+        // Re-pack every chunk's zstd frames at level 1 (the game/unpacker uses level 3), so raw bytes differ while content is identical.
+        using (var format = new MikeFix.SmallWorlds.Packed.ColumnFormat { GameLevel = 1 })
+        using (var plain = SmallWorldFiles.Connect(World))
+        {
+            var rows = new List<(long pos, byte[] data)>();
+            using (var cmd = plain.CreateCommand())
+            {
+                cmd.CommandText = "select position, data from chunk";
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read()) rows.Add((reader.GetInt64(0), (byte[])reader[1]));
+            }
+            // Build a single-chunk column via Pack(Whole) -> no, Pack(TakenApart) re-encodes chunks at GameLevel=1.
+            using var learning = new MikeFix.SmallWorlds.Packed.ColumnLearning();
+            for (int i = 0; i < 20; i++)
+            {
+                var (map, chunks) = PackedSamples.Column(i, SampleKind.Ordinary, 2);
+                learning.Add(map, chunks);
+            }
+            using var tables = learning.Build(1, 1, CancellationToken.None);
+            var reencoded = new List<(long pos, byte[] data)>();
+            var sample = PackedSamples.Column(0, SampleKind.Ordinary, 1);
+            byte[] packed = format.Pack(sample.mapChunk, sample.chunks, tables)!;
+            byte[] level1Chunk = format.Unpack(packed, tables).chunks[0];
+            using (var level3 = new MikeFix.SmallWorlds.Packed.ColumnFormat { GameLevel = 3 })
+            {
+                byte[] level3Chunk = level3.Unpack(packed, tables).chunks[0];
+                Assert.False(level1Chunk.AsSpan().SequenceEqual(level3Chunk));
+                Assert.True(MikeFix.SmallWorlds.Packed.RecordContent.Same(level1Chunk, level3Chunk));
+            }
+            SmallWorldFiles.Run(plain, "begin");
+            foreach (var (pos, _) in rows.Take(20)) SmallWorldFiles.Run(plain, "update chunk set data=$2 where position=$1", pos, level1Chunk);
+            SmallWorldFiles.Run(plain, "commit");
+        }
+        int made = Ways.ToSmall(World);
+        Assert.True(made > 260);
+        Exchange.Put(World, "before-mikefix");
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World, deep: true).Verdict);
+        using (var small = SmallWorldFiles.Connect(World))
+        {
+            Assert.Equal(1L, SmallWorldFiles.Run(small, "select count(*) from mf_tables"));
+            int takenApart = 0;
+            using var cmd = small.CreateCommand();
+            cmd.CommandText = "select data from mf_column";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) if (MikeFix.SmallWorlds.Packed.ColumnFormat.Look((byte[])reader[0]).kind == MikeFix.SmallWorlds.Packed.ColumnFormat.TakenApart) takenApart++;
+            Assert.True(takenApart >= 200, $"only {takenApart} TakenApart columns");
+        }
+        Assert.Equal(made, Ways.ToNormal(World));
+    }
+
+    /// <summary>When a Normal -> Small exchange with a non-empty WAL is cut off before the stub, the next start must finish the exchange instead of folding the WAL and aborting as Stayed.</summary>
+    [Fact]
+    public void A_cut_off_normal_exchange_with_a_wal_completes_on_next_start()
+    {
+        MakePlain(3, odd: false);
+        using (var plain = SmallWorldFiles.Connect(World))
+        {
+            WorldCheck.NoFoldingOnClose(plain);
+            SmallWorldFiles.Run(plain, "pragma journal_mode=wal");
+            SmallWorldFiles.Run(plain, "update playerdata set data=x'aabbcc' where playeruid='a'");
+        }
+        Assert.True(new FileInfo(World + "-wal").Length > 0);
+        Ways.ToSmall(World);
+        int step = 0;
+        // Cut right after Phase.Ready is written (before stub replaces the normal world).
+        Assert.Throws<Cut>(() => Exchange.Put(World, "before-mikefix", () =>
+        {
+            if (step++ == 4) throw new Cut();
+        }));
+        Assert.True(File.Exists(World + Exchange.Note));
+        using (var database = Opened())
+        {
+            string? again = Converting.Begin(database, "id", true, true, log, told.Add);
+            Assert.Contains("again", again);
+        }
+        Assert.True(WorldCheck.IsSmallWithoutLog(World));
+        Assert.Contains("new world is in place", Assert.Single(told));
+        using var store = WorldStore.Open(World);
+        Assert.Equal([0xAA, 0xBB, 0xCC], store.Player("a"));
+    }
+
+    [Fact]
+    public void CorruptionProtection_off_and_repair_mode_are_refused()
+    {
+        Assert.Contains("CorruptionProtection", SmallWorldTalk.WhyNotHere(Version, false, false, corruptionProtection: false));
+        Assert.Contains("repair mode", SmallWorldTalk.WhyNotHere(Version, false, false, repairMode: true));
+
+        MakePlain(3, odd: false);
+        var noProtection = new SmallWorldTalk(World, "id", false, Version, false, new MikeFixConfig { SmallWorlds = true }, corruptionProtection: false);
+        Assert.Contains("CorruptionProtection", noProtection.Enable("confirm"));
+        Assert.Null(Wish.Read(World));
+
+        var repairing = new SmallWorldTalk(World, "id", false, Version, false, new MikeFixConfig { SmallWorlds = true }, repairMode: true);
+        Assert.Contains("repair mode", repairing.Enable("confirm"));
+        Assert.Null(Wish.Read(World));
+
+        Ways.ToSmall(World);
+        File.Move(World + Exchange.New, World, overwrite: true);
+        using (var small = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(small, "pragma journal_mode=wal");
+        byte[] before = SmallWorldFiles.Read(World);
+        using (var database = Opened()) Assert.Contains("CorruptionProtection", SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var s1, corruptionProtection: false));
+        using (var database = Opened()) Assert.Contains("repair mode", SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var s2, repairMode: true));
+        Assert.Equal(before, SmallWorldFiles.Read(World));
+
+        // Cancelling a conversion on a small world with CorruptionProtection=false must never reopen it with journal_mode=Off.
+        using (var store = WorldStore.Open(World)) store.SavePlayer("a", [5, 6]);
+        Assert.True(new FileInfo(World + "-wal").Length > 0);
+        byte[] beforeMain = SmallWorldFiles.Read(World), beforeWal = SmallWorldFiles.Read(World + "-wal");
+        Wish.Write(World, Aim.Normal, "id");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        using (var database = Opened()) Assert.Null(Converting.Begin(database, "id", true, corruptionProtection: false, log, told.Add, stop: stop.Token));
+        Assert.Equal(beforeMain, SmallWorldFiles.Read(World));
+        Assert.Equal(beforeWal, SmallWorldFiles.Read(World + "-wal"));
+    }
+
+    [Fact]
+    public void Disable_checks_room_upfront_and_TakeOver_reports_checking()
+    {
+        MakePlain(3, odd: false);
+        Ways.ToSmall(World);
+        File.Move(World + Exchange.New, World, overwrite: true);
+        Assert.Contains("free", Talk(true, free: 1000).Disable("confirm"));
+        Assert.Null(Wish.Read(World));
+
+        long size = Report.Size(World);
+        string tight = Talk(true, free: size * 3 + (16L << 20)).Disable(null);
+        Assert.Contains("Careful:", tight);
+
+        List<string> said = [];
+        using (var database = Opened()) Assert.Null(SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var small, say: said.Add));
+        Assert.Contains("Checking the small world...", said);
+    }
+
+    [Fact]
+    public void Exchange_note_with_windows_line_endings_is_understood()
+    {
+        MakePlain(2, odd: false);
+        Ways.ToSmall(World);
+        int step = 0;
+        Assert.Throws<Cut>(() => Exchange.Put(World, "before-mikefix", () =>
+        {
+            if (step++ == 4) throw new Cut();
+        }));
+        File.WriteAllText(World + Exchange.Note, File.ReadAllText(World + Exchange.Note).Replace("\n", "\r\n"));
+        Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
+        Assert.True(WorldCheck.IsSmallWithoutLog(World));
+    }
 }

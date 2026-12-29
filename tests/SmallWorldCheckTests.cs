@@ -354,4 +354,21 @@ public sealed class SmallWorldCheckTests : IDisposable
         Assert.Equal(main, SmallWorldFiles.Read(copy));
         Assert.Equal(log, SmallWorldFiles.Read(copy + "-wal"));
     }
+
+    [Fact]
+    public void An_impossible_packed_region_position_is_found()
+    {
+        string world = files.Make("world");
+        using (var connection = SmallWorldFiles.Connect(world))
+        {
+            long badPos = -5;
+            byte[] packed = MikeFix.SmallWorlds.Packed.RegionFormat.Pack(SmallWorldPackedRegionTests.Region(1))!;
+            long sum = WorldLayout.Sum(WorldLayout.Regions, badPos, packed);
+            SmallWorldFiles.Run(connection, $"insert into {WorldLayout.Regions}(position, data, sum) values($1,$2,$3)", badPos, packed, sum);
+            SmallWorldFiles.AddToTotal(connection, sum);
+        }
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.Damaged, result.Verdict);
+        Assert.Contains(result.Problems, problem => problem.Contains($"{WorldLayout.Regions} -5 is damaged"));
+    }
 }

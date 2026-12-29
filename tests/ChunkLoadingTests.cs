@@ -84,4 +84,18 @@ public class ChunkLoadingTests
         while (asker.Next(500, 600, 0, 2, 100) > 0) { }
         Assert.Equal(Rings(500, 600, 0, 2).Distinct(), asker.Asked);
     }
+
+    [Fact]
+    public void Queued_columns_for_unpack_ahead_keep_order_skip_loaded_and_respect_limit()
+    {
+        var requests = new Vintagestory.API.Datastructures.UniqueQueue<long>();
+        var gate = new object();
+        Assert.Empty(SavedLandPatch.SelectQueued(requests, gate, _ => false, i => (ulong)i, 4));
+        foreach (long id in new long[] { 10, 20, 30, 40, 50, 60 }) requests.Enqueue(id);
+        var picked = SavedLandPatch.SelectQueued(requests, gate, id => id is 20 or 50, id => id == 40 ? null : (ulong)(id * 10), 3);
+        // 10 -> 100, 20 skipped (loaded), 30 -> 300, 40 queued then filtered (invalid coord) -> 3 queued total before cap.
+        Assert.Equal([100UL, 300UL], picked);
+        // Queue itself is untouched (only peeked).
+        Assert.Equal(6, requests.Count);
+    }
 }

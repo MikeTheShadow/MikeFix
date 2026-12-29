@@ -79,7 +79,7 @@ internal static class RegionFormat
     static Place Below(Place place, ulong field) => place switch
     {
         Place.Region when field is 1 or 2 or 3 or 4 or 5 or 6 or 12 or 13 or 14 or 15 or 17 or 18 => Place.Map,
-        Place.Region when field is 8 or 10 or 16 => Place.Entry,
+        Place.Region when field is 8 or 10 or 16 or 21 => Place.Entry,
         Place.Entry when field == 2 => Place.Map,
         _ => Place.Other
     };
@@ -108,10 +108,18 @@ internal static class RegionFormat
                     var value = reader.Raw((int)reader.Varint(int.MaxValue));
                     if (Below(place, tag >> 3) is var below and not Place.Other)
                     {
-                        writer.U8(Inside);
-                        writer.Varint(tag);
-                        Take(value, writer, below);
-                        continue;
+                        int start = writer.Length;
+                        try
+                        {
+                            writer.U8(Inside);
+                            writer.Varint(tag);
+                            Take(value, writer, below);
+                            continue;
+                        }
+                        catch (PackedDataException)
+                        {
+                            writer.Truncate(start);
+                        }
                     }
                     if (place == Place.Map && tag >> 3 == 1 && TakeNumbers(value, writer, tag)) continue;
                     break;

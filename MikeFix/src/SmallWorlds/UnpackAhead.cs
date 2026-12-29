@@ -27,6 +27,7 @@ internal sealed class UnpackAhead : IDisposable
     readonly Queue<(long column, Work work)> order = [];
     readonly BlockingCollection<Work> waiting = [];
     readonly Thread[] threads;
+    int generation;
 
     /// <summary>For tests.</summary>
     internal Action? Fault;
@@ -69,6 +70,15 @@ internal sealed class UnpackAhead : IDisposable
         return work.Packed.AsSpan().SequenceEqual(packed) ? work.Land : null;
     }
 
+    /// <summary>Discards queued work that may hold disposed tables, and makes worker threads rebuild their unpackers.</summary>
+    public void Reset()
+    {
+        Interlocked.Increment(ref generation);
+        foreach (var work in known.Values) Interlocked.Exchange(ref work.Begun, 1);
+        known.Clear();
+        while (order.Count > 0) Interlocked.Exchange(ref order.Dequeue().work.Begun, 1);
+    }
+
     /// <summary>For tests.</summary>
     internal void WaitForAll()
     {
@@ -77,18 +87,33 @@ internal sealed class UnpackAhead : IDisposable
 
     void Run()
     {
-        using var format = new ColumnFormat();
-        foreach (var work in waiting.GetConsumingEnumerable())
+        var format = new ColumnFormat();
+        int seen = Volatile.Read(ref generation);
+        try
         {
-            if (Interlocked.Exchange(ref work.Begun, 1) != 0) continue;
-            try
+            foreach (var work in waiting.GetConsumingEnumerable())
             {
-                Fault?.Invoke();
-                work.Land = format.Unpack(work.Packed, work.Tables);
+                if (Interlocked.Exchange(ref work.Begun, 1) != 0) continue;
+                int now = Volatile.Read(ref generation);
+                if (now != seen)
+                {
+                    format.Dispose();
+                    format = new();
+                    seen = now;
+                }
+                try
+                {
+                    Fault?.Invoke();
+                    work.Land = format.Unpack(work.Packed, work.Tables);
+                }
+                // Whoever needs it tries it again, and says what is wrong. An exception on this thread would end the whole game.
+                catch (Exception) { }
+                work.Done.Set();
             }
-            // Whoever needs it tries it again, and says what is wrong. An exception on this thread would end the whole game.
-            catch (Exception) { }
-            work.Done.Set();
+        }
+        finally
+        {
+            format.Dispose();
         }
     }
 

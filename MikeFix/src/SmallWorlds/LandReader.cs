@@ -20,6 +20,9 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command,
     /// <summary>Gives what was unpacked already from exactly these bytes, or null.</summary>
     public Func<long, byte[], (byte[] mapChunk, byte[][] chunks)?>? Ahead;
 
+    /// <summary>Called when cached tables and unpackers are thrown away and rebuilt.</summary>
+    public Action? OnTablesReset;
+
     readonly LinkedList<(long column, byte[] mapChunk, byte[][] chunks)> kept = [];
     readonly Dictionary<long, ColumnTables> tables = [];
     ColumnFormat format = new();
@@ -209,6 +212,7 @@ internal sealed class LandReader(Func<string, object?[], SqliteCommand> command,
             {
                 if (again) throw new WorldDamagedException($"{WorldLayout.Columns} {column} can't be unpacked: {e.Message}", e);
                 // The bytes are the ones that were proven. So before the world is called damaged, everything that was kept in memory is made anew.
+                OnTablesReset?.Invoke();
                 format.Dispose();
                 format = new();
                 foreach (var one in tables.Values) one.Dispose();

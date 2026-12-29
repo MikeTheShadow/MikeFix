@@ -40,6 +40,8 @@ internal static class SmallWorldStart
 
         SmallWorldConnection? small = null;
         bool pastUs = ReadsPastUs(thread);
+        bool corruptionProtection = server.Config.CorruptionProtection;
+        bool repairMode = server.Config.RepairMode || server.Config.RegenerateCorruptChunks;
         string id = api.WorldManager.SaveGame?.SavegameIdentifier ?? "";
         string? program = null;
         string? refused;
@@ -47,7 +49,7 @@ internal static class SmallWorldStart
         using (var stop = new CancellationTokenSource())
         using (new System.Threading.Timer(_ => StopIfEnding(server, stop), null, 100, 100))
         {
-            refused = Converting.Begin(database, id, MF.Config.SmallWorlds, server.Config.CorruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs, IsUntestedMac(MF.Config)), Say, stop.Token);
+            refused = Converting.Begin(database, id, MF.Config.SmallWorlds, corruptionProtection, log, TellWhoCanChangeIt, SmallWorldTalk.WhyNotHere(GameVersion.ShortGameVersion, pastUs, IsUntestedMac(MF.Config), corruptionProtection, repairMode), Say, stop.Token);
         }
         // A normal world may have come out of it, but if it wasn't finished, the way to finish it is needed.
         if (refused != null) program = MakeWayIn(database.DatabaseFilename);
@@ -55,7 +57,7 @@ internal static class SmallWorldStart
         refused ??= TakeOver(database, GameVersion.ShortGameVersion, log, Tell, out small,
             (store, connection) => BackupsFor(MF.Config, store, Path.Combine(GamePaths.Backups, "MikeFix"), connection.BackupFailed, connection.BackupMade),
             world => RoomFor(MF.Config, world, Little),
-            MakeWayIn, pastUs, IsUntestedMac(MF.Config));
+            MakeWayIn, pastUs, IsUntestedMac(MF.Config), corruptionProtection, repairMode, Say);
         if (refused != null)
         {
             server.Stop("The world could not be opened: " + refused, EnumExitMode.HardExit, refused, EnumLogType.Fatal);
@@ -133,7 +135,8 @@ internal static class SmallWorldStart
         bool Ends() => olds.IsEnding || server.exitState is { Exit: true };
         olds = new OldWorlds(world, id, () => small?.CheckAll(Ends) ?? OldWorlds.CheckNormal(world, Ends));
         api.Event.ServerRunPhase(EnumServerRunPhase.Shutdown, olds.End);
-        SmallWorldTalk Talk() => new(world, id, isSmall, GameVersion.ShortGameVersion, pastUs, MF.Config);
+        SmallWorldTalk Talk() => new(world, id, isSmall, GameVersion.ShortGameVersion, pastUs, MF.Config,
+            corruptionProtection: server.Config.CorruptionProtection, repairMode: server.Config.RepairMode || server.Config.RegenerateCorruptChunks);
         var words = api.ChatCommands.Parsers;
         api.ChatCommands.Create("smallworld").WithDescription("Makes this world take less room on the disk, or a normal one again (MikeFix)").RequiresPrivilege(Privilege.controlserver)
             .HandleWith(_ => TextCommandResult.Success(Talk().State()))
@@ -212,7 +215,7 @@ internal static class SmallWorldStart
     /// <returns>Why a small world stays closed. Null if it is open, or if it isn't a small world</returns>
     public static string? TakeOver(GameDatabase database, string gameVersion, ILogger log, Action<string, int> tell, out SmallWorldConnection? small,
         System.Func<WorldStore, SmallWorldConnection, Backups?>? backups = null, System.Func<string, DiskRoom?>? room = null,
-        System.Func<string, string?>? wayIn = null, bool pastUs = false, bool untestedMac = false)
+        System.Func<string, string?>? wayIn = null, bool pastUs = false, bool untestedMac = false, bool corruptionProtection = true, bool repairMode = false, Action<string>? say = null)
     {
         small = null;
         var place = AccessTools.Field(typeof(GameDatabase), "conn");
@@ -250,8 +253,17 @@ internal static class SmallWorldStart
             {
                 reason = $"This server reads chunks past MikeFix, and {name} was made smaller by MikeFix. Set \"Enabled\" to false below \"ChunkIo\" in stratum-performance.json, and start the server again.";
             }
+            else if (!corruptionProtection)
+            {
+                reason = $"{name} was made smaller by MikeFix, and CorruptionProtection is switched off in serverconfig.json. Without it, the game turns off the log before MikeFix loads, which can lose saves after a crash. Set \"CorruptionProtection\" to true in serverconfig.json, and start again.";
+            }
+            else if (repairMode)
+            {
+                reason = $"{name} was made smaller by MikeFix, and repair mode (or RegenerateCorruptChunks) is switched on. That can replace damaged land with empty chunks instead of stopping. Switch it off to open {name}, or use the program outside to check it.";
+            }
             else
             {
+                say?.Invoke("Checking the small world...");
                 var time = System.Diagnostics.Stopwatch.StartNew();
                 var store = WorldStore.Open(path);
                 try { small = new SmallWorldConnection(store, log, tell, connection => backups?.Invoke(store, connection), room?.Invoke(path)); }

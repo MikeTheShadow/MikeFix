@@ -109,7 +109,11 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     public void Dispose()
     {
         closing = true;
-        upkeep?.Dispose();
+        if (Interlocked.Exchange(ref upkeep, null) is { } timer)
+        {
+            using var done = new ManualResetEvent(false);
+            if (timer.Dispose(done)) done.WaitOne();
+        }
         packer?.Dispose();
         backups?.Stop();
         // Room for the last saves.

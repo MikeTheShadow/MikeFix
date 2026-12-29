@@ -469,7 +469,7 @@ internal static class Exchange
 
     static Plan Read(string world)
     {
-        if (File.ReadAllText(world + Note).Split('\n') is [Title, var phase, { Length: 64 } sum, var file, var log, var name, ..]
+        if (SafeFiles.ReadText(world + Note).Replace("\r", "").Split('\n') is [Title, var phase, { Length: 64 } sum, var file, var log, var name, ..]
             && Enum.TryParse(phase, true, out Phase known) && name.StartsWith('.') && name.Contains('-') && name == Path.GetFileName(name)) return new(known, sum, name, new(file, log));
         throw new IOException($"{world + Note} can't be read. Don't delete anything beside the world");
     }
@@ -651,10 +651,10 @@ internal static class Exchange
         return HasNameByLength(file, name);
     }
 
-    /// <summary>Whoever may write to a file can change its length. That takes no room, because nothing is written.</summary>
+    /// <summary>Whoever may write to a file can change its length. Small so that filesystems without sparse files don't allocate megabytes.</summary>
     internal static bool HasNameByLength(FileStream file, string name)
     {
-        long mark = Random.Shared.Next(1, 1_000_000_000);
+        long mark = Random.Shared.Next(1, 4096);
         file.SetLength(mark);
         try { return new FileInfo(name) is { Exists: true } info && info.Length == mark; }
         finally { file.SetLength(0); }

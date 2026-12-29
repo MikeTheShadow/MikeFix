@@ -55,6 +55,7 @@ internal sealed partial class WorldStore : IDisposable
     SqliteTransaction? transaction;
     long waitingSince, lastTry, lastSave, steps;
     Trouble writing, reading, disk;
+    volatile Trouble current;
     bool closed, telling;
 
     /// <summary>
@@ -490,7 +491,7 @@ internal sealed partial class WorldStore : IDisposable
         {
             if (!Locked(() => MayFold)) throw new IOException("The world can't be copied right now: saves are waiting, or it is damaged");
             // When there is trouble, the room it takes may be needed for the last saves.
-            CopyChecked(Path, target, () => stop?.Invoke() == true || Current != Trouble.None);
+            CopyChecked(Path, target, () => stop?.Invoke() == true || current != Trouble.None);
         }
     }
 
@@ -559,7 +560,7 @@ internal sealed partial class WorldStore : IDisposable
 
     static void Remove(string unfinished)
     {
-        foreach (var file in new[] { unfinished, unfinished + "-journal", unfinished + "-wal", unfinished + "-shm" }) File.Delete(file);
+        foreach (var file in new[] { unfinished, unfinished + "-journal", unfinished + "-wal", unfinished + "-shm" }) SafeFiles.Delete(file);
     }
 
     /// <summary>Every step is on the disk, not only on its way there, when it is finished. And the log is only folded when the store says so.</summary>
@@ -643,7 +644,8 @@ internal sealed partial class WorldStore : IDisposable
     {
         var before = Current;
         part = value;
-        if (Current != before) news.Enqueue((Current, why));
+        current = Current;
+        if (current != before) news.Enqueue((current, why));
     }
 
     // ---- reading
@@ -956,9 +958,13 @@ internal sealed partial class WorldStore : IDisposable
         long column = WorldLayout.ColumnOf(position);
         if (!heights.TryGetValue(column, out int height))
         {
-            // If it is damaged, whoever reads it finds out. What is new goes on top of it all the same: nobody shall lose their evening for one bad column.
+            // If it is damaged, mark the store so nothing older is folded over it, while new saves still go into the log: nobody shall lose their evening for one bad column.
             try { height = land.Packed(WorldLayout.Columns, column, out _) is { } packed ? ColumnFormat.Look(packed).chunks : -1; }
-            catch (Exception e) when (e is WorldDamagedException or PackedDataException) { height = WorldLayout.Heights; }
+            catch (Exception e) when (e is WorldDamagedException or PackedDataException)
+            {
+                Set(ref reading, Trouble.Damaged, e.Message);
+                height = WorldLayout.Heights;
+            }
             heights[column] = height;
         }
         return kind == RecordKind.MapChunk ? height >= 0 : WorldLayout.HeightOf(position) < height;

@@ -453,4 +453,32 @@ public sealed class SmallWorldMenuTests : IDisposable
         }
         Assert.Single(BackupFolders.Of(world, root));
     }
+
+    [Fact]
+    public void A_kept_normal_world_from_before_converting_can_be_restored_from_the_menu()
+    {
+        string kept = world + ".before-mikefix-1";
+        using (var normal = SmallWorldFiles.Connect(kept))
+        {
+            foreach (var sql in new[]
+            {
+                "CREATE TABLE chunk (position integer PRIMARY KEY, data BLOB)",
+                "CREATE TABLE mapchunk (position integer PRIMARY KEY, data BLOB)",
+                "CREATE TABLE mapregion (position integer PRIMARY KEY, data BLOB)",
+                "CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)",
+                "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)",
+                "CREATE INDEX index_playeruid on playerdata(playeruid)",
+                "insert into gamedata values(1, x'010203')",
+                "insert into playerdata(playeruid, data) values('p1', x'0a0b')"
+            }) SmallWorldFiles.Run(normal, sql);
+        }
+        Damage();
+        // Menu: 1 (my world) -> 2 (put a backup in its place; 1 is rescue) -> 1 (.before-mikefix-1) -> yes
+        string text = Show("1", "2", "1", "yes", "", "");
+        Assert.Contains("before-mikefix-1", text);
+        Assert.Contains("normal world", text);
+        Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(world).Verdict);
+        using var restored = SmallWorldFiles.Connect(world);
+        Assert.Equal(new byte[] { 0x0A, 0x0B }, SmallWorldFiles.Run(restored, "select data from playerdata where playeruid='p1'"));
+    }
 }
