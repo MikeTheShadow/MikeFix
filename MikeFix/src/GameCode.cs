@@ -26,6 +26,7 @@ internal sealed class GameCode(string what, Func<MethodBase[]> methods)
     public bool IsUnchanged(ICoreAPI world) => answers.GetValue(world, _ =>
     {
         var others = OtherOwners(methods());
+        foreach (var owner in others) OtherMods.Keep(what, string.Join(", ", methods().Where(m => OtherOwners([m]).Contains(owner)).Select(KnownCode.Name).Distinct()), owner, null, OtherMods.Answer.InTheWay);
         if (others.Length > 0) world.Logger.Notification("[MikeFix] {0} by the game alone, because another mod changes that: {1}", what, string.Join(", ", others));
         var unknown = methods().Where(m => !KnownCode.Knows(m)).Select(KnownCode.Name).ToArray();
         if (unknown.Length > 0) world.Logger.Notification("[MikeFix] {0} by the game alone, because this version of it has other code in {1}", what, string.Join(", ", unknown));
@@ -59,7 +60,7 @@ internal sealed class GameMethod(string setting, params MethodBase[] methods)
                 bool all = true;
                 foreach (var method in methods)
                 {
-                    if (GameCode.OtherOwners([method]) is { Length: > 0 } others) StepAside.Note(setting, method, others);
+                    if (OtherMods.InTheWay(setting, method) is { Length: > 0 } others) StepAside.Note(setting, method, others);
                     else if (!KnownCode.Knows(method)) StepAside.NoteUnknown(setting, method);
                     else continue;
                     all = false;
@@ -103,6 +104,7 @@ internal sealed class Rewriters(MethodBase method)
     public bool Any(string setting)
     {
         var now = Now;
+        if (now.Length > 0) now = [.. now.Where(t => !OtherMods.IsIgnored(setting, method, t))];
         if (now.Length > 0) StepAside.Note(setting, method, now);
         return now.Length > 0;
     }

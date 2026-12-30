@@ -124,7 +124,7 @@ internal sealed class PageIndex
 
     bool EqualsById(Type type)
     {
-        if (!equalsById.TryGetValue(type, out bool simple)) equalsById[type] = simple = StackIndex.ComparesIdFirst(type);
+        if (!equalsById.TryGetValue(type, out bool simple)) equalsById[type] = simple = StackIndex.ComparesIdFirst(type, nameof(MikeFixConfig.NarrowHandbookPages));
         return simple;
     }
 
@@ -511,6 +511,7 @@ internal static class PageScans
             var reader = OwnAttributes.ReaderOf(t, section);
             bool groups = reader == null && GroupedPages.IsTheirs(t);
             if (stack != null && (reader != null ? !OwnAttributes.HoldsClothes(reader, section, stack) : groups && !GroupedPages.Has(stack))) continue;
+            if (OtherMods.IsIgnored(nameof(MikeFixConfig.NarrowHandbookPages), rewriters[section].Method, t)) continue;
             StepAside.Note(nameof(MikeFixConfig.NarrowHandbookPages), rewriters[section].Method, [t], stack != null && (reader != null || groups) ? " on some handbook pages" : "");
             return false;
         }

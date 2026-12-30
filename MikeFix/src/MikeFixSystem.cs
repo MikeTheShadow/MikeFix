@@ -62,6 +62,10 @@ public class MikeFixSystem : ModSystem
             MF.Config = new MikeFixConfig();
         }
 
+        // In singleplayer the server comes through here too, and what it finds while loading is to be kept.
+        if (api.Side == EnumAppSide.Server || api is ICoreClientAPI { IsSinglePlayer: false }) OtherMods.WorldStarts(api);
+        else OtherMods.ClientJoins(api);
+        if (api.Side == EnumAppSide.Client) PageLists.WorldStarts();
         SessionRelease.Started();
         if (api.Side == EnumAppSide.Client) SoundMemoryPatch.WorldStarts();
 
@@ -93,6 +97,7 @@ public class MikeFixSystem : ModSystem
 
     public override void StartServerSide(ICoreServerAPI sapi)
     {
+        CompatCommands.Add(sapi, Path.Combine(GamePaths.ModConfig, ConfigFile));
         SessionRelease.ServerStarted(sapi);
         sapi.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () =>
         {
@@ -103,6 +108,7 @@ public class MikeFixSystem : ModSystem
                 JoinPacketPatch.StoreWhenBuilt(sapi, Mod.Logger, TimeSpan.FromSeconds(15));
             }
             if (Patches.IsOn(StructurePacking.Name)) packing = StructurePacking.Start(sapi, Mod.Logger);
+            if (sapi.Server.IsDedicated) WarnOfMistakes();
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => StepAside.Write(Mod.Logger), StepAside.EveryMs); // in singleplayer, the client writes them all
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => FreedMemory.ReturnInBackground(Mod.Logger), FreedMemory.EveryMs);
             // In singleplayer the client compacts once both sides are loaded.
@@ -127,8 +133,15 @@ public class MikeFixSystem : ModSystem
         }
     }
 
+    void WarnOfMistakes()
+    {
+        foreach (var mistake in OtherMods.Mistakes(MF.Config.IgnorePatchesFrom)) Mod.Logger.Warning("{0}", mistake);
+    }
+
     public override void StartClientSide(ICoreClientAPI capi)
     {
+        CompatCommands.Add(capi, Path.Combine(GamePaths.ModConfig, ConfigFile));
+        capi.Event.LevelFinalize += WarnOfMistakes;
         if (MF.MenuLog == null && MenuLogger.ParentOf(Mod.Logger) is { } processLogger) MF.MenuLog = new MenuLogger(processLogger);
         lock (patchLock) HandbookPatch.ApplyToCulinaryArtillery(harmony!, capi, Mod.Logger);
         capi.Event.RegisterGameTickListener(_ => StepAside.Write(Mod.Logger), StepAside.EveryMs);

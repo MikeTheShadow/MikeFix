@@ -311,9 +311,10 @@ internal static class LaunchTasksPatch
         if (__state != null) Monitor.Exit(__state);
     }
 
-    static void Prefix(ClientMain __instance)
+    /// <returns>False if one of our steps has closed the world, for example because a mod is missing. The game leaves it before the next frame, so nothing more may run.</returns>
+    static bool Prefix(ClientMain __instance)
     {
-        if (!MF.Config.SpeedUpLaunchTasks) return;
+        if (!MF.Config.SpeedUpLaunchTasks || __instance.disposed) return true;
         var tasks = __instance.GameLaunchTasks;
         long started = Stopwatch.GetTimestamp();
         Action? last = null;
@@ -322,11 +323,12 @@ internal static class LaunchTasksPatch
             lock (tasks)
             {
                 // A step that has put itself back waits for another thread: once per frame is enough.
-                if (!tasks.TryPeek(out var next) || next.Action.Equals(last)) return;
+                if (!tasks.TryPeek(out var next) || next.Action.Equals(last)) break;
                 last = tasks.Dequeue().Action;
             }
             last(); // without the lock: a step may wait for a thread that wants to add one
         }
+        return !__instance.disposed;
     }
 
     /// <summary>The game's own step, after ours.</summary>

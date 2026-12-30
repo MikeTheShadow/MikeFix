@@ -66,9 +66,16 @@ internal static class PageLists
     static readonly ConditionalWeakTable<List<ItemStack>, Contents> contents = new();
     static readonly ConditionalWeakTable<Type, object> comparesIdFirst = new();
 
-    static bool ComparesIdFirst(Type type) => (bool)comparesIdFirst.GetValue(type, t => StackIndex.ComparesIdFirst(t));
+    static bool ComparesIdFirst(Type type) => (bool)comparesIdFirst.GetValue(type, t => StackIndex.ComparesIdFirst(t, nameof(MikeFixConfig.NarrowHandbookPages)));
 
     static readonly ConditionalWeakTable<Type, object> comparesAttributesOnly = new();
+
+    /// <summary>Other mods may be there now, or others be ignored.</summary>
+    public static void WorldStarts()
+    {
+        comparesIdFirst.Clear();
+        comparesAttributesOnly.Clear();
+    }
 
     /// <summary>True if the game's own code compares stacks of this type, by nothing but their item and attributes.</summary>
     static bool ComparesAttributesOnly(Type type) => (bool)comparesAttributesOnly.GetValue(type, t =>

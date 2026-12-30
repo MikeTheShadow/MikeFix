@@ -48,6 +48,7 @@ internal static class Patches
         ("far shadows", (harmony, log) => FarShadowsPatch.Apply(harmony)),
         ("motion guard", (harmony, log) => MotionGuardPatch.Apply(harmony)),
         ("missing liquids", (harmony, log) => LiquidPicturePatch.Apply(harmony)),
+        (CreativeSearchPatch.Name, (harmony, log) => CreativeSearchPatch.Apply(harmony)),
         ("broken handbook pages", (harmony, log) => BrokenPagePatch.Apply(harmony)),
         ("saving before closing", (harmony, log) => SaveOnClosePatch.Apply(harmony)),
         (HandbookPatch.Name, (harmony, log) => HandbookPatch.Apply(harmony)),

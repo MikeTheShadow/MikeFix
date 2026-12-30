@@ -117,4 +117,23 @@ public class LaunchTasksTests
         game.ExecuteMainThreadTasks(0);
         Assert.Equal(expected, ran);
     });
+
+    /// <summary>A missing mod, for example: the game closes the world in a step and shows the reason. Whatever still waits would find a closed world.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void After_a_step_that_closes_the_world_nothing_else_runs(bool on) => Patched(on, () =>
+    {
+        foreach (bool stepsLeft in new[] { true, false })
+        {
+            var game = Game();
+            int after = 0;
+            game.EnqueueGameLaunchTask(() => game.disposed = true, "closes");
+            if (stepsLeft) game.EnqueueGameLaunchTask(() => after++, "step");
+            game.MainThreadTasks.Enqueue(new ClientTask { Action = () => after++, Code = "packet" });
+            game.ExecuteMainThreadTasks(0);
+            Assert.True(game.disposed);
+            Assert.Equal(0, after);
+        }
+    });
 }

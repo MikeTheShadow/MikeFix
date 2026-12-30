@@ -70,6 +70,7 @@ System.Void Vintagestory.Common.ChunkIlluminator::SpreadSunLightInColumn(System.
 System.Void Vintagestory.Common.ChunkIlluminator::Sunlight(Vintagestory.API.Common.IWorldChunk[] chunks, System.Int32 chunkX, System.Int32 chunkY, System.Int32 chunkZ, System.Int32 dim) = 445C2F3B09E9FC78
 System.Void Vintagestory.Common.ChunkIlluminator::SunlightFlood(Vintagestory.API.Common.IWorldChunk[] chunks, System.Int32 chunkX, System.Int32 chunkY, System.Int32 chunkZ) = F6E668BAE01B2F06
 System.Void Vintagestory.Common.ChunkIlluminator::UpdateLightAt(System.Int32 range, System.Int32 posX, System.Int32 posY, System.Int32 posZ, Vintagestory.API.Datastructures.FastSetOfLongs touchedChunks) = 2DB7199D30DB546B
+System.Void Vintagestory.Common.CreativeTabs::CreateSearchCache(Vintagestory.API.Common.IWorldAccessor world) = DAF5412BA9AD2E6C
 System.Void Vintagestory.Common.InventoryCraftingGrid::FindMatchingRecipe() = 42D457F66F8DCF39
 System.Void Vintagestory.Common.InventoryCraftingGrid::FoundMatch(Vintagestory.API.Common.GridRecipe recipe) = EFA1DBBBA91535EE
 System.Void Vintagestory.Common.ModContainer::LoadModInfo(Vintagestory.Common.ModCompilationContext compilationContext, Vintagestory.Common.ModAssemblyLoader loader) = E9D67004A17E6494
@@ -189,6 +190,7 @@ virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::LoadOrUpdat
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::UpdateMesh(Vintagestory.API.Client.MeshRef modelRef, Vintagestory.API.Client.MeshData data) = 1945435ABE91C48D
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::UpdateSSBOMesh(Vintagestory.API.Client.MeshRef modelRef, Vintagestory.API.Client.MeshData data) = 486175C569C85551
 virtual System.Void Vintagestory.Client.NoObf.ClientWorldMap::MarkChunkDirty(System.Int32 cx, System.Int32 cy, System.Int32 cz, System.Boolean priority, System.Boolean sunRelight, System.Action OnRetesselated, System.Boolean fireEvent, System.Boolean edgeOnly) = AB248C9BD40E6450
+virtual System.Void Vintagestory.Client.NoObf.ShapeTesselator::TesselateShape(System.String type, Vintagestory.API.Common.AssetLocation sourceName, Vintagestory.API.Common.CompositeShape compositeShape, Vintagestory.API.Client.MeshData& modeldata, Vintagestory.API.Client.ITexPositionSource texSource, System.Int32 generalGlowLevel, System.Byte climateColorMapIndex, System.Byte seasonColorMapIndex, System.Nullable`1<System.Int32> quantityElements, System.String[] selectiveElements) = 50CB2FE10CF06A76
 virtual System.Void Vintagestory.Client.NoObf.TextureAtlasManager::ComposeTextureAtlasses_StageC() = 0BD8EED25A9F8D04
 virtual System.Void Vintagestory.Common.ChunkData::SetBlocklight(System.Int32 index3d, System.Int32 lightLevel) = 511272D6FC601856
 virtual System.Void Vintagestory.Common.ChunkData::SetSunlight(System.Int32 index3d, System.Int32 sunLevel) = 504064261961780B

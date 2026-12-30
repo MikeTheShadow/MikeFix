@@ -46,17 +46,22 @@ public class LazyInventoryMeshesTests : IDisposable
         public override bool Initialized => uploaded;
     }
 
-    static bool TesselateItem(out MeshData modeldata)
+    static bool TesselateItem(ShapeTesselator __instance, Item item, CompositeShape forShape, out MeshData modeldata)
     {
-        modeldata = new MeshData(4, 6);
+        if (WithRealShapes(__instance)) __instance.TesselateShape("item", item.Code, forShape, out modeldata, null!);
+        else modeldata = new MeshData(4, 6);
         return false;
     }
 
-    static bool TesselateBlock(ref MeshData __result)
+    static bool TesselateBlock(ShapeTesselatorManager __instance, Block block, ref MeshData __result)
     {
-        __result = new MeshData(4, 6);
+        if (WithRealShapes(__instance.Tesselator)) __instance.Tesselator.TesselateShape("block", block.Code, block.Shape, out __result, null!);
+        else __result = new MeshData(4, 6);
         return false;
     }
+
+    /// <summary>Whether the test wants the game to look up the shapes. The others have none.</summary>
+    static bool WithRealShapes(ShapeTesselator tesselator) => tesselator.shapes != null;
 
     static bool Upload(ref MultiTextureMeshRef __result)
     {
@@ -226,4 +231,60 @@ public class LazyInventoryMeshesTests : IDisposable
             game.MainThreadTasks.Clear();
         }
     }
+
+    /// <summary>A client that knows the shapes of a shirt and its collar by the names they had while loading.</summary>
+    static void WithShapes(Action<ClientMain> test, params string[] names)
+    {
+        var game = Client();
+        var shapes = new Vintagestory.API.Datastructures.OrderedDictionary<AssetLocation, UnloadableShape>();
+        foreach (var name in names) shapes[new AssetLocation(name)] = new UnloadableShape { Loaded = true, Elements = [] };
+        game.TesselatorManager.shapes = shapes;
+        game.Platform = Empty<ClientPlatformWindows>();
+        AccessTools.Field(typeof(ClientPlatformWindows), "logger").SetValue(game.Platform, new Vintagestory.Common.NullLogger());
+        var perThread = AccessTools.Field(typeof(ShapeTesselatorManager), "TLTesselator");
+        perThread.SetValue(null, null);
+        try { test(game); }
+        finally { perThread.SetValue(null, null); }
+    }
+
+    /// <summary>
+    /// What some mods do with the shape of a worn item, for example OverhaulLib with the collar of a shirt (30 December 2026): they add the folder and ending to the
+    /// item's own name, not to a copy. The game has made the picture long before that. Here it was only made afterwards, and pressing C crashed the client.
+    /// </summary>
+    static void Rename(AssetLocation shape) => shape.WithPathAppendixOnce(".json").WithPathPrefixOnce("shapes/");
+
+    [Theory]
+    [InlineData("cloth/shirt", "cloth/collar")]
+    [InlineData("cloth/shirt", "cloth/collar.json")]
+    [InlineData("cloth/shirt", "shapes/cloth/collar")]
+    public void An_item_can_be_drawn_after_a_mod_has_changed_the_names_of_its_shapes(string shirt, string collar) => WithShapes(game =>
+    {
+        var shape = new CompositeShape { Base = new AssetLocation(shirt), Overlays = [new CompositeShape { Base = new AssetLocation(collar), offsetX = 3 }] };
+        var item = new Item { Code = new AssetLocation("game:shirt"), ItemId = 2, Shape = shape };
+        Rename(shape.Base);
+        Rename(shape.Overlays[0].Base);
+
+        Assert.NotEmpty(Render(game, new ItemStack(item)).ModelRef.meshrefs);
+
+        Assert.Equal("shapes/cloth/shirt.json", shape.Base.Path); // what the mod made of them is left alone
+        Assert.Equal("shapes/cloth/collar.json", shape.Overlays[0].Base.Path);
+    }, shirt, collar);
+
+    [Fact]
+    public void A_block_can_be_drawn_after_a_mod_has_changed_the_name_of_its_shape() => WithShapes(game =>
+    {
+        var block = new Block { Code = new AssetLocation("game:chest"), BlockId = 2, Shape = new CompositeShape { Base = new AssetLocation("block/chest") } };
+        Rename(block.Shape.Base);
+
+        Assert.NotEmpty(Render(game, new ItemStack(block)).ModelRef.meshrefs);
+    }, "block/chest", "block/other");
+
+    /// <summary>Only the pictures made late need this. Everything else keeps the game's own answer.</summary>
+    [Fact]
+    public void A_shape_somebody_else_draws_is_looked_up_like_in_the_game() => WithShapes(game =>
+    {
+        var shape = new CompositeShape { Base = new AssetLocation("shapes/block/chest.json") };
+
+        Assert.Throws<System.IO.FileNotFoundException>(() => game.TesselatorManager.Tesselator.TesselateShape("block", new AssetLocation("game:chest"), shape, out _, null!));
+    }, "block/chest", "block/other");
 }

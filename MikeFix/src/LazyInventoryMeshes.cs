@@ -42,6 +42,9 @@ internal static class LazyInventoryMeshesPatch
             prefix: Mine(nameof(GetDefaultItemMeshRefPrefix)));
         harmony.Patch(AccessTools.Method(typeof(InventoryItemRenderer), nameof(InventoryItemRenderer.GetItemStackRenderInfo)),
             prefix: Mine(nameof(GetItemStackRenderInfoPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(ShapeTesselator), nameof(ShapeTesselator.TesselateShape),
+            [typeof(string), typeof(AssetLocation), typeof(CompositeShape), typeof(MeshData).MakeByRefType(), typeof(ITexPositionSource), typeof(int), typeof(byte), typeof(byte), typeof(int?), typeof(string[])]),
+            prefix: Mine(nameof(TesselateShapePrefix)));
     }
 
     static HarmonyMethod Mine(string name) => new(typeof(LazyInventoryMeshesPatch), name);
@@ -179,7 +182,11 @@ internal static class LazyInventoryMeshesPatch
 
     static void FillBlock(ShapeTesselatorManager mgr, ClientMain game, Block block, LateMesh mesh)
     {
-        if (!mesh.Filled && !mesh.Disposed) mesh.Fill(game, tesselateBlockForInv(mgr, block));
+        if (mesh.Filled || mesh.Disposed) return;
+        bool before = makingPicture; // a mod may need another picture for this one
+        makingPicture = true;
+        try { mesh.Fill(game, tesselateBlockForInv(mgr, block)); }
+        finally { makingPicture = before; }
     }
 
     static void EnsureItemMesh(ShapeTesselatorManager mgr, ClientMain game, Item item)
@@ -216,15 +223,61 @@ internal static class LazyInventoryMeshesPatch
 
     static void FillItem(ShapeTesselatorManager mgr, ClientMain game, Item item, LateMesh mesh, CompositeShape[] shapes, MultiTextureMeshRef[] others)
     {
-        for (int j = 0; j < others.Length && j < shapes.Length; j++)
+        bool before = makingPicture; // a mod may need another picture for this one
+        makingPicture = true;
+        try
         {
-            if (others[j] is not LateMesh { Filled: false, Disposed: false } other) continue;
-            mgr.Tesselator.TesselateItem(item, shapes[j], out var data);
-            other.Fill(game, data);
+            for (int j = 0; j < others.Length && j < shapes.Length; j++)
+            {
+                if (others[j] is not LateMesh { Filled: false, Disposed: false } other) continue;
+                mgr.Tesselator.TesselateItem(item, shapes[j], out var data);
+                other.Fill(game, data);
+            }
+            if (mesh.Filled || mesh.Disposed) return;
+            mgr.Tesselator.TesselateItem(item, item.Shape, out var modeldata);
+            mesh.Fill(game, modeldata);
         }
-        if (mesh.Filled || mesh.Disposed) return;
-        mgr.Tesselator.TesselateItem(item, item.Shape, out var modeldata);
-        mesh.Fill(game, modeldata);
+        finally { makingPicture = before; }
+    }
+
+    /// <summary>Whether this thread is making a picture the game would have made while loading.</summary>
+    [ThreadStatic] static bool makingPicture;
+
+    /// <summary>
+    /// Shapes are looked up by the name they had while loading. Some mods add the folder and the ending to that name in the block or item itself, for example when a
+    /// shirt is put on. The game no longer needs the name by then, but a picture made later does.
+    /// </summary>
+    static void TesselateShapePrefix(ShapeTesselator __instance, ref CompositeShape compositeShape)
+    {
+        if (makingPicture && compositeShape is { Format: EnumShapeFormat.VintageStory }) compositeShape = WithKnownNames(__instance.shapes, compositeShape);
+    }
+
+    /// <summary>The same shape if all its names are known, otherwise a copy with the names from while loading.</summary>
+    static CompositeShape WithKnownNames(IDictionary<AssetLocation, UnloadableShape> shapes, CompositeShape shape)
+    {
+        if (shapes == null || (IsKnown(shape) && Array.TrueForAll(shape.Overlays ?? [], IsKnown))) return shape;
+        var copy = shape.CloneWithoutAlternates(); // with copies of the overlays
+        copy.Base = KnownName(shapes, copy.Base);
+        foreach (var overlay in copy.Overlays ?? []) overlay.Base = KnownName(shapes, overlay.Base);
+        return copy;
+
+        bool IsKnown(CompositeShape part) => part.Base?.Path == null || shapes.ContainsKey(part.Base);
+    }
+
+    static AssetLocation KnownName(IDictionary<AssetLocation, UnloadableShape> shapes, AssetLocation name)
+    {
+        if (name?.Path == null || shapes.ContainsKey(name)) return name!; // as it is, for the game to report
+        const string folder = "shapes/", ending = ".json";
+        string path = name.Path;
+        string noFolder = path.StartsWith(folder, StringComparison.Ordinal) ? path[folder.Length..] : path;
+        foreach (string candidate in (string[])[WithoutEnding(noFolder), noFolder, WithoutEnding(path)])
+        {
+            var known = new AssetLocation(name.Domain, candidate);
+            if (shapes.ContainsKey(known)) return known;
+        }
+        return name;
+
+        static string WithoutEnding(string p) => p.EndsWith(ending, StringComparison.Ordinal) ? p[..^ending.Length] : p;
     }
 
     static void FillOnMainThread(ClientMain game, Action fill)
