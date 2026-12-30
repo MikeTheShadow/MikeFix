@@ -34,17 +34,25 @@ internal static class StepAside
     }
 
     /// <summary>For mods that rewrite the method, named by the file their code is in.</summary>
-    public static void Note(string setting, MethodBase method, IEnumerable<MethodInfo> transpilers, string where = "") =>
-        Note(setting, method, transpilers.Select(t => t.DeclaringType?.Assembly.GetName().Name ?? "unknown"), where);
+    public static void Note(string setting, MethodBase method, IEnumerable<MethodInfo> transpilers, string where = "")
+    {
+        var files = transpilers.Select(t => t.DeclaringType?.Assembly.GetName().Name ?? "unknown").ToArray();
+        foreach (var file in files) OtherMods.Keep(setting, KnownCode.Name(method), file, file, OtherMods.Answer.InTheWay);
+        Note(setting, method, files, where);
+    }
 
     /// <summary>For a method that any mod has patched, looked at once, as some checks run for every block. A mod that only looks through the code and leaves it as it is, is left out if there are others.</summary>
-    public static void NotePatched(string setting, MethodBase method, string where = "")
+    /// <param name="only">If not all that have patched it matter.</param>
+    public static void NotePatched(string setting, MethodBase method, string where = "", string[]? only = null)
     {
-        if (patched.ContainsKey((setting, method)) || !Wanted(setting) || Harmony.GetPatchInfo(method) is not { } info || !patched.TryAdd((setting, method), true)) return;
+        if (!MF.Config.CompatCommand && !Wanted(setting)) return; // nobody asks
+        if (patched.ContainsKey((setting, method)) || Harmony.GetPatchInfo(method) is not { } info || !patched.TryAdd((setting, method), true)) return;
         var rewriting = new Rewriters(method).Now;
         var changing = info.Prefixes.Concat(info.Postfixes).Concat(info.Finalizers).Concat(info.Transpilers.Where(p => rewriting.Contains(p.PatchMethod)))
-            .Select(p => p.owner).Where(GameCode.IsOther).ToArray();
-        Note(setting, method, changing.Length > 0 ? changing : GameCode.OtherOwners([method]), where);
+            .Select(p => p.owner).Where(o => GameCode.IsOther(o) && only?.Contains(o) != false).ToArray();
+        if (changing.Length == 0) changing = only ?? GameCode.OtherOwners([method]);
+        foreach (var owner in changing) OtherMods.Keep(setting, KnownCode.Name(method), owner, OtherMods.FileOf(info, owner), OtherMods.Answer.InTheWay);
+        Note(setting, method, changing, where);
     }
 
     /// <summary>For code of the game that the feature wasn't written for.</summary>
@@ -52,6 +60,15 @@ internal static class StepAside
     {
         if (Wanted(setting)) Add($"{setting} steps aside, because this version of the game has other code in {KnownCode.Name(method)}. The game does that part alone, which can be slower");
     }
+
+    /// <summary>For the opposite: a feature that stays on although another mod is there.</summary>
+    public static void Say(string setting, string line)
+    {
+        if (Wanted(setting)) Add(line);
+    }
+
+    /// <summary>What was found in the world before doesn't count in this one. Nothing is written twice.</summary>
+    public static void WorldStarts() => patched.Clear();
 
     static void Add(string line)
     {

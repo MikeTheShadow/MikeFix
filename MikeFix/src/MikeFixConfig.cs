@@ -98,6 +98,7 @@ public class MikeFixConfig
     /// every stack in the game. The handbook is empty until this is done.
     /// </summary>
     [Group(Group.SavesCpuCostsMemory)]
+    [Ignorable("The handbook could show wrong ingredients.")]
     public bool SpeedUpHandbookRecipes = true;
 
     /// <summary>
@@ -112,6 +113,7 @@ public class MikeFixConfig
     /// opening a handbook page doesn't have to go through all of them.
     /// </summary>
     [Group(Group.SavesCpuCostsMemory)]
+    [Ignorable("Pages of the handbook could miss entries.")]
     public bool NarrowHandbookPages = true;
 
     /// <summary>Use O(1) and prefix-indexed lookups in BlockList.Search and GameMain.SearchItems.</summary>
@@ -123,6 +125,7 @@ public class MikeFixConfig
     /// for it, about three times a second while an unfinished boat is in view.
     /// </summary>
     [Group(Group.SavesCpuCostsMemory)]
+    [Ignorable("The help for building in stages could show the wrong materials.")]
     public bool RememberBuildingHelp = true;
 
     /// <summary>While generating new land, work out the ore veins of a column once instead of again for each of the 48 columns around it, and the noise of their outline once instead of for every vein. The land stays the same.</summary>
@@ -364,6 +367,7 @@ public class MikeFixConfig
     /// afterwards, and show an item's page right away while its recipes and other sections are still added.
     /// </summary>
     [Group(Group.LessWork)]
+    [Ignorable("Pages of the handbook could show mistakes or crash the game.")]
     public bool LoadHandbookLazily = true;
 
     /// <summary>
@@ -423,6 +427,7 @@ public class MikeFixConfig
 
     /// <summary>When something is put into the crafting grid, don't compare each recipe that uses it with all others found so far.</summary>
     [Group(Group.LessWork)]
+    [Ignorable("Crafting could offer a wrong recipe, or none.", BothSides = true)]
     public bool SpeedUpCrafting = true;
 
     /// <summary>Only ask the recipes that use the rarest item in the crafting grid, instead of all that use any of them. Needs SpeedUpCrafting.</summary>
@@ -459,11 +464,36 @@ public class MikeFixConfig
     public bool PreventBrokenPageCrash = true;
 
     /// <summary>
+    /// For the search in the creative inventory, the game reads the descriptions of all items on another thread while mods are still loading. If a mod fills a list
+    /// at that moment that its descriptions use, the game can crash, as seen with TraitRestrictions 1.2.0. Begin with it when all mods are done.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool PrepareCreativeSearchLater = true;
+
+    /// <summary>
     /// Where another mod changes the code that a feature speeds up, most features leave that part to the game, so that the other mod works. Write
     /// that in the log, once per start of the game, with the setting, the mod and the method: it can explain why something is still slow.
     /// </summary>
     [Group(Group.Fixes)]
     public bool LogWhenSteppingAside = true;
+
+    /// <summary>
+    /// Some mods' changes were read and don't get in the way of the feature that speeds up the same code. Then both are used. This goes by the code itself: once an
+    /// update of such a mod changes it, the feature makes way again. Off: features make way for every mod, checked or not.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool AcceptCheckedMods = true;
+
+    /// <summary>
+    /// Mods that features don't make way for, although nobody has checked whether both work together: "modid", or "modid:Setting" for a single feature. Only
+    /// counts for crafting, the handbook and the help for building. The command "mikefix compat" lists the mods and adds them here. Read when a world is joined.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public string[] IgnorePatchesFrom = [];
+
+    /// <summary>The commands "/mikefix compat" on the server and ".mikefix compat" on the client.</summary>
+    [Group(Group.Fixes)]
+    public bool CompatCommand = true;
 
     /// <summary>
     /// When the window is closed in a singleplayer world, the game doesn't wait until the world is saved. Keep the
@@ -557,18 +587,38 @@ public static class ConfigStore
         var config = before == null ? new MikeFixConfig() : Parse(before, out withoutGroups);
         var now = Format(config);
         if (now == before) return config;
-        try
-        {
-            // Older builds only understand settings without groups, so keep a file they can read.
-            if (withoutGroups && !File.Exists(path + ".old")) File.Copy(path, path + ".old");
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            // In one step, so that a crash or a full disk can't leave half a file.
-            File.WriteAllText(path + ".new", now);
-            File.Move(path + ".new", path, overwrite: true);
-        }
+        try { Write(path, now, withoutGroups); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { notWritten?.Invoke(e); }
         return config;
     }
+
+    static void Write(string path, string text, bool withoutGroups)
+    {
+        // Older builds only understand settings without groups, so keep a file they can read.
+        if (withoutGroups && !File.Exists(path + ".old")) File.Copy(path, path + ".old");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        // In one step, so that a crash or a full disk can't leave half a file.
+        File.WriteAllText(path + ".new", text);
+        File.Move(path + ".new", path, overwrite: true);
+    }
+
+    /// <summary>What the file says now, which may differ from the settings in use. The defaults if there is none.</summary>
+    public static MikeFixConfig Read(string path) => File.Exists(path) ? Parse(File.ReadAllText(path), out _) : new();
+
+    /// <summary>Changes the file, not the settings in use. Whatever else was edited in it since the start stays.</summary>
+    /// <exception cref="Exception">The file can't be read or written. It is left as it is.</exception>
+    public static void Change(string path, Action<MikeFixConfig> change)
+    {
+        lock (changing) // in singleplayer, client and server have the command
+        {
+            bool withoutGroups = false;
+            var config = File.Exists(path) ? Parse(File.ReadAllText(path), out withoutGroups) : new();
+            change(config);
+            Write(path, Format(config), withoutGroups);
+        }
+    }
+
+    static readonly object changing = new();
 
     /// <summary>A setting counts in whichever group it stands. One outside of any, as all were before there were groups, goes first.</summary>
     public static MikeFixConfig Parse(string text, out bool withoutGroups)

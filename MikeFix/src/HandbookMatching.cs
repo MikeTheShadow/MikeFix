@@ -51,7 +51,7 @@ internal sealed class StackIndex
                 continue;
             }
             var type = collectible.GetType();
-            if (!sameIdOnly.TryGetValue(type, out bool simple)) sameIdOnly[type] = simple = ComparesIdFirst(type);
+            if (!sameIdOnly.TryGetValue(type, out bool simple)) sameIdOnly[type] = simple = ComparesIdFirst(type, nameof(MikeFixConfig.SpeedUpHandbookRecipes));
             if (!simple) alwaysCheck.Add(i);
 
             // Comparing a container has a side effect: it unpacks contents given as "ucontents". The full
@@ -93,14 +93,15 @@ internal sealed class StackIndex
         byCollectible.Where(c => c.Collectible.WildCardMatch(wildcard)).SelectMany(c => c.Positions).ToArray();
 
     /// <summary>True if this type compares stacks with game code known to require the same block or item.</summary>
-    internal static bool ComparesIdFirst(Type type)
+    /// <param name="setting">The feature that asks.</param>
+    internal static bool ComparesIdFirst(Type type, string setting)
     {
         for (var t = type; t != null; t = t.BaseType)
         {
             var own = t.GetMethod(nameof(CollectibleObject.Equals), BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly,
                 [typeof(ItemStack), typeof(ItemStack), typeof(string[])]);
             if (own == null) continue;
-            if (HandbookPatch.IsPatched(nameof(MikeFixConfig.SpeedUpHandbookRecipes), own)) return false;
+            if (HandbookPatch.IsPatched(setting, own)) return false;
             if (t == typeof(CollectibleObject)) return true;
             if (t != typeof(BlockContainer) && t != typeof(BlockMicroBlock)) return false;
         }
@@ -216,7 +217,7 @@ internal static class HandbookPatch
             if (!ownRules.TryGetValue(type, out bool own))
             {
                 var equals = type.GetMethod(nameof(CollectibleObject.Equals), [typeof(ItemStack), typeof(ItemStack), typeof(string[])]);
-                ownRules[type] = own = equals?.DeclaringType != typeof(CollectibleObject);
+                ownRules[type] = own = equals?.DeclaringType != typeof(CollectibleObject) || HandbookPatch.IsPatched(nameof(MikeFixConfig.SpeedUpHandbookRecipes), equals);
             }
             return own;
         }).ToArray();
@@ -226,7 +227,9 @@ internal static class HandbookPatch
     public static bool IsPatched(string setting, MethodBase method)
     {
         if (Harmony.GetPatchInfo(method) is not { } p || p.Prefixes.Count + p.Postfixes.Count + p.Transpilers.Count + p.Finalizers.Count == 0) return false;
-        StepAside.NotePatched(setting, method);
+        var inTheWay = OtherMods.InTheWay(setting, method);
+        if (inTheWay.Length == 0) return p.Owners.Any(o => !GameCode.IsOther(o));
+        StepAside.NotePatched(setting, method, only: inTheWay);
         return true;
     }
 
@@ -234,11 +237,12 @@ internal static class HandbookPatch
     /// True if a mod other than A Culinary Artillery changes how ingredients match. Its version only
     /// ignores a few more attributes, so the index still holds.
     /// </summary>
-    public static bool MatchingRulesChanged() => Harmony.GetPatchInfo(getMatchingStack) is { } p
-        && p.Prefixes.Concat(p.Postfixes).Concat(p.Transpilers).Concat(p.Finalizers)
-            .Any(x => x.PatchMethod.DeclaringType?.Assembly.GetName().Name != "ACulinaryArtillery");
+    public static bool MatchingRulesChanged() => MatchingRulesChangedBy() is { Length: > 0 };
 
-    public static void NoteMatchingRules() => StepAside.NotePatched(nameof(MikeFixConfig.SpeedUpHandbookRecipes), getMatchingStack);
+    static string[] MatchingRulesChangedBy() => OtherMods.InTheWay(nameof(MikeFixConfig.SpeedUpHandbookRecipes), getMatchingStack,
+        harmless: patch => patch.DeclaringType?.Assembly.GetName().Name == "ACulinaryArtillery");
+
+    public static void NoteMatchingRules() => StepAside.NotePatched(nameof(MikeFixConfig.SpeedUpHandbookRecipes), getMatchingStack, only: MatchingRulesChangedBy());
 
     static bool VanillaPrefix(CookingRecipe recipe, ICoreClientAPI ___capi) => !TryCache(___capi, recipe, out _);
 
