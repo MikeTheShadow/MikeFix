@@ -210,6 +210,13 @@ public class MikeFixConfig
     [Group(Group.UsesMoreCores)]
     public bool SpeedUpRockStrata = true;
 
+    /// <summary>
+    /// While generating new land, put soil, sand, lake beds and tall grass on it with less work: the noise for that is worked out on several cores, and nothing is worked out that isn't used. The land
+    /// stays the same, also with Terra Prety 7.11.1. With another version of it, the game does this alone.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpBlockLayers = true;
+
     /// <summary>Pack the map regions for the save file on all cores. The server stands still for that in every autosave.</summary>
     [Group(Group.UsesMoreCores)]
     public bool PackRegionsOnAllCores = true;

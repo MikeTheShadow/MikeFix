@@ -124,7 +124,7 @@ internal sealed class TerrainShape
         AccessTools.MethodDelegate<System.Func<GenTerra, IMapChunk, int, int, LerpedWeightedIndex2DMap>>(AccessTools.Method(typeof(GenTerra), "GetOrLoadLerpedLandformMap"));
 
     /// <summary>The values of a map of the region at the four corners of a chunk.</summary>
-    readonly record struct Corners(int UpLeft, int UpRight, int BotLeft, int BotRight)
+    internal readonly record struct Corners(int UpLeft, int UpRight, int BotLeft, int BotRight)
     {
         public static Corners Of(IntDataMap2D map, int inX, int inZ, int regionChunks)
         {

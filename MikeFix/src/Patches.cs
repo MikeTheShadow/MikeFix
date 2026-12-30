@@ -71,6 +71,7 @@ internal static class Patches
         ("Terra Prety map layers", (harmony, log) => TerraPretyMapsPatch.Apply(harmony, log)),
         ("map region noise", (harmony, log) => MapRegionNoisePatch.Apply(harmony)),
         ("rock strata", (harmony, log) => RockStrataPatch.Apply(harmony)),
+        ("block layers", (harmony, log) => BlockLayersPatch.Apply(harmony)),
         (StructurePacking.Name, (harmony, log) => StructurePacking.Apply(harmony)),
         ("sent chunks", (harmony, log) => SentChunksPatch.Apply(harmony)),
         ("inventory grids", (harmony, log) => SlotGridPatch.Apply(harmony)),
