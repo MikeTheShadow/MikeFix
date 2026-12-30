@@ -50,6 +50,7 @@ System.Void Vintagestory.Client.ClientProgram::OnExit(System.Runtime.InteropServ
 System.Void Vintagestory.Client.GuiScreenConnectingToServer::updateScreenUI() = D77DA3E203B0FBEA
 System.Void Vintagestory.Client.NoObf.ChunkTesselator::BuildExtendedChunkData(Vintagestory.Client.NoObf.ClientChunk curChunk, System.Int32 chunkX, System.Int32 chunkY, System.Int32 chunkZ, System.Boolean atMapEdge, System.Boolean skipChunkCenter) = 32445CC4DE17E6C1
 System.Void Vintagestory.Client.NoObf.ClientEventManager::TriggerRenderStage(Vintagestory.API.Client.EnumRenderStage stage, System.Single dt) = 5E1D3E61B9C14197
+System.Void Vintagestory.Client.NoObf.ClientMain::EnqueueGameLaunchTask(System.Action action, System.String code) = 5FB2C3F14FDDF497
 System.Void Vintagestory.Client.NoObf.ClientMain::ExecuteMainThreadTasks(System.Single deltaTime) = 78C14E0D2C0E927D
 System.Void Vintagestory.Client.NoObf.ClientSystemStartup::HandleServerAssets_Step11() = 0CBE3A64923EB12F
 System.Void Vintagestory.Client.NoObf.ClientWorldMap::SetChunkDirty(System.Int64 index3d, System.Boolean priority, System.Boolean relight, System.Boolean edgeOnly) = 3F034FECE6E7BC46

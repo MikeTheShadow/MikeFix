@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Text;
+using System.Threading;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using Vintagestory.API.Common;
@@ -281,20 +282,74 @@ internal static class JsonPatchPatch
     }
 }
 
-/// <summary>The client does one loading step per drawn frame, however short, and then waits for the screen.</summary>
+/// <summary>
+/// The client does one loading step per drawn frame, however short, and then waits for the screen. Other threads add steps to the same list, which isn't
+/// made for that: taking many at a time without a lock lost steps or crashed the client. So both sides take turns here.
+/// </summary>
 internal static class LaunchTasksPatch
 {
     const int BudgetMs = 40;
 
-    public static void Apply(Harmony harmony) =>
-        harmony.Patch(AccessTools.Method(typeof(ClientMain), nameof(ClientMain.ExecuteMainThreadTasks)), prefix: new HarmonyMethod(typeof(LaunchTasksPatch), nameof(Prefix)));
+    public static void Apply(Harmony harmony)
+    {
+        harmony.Patch(AccessTools.Method(typeof(ClientMain), nameof(ClientMain.EnqueueGameLaunchTask)),
+            prefix: new HarmonyMethod(typeof(LaunchTasksPatch), nameof(Adding)), finalizer: new HarmonyMethod(typeof(LaunchTasksPatch), nameof(Added)));
+        harmony.Patch(AccessTools.Method(typeof(ClientMain), nameof(ClientMain.ExecuteMainThreadTasks)),
+            prefix: new HarmonyMethod(typeof(LaunchTasksPatch), nameof(Prefix)), transpiler: new HarmonyMethod(typeof(LaunchTasksPatch), nameof(TakeWithLock)));
+    }
+
+    static void Adding(ClientMain __instance, out object? __state)
+    {
+        __state = null;
+        if (!MF.Config.SpeedUpLaunchTasks || __instance.GameLaunchTasks is not { } tasks) return;
+        Monitor.Enter(tasks);
+        __state = tasks;
+    }
+
+    static void Added(object? __state)
+    {
+        if (__state != null) Monitor.Exit(__state);
+    }
 
     static void Prefix(ClientMain __instance)
     {
         if (!MF.Config.SpeedUpLaunchTasks) return;
         var tasks = __instance.GameLaunchTasks;
         long started = Stopwatch.GetTimestamp();
-        while (tasks.Count > 0 && !__instance.disposed && Stopwatch.GetElapsedTime(started).TotalMilliseconds < BudgetMs) tasks.Dequeue().Action();
+        Action? last = null;
+        while (!__instance.disposed && Stopwatch.GetElapsedTime(started).TotalMilliseconds < BudgetMs)
+        {
+            lock (tasks)
+            {
+                // A step that has put itself back waits for another thread: once per frame is enough.
+                if (!tasks.TryPeek(out var next) || next.Action.Equals(last)) return;
+                last = tasks.Dequeue().Action;
+            }
+            last(); // without the lock: a step may wait for a thread that wants to add one
+        }
+    }
+
+    /// <summary>The game's own step, after ours.</summary>
+    static ClientTask Take(Queue<ClientTask> tasks)
+    {
+        if (!MF.Config.SpeedUpLaunchTasks) return tasks.Dequeue();
+        lock (tasks) return tasks.Dequeue();
+    }
+
+    static IEnumerable<CodeInstruction> TakeWithLock(IEnumerable<CodeInstruction> instructions)
+    {
+        var list = AccessTools.Field(typeof(ClientMain), nameof(ClientMain.GameLaunchTasks));
+        var dequeue = AccessTools.Method(typeof(Queue<ClientTask>), nameof(Queue<ClientTask>.Dequeue));
+        var code = instructions.ToList();
+        int replaced = 0;
+        for (int i = 1; i < code.Count; i++)
+        {
+            if (!code[i].Calls(dequeue) || !code[i - 1].LoadsField(list)) continue;
+            (code[i].opcode, code[i].operand) = (OpCodes.Call, AccessTools.Method(typeof(LaunchTasksPatch), nameof(Take)));
+            replaced++;
+        }
+        if (replaced != 1) throw new InvalidOperationException($"unexpected ExecuteMainThreadTasks: {replaced} places take a loading step");
+        return code;
     }
 }
 
