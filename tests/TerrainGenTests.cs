@@ -181,7 +181,8 @@ public sealed class TerrainGenTests : IDisposable
         Assert.Equal(map.YMax, ourMap.YMax);
     }
 
-    static void Same(ChunkDataLayer? game, ChunkDataLayer? ours, string where)
+    /// <summary>Sets a block in both at the end.</summary>
+    internal static void Same(ChunkDataLayer? game, ChunkDataLayer? ours, string where)
     {
         Assert.True(game == null == (ours == null), $"{where}: {(game == null ? "only we" : "only the game")} made some");
         if (game == null || ours == null) return;

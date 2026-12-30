@@ -69,6 +69,8 @@ internal static class Patches
         ("light of new land", (harmony, log) => NewLandLightPatch.Apply(harmony)),
         ("terrain generation", (harmony, log) => TerrainGenPatch.Apply(harmony)),
         ("Terra Prety map layers", (harmony, log) => TerraPretyMapsPatch.Apply(harmony, log)),
+        ("map region noise", (harmony, log) => MapRegionNoisePatch.Apply(harmony)),
+        ("rock strata", (harmony, log) => RockStrataPatch.Apply(harmony)),
         (StructurePacking.Name, (harmony, log) => StructurePacking.Apply(harmony)),
         ("sent chunks", (harmony, log) => SentChunksPatch.Apply(harmony)),
         ("inventory grids", (harmony, log) => SlotGridPatch.Apply(harmony)),

@@ -63,6 +63,9 @@ internal static class TerrainGenPatch
 
     internal static IEnumerable<MethodBase> Named(Type type, params string[] names) => names.Select(n => (MethodBase)AccessTools.Method(type, n) ?? throw new MissingMethodException(type.Name, n));
 
+    /// <summary>For a method of which there are several with the same name.</summary>
+    internal static MethodBase Overload(Type type, string name, params Type[] parameters) => (MethodBase)AccessTools.Method(type, name, parameters) ?? throw new MissingMethodException(type.Name, name);
+
     public static void Apply(Harmony harmony) => harmony.Patch(generate, prefix: new HarmonyMethod(typeof(TerrainGenPatch), nameof(Before)));
 
     static bool IsKnown(MethodBase method, string owner) => owner == TerraPrety && (method == generate || method == generateColumn) && IsVerifiedTerraPrety();

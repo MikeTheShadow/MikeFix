@@ -244,6 +244,30 @@ internal static class PackedLayer
     public static ChunkDataLayer Write(ChunkDataPool pool, ReadOnlySpan<byte> numbers, List<int> palette)
     {
         int bits = 32 - BitOperations.LeadingZeroCount((uint)(palette.Count - 1));
+        var planes = Pack(pool, numbers, bits);
+        var layer = new ChunkDataLayer(pool);
+        var values = new int[1 << bits];
+        palette.CopyTo(values);
+        Fill(layer, planes, bits, values, palette.Count);
+        return layer;
+    }
+
+    /// <summary>The same for blocks.</summary>
+    /// <param name="minBits">The game never goes back to fewer bits, so a layer that takes the place of another has to have at least as many.</param>
+    internal static BlockChunkDataLayer WriteBlocks(ChunkDataPool pool, ReadOnlySpan<byte> numbers, ReadOnlySpan<int> palette, int minBits = 1)
+    {
+        int bits = Math.Max(minBits, 32 - BitOperations.LeadingZeroCount((uint)Math.Max(1, palette.Length - 1)));
+        var planes = Pack(pool, numbers, bits);
+        var layer = new BlockChunkDataLayer(pool);
+        var values = new int[1 << bits];
+        palette.CopyTo(values);
+        Fill(layer, planes, bits, values, palette.Length);
+        return layer;
+    }
+
+    /// <summary>Room for 15 planes, as the game expects, with the numbers in the first ones.</summary>
+    static int[][] Pack(ChunkDataPool pool, ReadOnlySpan<byte> numbers, int bits)
+    {
         var planes = new int[15][];
         for (int b = 0; b < bits; b++) planes[b] = newPlane(pool);
         for (int word = 0; word < Words; word++)
@@ -260,11 +284,7 @@ internal static class PackedLayer
                 planes[b][word] = (int)(Gather(cells[0] >> b) | Gather(cells[1] >> b) << 8 | Gather(cells[2] >> b) << 16 | Gather(cells[3] >> b) << 24);
             }
         }
-        var layer = new ChunkDataLayer(pool);
-        var values = new int[1 << bits];
-        palette.CopyTo(values);
-        Fill(layer, planes, bits, values, palette.Count);
-        return layer;
+        return planes;
     }
 
     /// <summary>Gives a new layer its contents.</summary>

@@ -197,6 +197,19 @@ public class MikeFixConfig
     [Group(Group.UsesMoreCores)]
     public bool SpeedUpTerraPretyMaps = true;
 
+    /// <summary>
+    /// While generating new land, work out the maps of ores and rock layers that the game makes for each new region on several cores, and the larger ones of its other noise maps, too.
+    /// The maps stay the same.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpMapRegionNoise = true;
+
+    /// <summary>
+    /// While generating new land, work out on several cores which kind of rock lies how deep, and change the blocks of a chunk all at once instead of one by one. The land stays the same.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpRockStrata = true;
+
     /// <summary>Pack the map regions for the save file on all cores. The server stands still for that in every autosave.</summary>
     [Group(Group.UsesMoreCores)]
     public bool PackRegionsOnAllCores = true;
