@@ -50,11 +50,17 @@ internal static class BlockLayersPatch
 
     static bool IsKnown(MethodBase method, string owner) => owner == TerraPrety && method == generate && IsVerifiedTerraPrety();
 
+    static readonly AccessTools.FieldRef<Patch, string> patchModuleOf = AccessTools.FieldRefAccess<Patch, string>("moduleGUID");
+    static readonly AccessTools.FieldRef<Patch, int> patchTokenOf = AccessTools.FieldRefAccess<Patch, int>("methodToken");
+
     /// <summary>Whether Terra Prety has done nothing to this step but rewrite it once, with code that we know: it takes away that the bottom of the sea is raised where it is dry.</summary>
     static bool IsVerifiedTerraPrety()
     {
         if (Harmony.GetPatchInfo(generate) is not { } info || info.Prefixes.Concat(info.Postfixes).Concat(info.Finalizers).Any(p => p.owner == TerraPrety)) return false;
-        return info.Transpilers.Where(p => p.owner == TerraPrety).Select(p => p.PatchMethod).ToArray() is [var by] && KnownCode.IsSame(by, "43CD4CC727889667");
+        if (info.Transpilers.Where(p => p.owner == TerraPrety).ToArray() is not [var patch]) return false;
+        // Comparing the module and token directly avoids Harmony's PatchMethod lookup, which scans all assemblies with Parallel.ForEach.
+        if (AccessTools.TypeByName("TerraPrety.Patch") is not { } type || AccessTools.DeclaredMethod(type, "DisableSeaLevelRiseTranspiler") is not { } expected) return false;
+        return patchModuleOf(patch) == expected.Module.ModuleVersionId.ToString() && patchTokenOf(patch) == expected.MetadataToken && KnownCode.IsSame(expected, "43CD4CC727889667");
     }
 
     /// <summary>Settled when a world first needs it, together with the question whether other mods are in the way.</summary>
