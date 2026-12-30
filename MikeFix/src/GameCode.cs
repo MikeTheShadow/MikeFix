@@ -17,7 +17,8 @@ namespace MikeFix;
 /// feature was written for (<see cref="KnownCode"/>). Asked when the methods are first needed,
 /// because mods may patch until then.
 /// </summary>
-internal sealed class GameCode(string what, Func<MethodBase[]> methods)
+/// <param name="allow">Whether the feature knows what the mod with this id has made of the method, and does the same. Without it, no mod may have patched any.</param>
+internal sealed class GameCode(string what, Func<MethodBase[]> methods, System.Func<MethodBase, string, bool>? allow = null)
 {
     readonly ConditionalWeakTable<ICoreAPI, StrongBox<bool>> answers = new();
 
@@ -25,16 +26,15 @@ internal sealed class GameCode(string what, Func<MethodBase[]> methods)
 
     public bool IsUnchanged(ICoreAPI world) => answers.GetValue(world, _ =>
     {
-        var others = OtherOwners(methods());
+        var others = OtherOwners(methods(), allow);
         if (others.Length > 0) world.Logger.Notification("[MikeFix] {0} by the game alone, because another mod changes that: {1}", what, string.Join(", ", others));
         var unknown = methods().Where(m => !KnownCode.Knows(m)).Select(KnownCode.Name).ToArray();
         if (unknown.Length > 0) world.Logger.Notification("[MikeFix] {0} by the game alone, because this version of it has other code in {1}", what, string.Join(", ", unknown));
         return new StrongBox<bool>(others.Length == 0 && unknown.Length == 0);
     }).Value;
 
-    internal static string[] OtherOwners(MethodBase[] methods) =>
-        [.. methods.SelectMany(m => Harmony.GetPatchInfo(m)?.Owners ?? Enumerable.Empty<string>())
-            .Where(IsOther).Distinct()];
+    internal static string[] OtherOwners(MethodBase[] methods, System.Func<MethodBase, string, bool>? allow = null) =>
+        [.. methods.SelectMany(m => (Harmony.GetPatchInfo(m)?.Owners ?? Enumerable.Empty<string>()).Where(o => IsOther(o) && allow?.Invoke(m, o) != true)).Distinct()];
 
     internal static bool IsOther(string owner) => !owner.StartsWith("mikefix", StringComparison.OrdinalIgnoreCase);
 }

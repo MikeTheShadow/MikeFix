@@ -261,14 +261,26 @@ internal static class PackedLayer
             }
         }
         var layer = new ChunkDataLayer(pool);
-        planesOf(layer) = planes;
-        layer.palette = new int[1 << bits];
-        palette.CopyTo(layer.palette);
-        layer.paletteCount = palette.Count;
-        layer.Get = reader(layer, bits); // also sets the short cuts to the first planes
-        bitsOf(layer) = bits;
+        var values = new int[1 << bits];
+        palette.CopyTo(values);
+        Fill(layer, planes, bits, values, palette.Count);
         return layer;
     }
+
+    /// <summary>Gives a new layer its contents.</summary>
+    /// <param name="planes">Room for 15, as the game expects, of which the first ones are used.</param>
+    /// <param name="palette">As long as there are numbers with so many bits.</param>
+    public static void Fill(ChunkDataLayer layer, int[][] planes, int bits, int[] palette, int count)
+    {
+        planesOf(layer) = planes;
+        layer.palette = palette;
+        layer.paletteCount = count;
+        layer.Get = reader(layer, bits); // also sets the short cuts to the first planes
+        bitsOf(layer) = bits;
+    }
+
+    /// <summary>Room for one bit of each block. Whatever was in it before is still there.</summary>
+    public static int[] NewPlane(ChunkDataPool pool) => newPlane(pool);
 
     public static ChunkDataPool Pool(ChunkDataLayer layer) => poolOf(layer);
 

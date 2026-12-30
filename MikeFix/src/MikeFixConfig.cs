@@ -183,6 +183,13 @@ public class MikeFixConfig
     [Group(Group.UsesMoreCores)]
     public bool PrepareChunkMeshesInParallel = true;
 
+    /// <summary>
+    /// While generating new land, work out where there is rock, air and water on several cores, looking only at the landforms near a column, and write
+    /// the blocks all at once instead of one by one. The land stays the same, also with Terra Prety 7.11.1. With another version of it, the game does this alone.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpTerrainGeneration = true;
+
     /// <summary>Pack the map regions for the save file on all cores. The server stands still for that in every autosave.</summary>
     [Group(Group.UsesMoreCores)]
     public bool PackRegionsOnAllCores = true;
