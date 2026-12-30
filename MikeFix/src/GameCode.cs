@@ -77,7 +77,7 @@ internal sealed class GameMethod(string setting, params MethodBase[] methods)
 /// Other mods that rewrite a method in which one of our features hands out less than the game does. What they added may need the rest. Mods that only go through
 /// the method and leave it as it is don't count. Asked again every second, as mods may patch at any time.
 /// </summary>
-internal sealed class Rewriters(MethodBase method)
+internal sealed class Rewriters(MethodBase method, System.Func<MethodInfo, bool>? harmless = null)
 {
     static readonly ConcurrentDictionary<(MethodInfo Transpiler, MethodBase Method), bool> answers = new();
     long askAgain = long.MinValue;
@@ -104,9 +104,15 @@ internal sealed class Rewriters(MethodBase method)
     public bool Any(string setting)
     {
         var now = Now;
-        if (now.Length > 0) now = [.. now.Where(t => !OtherMods.IsIgnored(setting, method, t))];
+        if (now.Length > 0) now = [.. now.Where(t => !IsHarmless(t) && !OtherMods.IsIgnored(setting, method, t))];
         if (now.Length > 0) StepAside.Note(setting, method, now);
         return now.Length > 0;
+    }
+
+    bool IsHarmless(MethodInfo transpiler)
+    {
+        try { return harmless?.Invoke(transpiler) == true; }
+        catch (Exception) { return false; } // can't tell
     }
 
     static bool Changes(MethodInfo transpiler, MethodBase method)

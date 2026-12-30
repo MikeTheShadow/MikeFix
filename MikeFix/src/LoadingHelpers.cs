@@ -222,8 +222,21 @@ internal static class JsonPatchPatch
     static readonly MethodInfo listAssetLocGetEnumerator =
         AccessTools.Method(typeof(List<AssetLocation>), nameof(List<AssetLocation>.GetEnumerator));
 
-    /// <summary>A mod that does more with each file in the last loop has to get them all.</summary>
-    static bool IsRewritten => new Rewriters(AccessTools.Method(typeof(ModJsonPatchLoader), nameof(ModJsonPatchLoader.ApplyPatches))).Any(nameof(MikeFixConfig.SpeedUpJsonPatches)); // anew for server and client
+    static readonly MethodInfo applyPatches = AccessTools.Method(typeof(ModJsonPatchLoader), nameof(ModJsonPatchLoader.ApplyPatches));
+
+    /// <summary>A mod that does more with each file in the last loop has to get them all. What it changes before that has already happened when the loop begins.</summary>
+    static bool IsRewritten => new Rewriters(applyPatches, LeavesLastLoop).Any(nameof(MikeFixConfig.SpeedUpJsonPatches)); // anew for server and client
+
+    /// <summary>Whether a mod's version of the method is the game's from the last loop to the end. OverhaulLib, for example, only looks for patches in more places.</summary>
+    internal static bool LeavesLastLoop(MethodInfo transpiler)
+    {
+        var (before, after) = Rewriters.BeforeAndAfter(transpiler, applyPatches);
+        int from = before.FindIndex(IsLoop), theirs = after.FindIndex(IsLoop);
+        return from >= 0 && theirs >= 0 && before.FindLastIndex(IsLoop) == from && after.FindLastIndex(IsLoop) == theirs
+            && before.Count - from == after.Count - theirs && before.Skip(from).Zip(after.Skip(theirs)).All(pair => SafeToCreate.Same(pair.First, pair.Second));
+
+        static bool IsLoop(CodeInstruction i) => Equals(i.operand, listAssetLocGetEnumerator);
+    }
 
     static List<AssetLocation>.Enumerator SerializeInParallelAndSkip(List<AssetLocation> filesToSave, ModJsonPatchLoader loader)
     {
