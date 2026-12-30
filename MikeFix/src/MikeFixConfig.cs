@@ -190,6 +190,13 @@ public class MikeFixConfig
     [Group(Group.UsesMoreCores)]
     public bool SpeedUpTerrainGeneration = true;
 
+    /// <summary>
+    /// With Terra Prety 7.11.1: work out its maps of oceans, landforms and coasts on several cores, and each value once instead of up to a dozen times. The maps stay the same.
+    /// Also keeps only the last 256 coast maps in memory; the mod keeps all of them. With another version of it, the mod does this alone.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool SpeedUpTerraPretyMaps = true;
+
     /// <summary>Pack the map regions for the save file on all cores. The server stands still for that in every autosave.</summary>
     [Group(Group.UsesMoreCores)]
     public bool PackRegionsOnAllCores = true;

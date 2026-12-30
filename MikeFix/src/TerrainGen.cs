@@ -42,20 +42,26 @@ internal static class TerrainGenPatch
         generateColumn,
         .. Named(typeof(GenTerra), "GetOrLoadLerpedLandformMap", "GetInterpolatedOctaves", "StartSampleDisplacedYThreshold", "ContinueSampleDisplacedYThreshold",
             "ComputeOceanAndUpheavalDistY", "ComputeGeoUpheavalTaper", "NewDistortionNoise", "ApplyIsotropicDistortionThreshold"),
+        .. NoiseAndWeights,
+        .. Named(typeof(ChunkData), nameof(ChunkData.SetBlockBulk), nameof(ChunkData.SetFluid), "set_Item"),
+        .. Named(typeof(ChunkDataLayer), nameof(ChunkDataLayer.Set), nameof(ChunkDataLayer.SetBulk), "NewDataBitsWithFirstValue", "MakeSpaceInPalette"),
+    ], IsKnown);
+
+    /// <summary>What the noise of a column and the mixture of landforms at a place are worked out with in the game.</summary>
+    internal static MethodBase[] NoiseAndWeights =>
+    [
         .. Named(typeof(LerpedWeightedIndex2DMap), nameof(LerpedWeightedIndex2DMap.WeightsAt), "HalfBiLerp"),
         AccessTools.Constructor(typeof(NewNormalizedSimplexFractalNoise.ColumnNoise), [typeof(NewNormalizedSimplexFractalNoise), typeof(double), typeof(double[]), typeof(double[]), typeof(double), typeof(double)])
             ?? throw new MissingMethodException(nameof(NewNormalizedSimplexFractalNoise.ColumnNoise), ".ctor"),
         .. Named(typeof(NewNormalizedSimplexFractalNoise.ColumnNoise), nameof(NewNormalizedSimplexFractalNoise.ColumnNoise.NoiseSign)),
         .. Named(typeof(NewNormalizedSimplexFractalNoise), nameof(NewNormalizedSimplexFractalNoise.ForColumn), "ApplyThresholding"),
         .. Named(typeof(NewSimplexNoiseLayer), nameof(NewSimplexNoiseLayer.Evaluate_ImprovedXZ), "Noise3_UnrotatedBase", "HashPrimes", "Grad"),
-        .. Named(typeof(ChunkData), nameof(ChunkData.SetBlockBulk), nameof(ChunkData.SetFluid), "set_Item"),
-        .. Named(typeof(ChunkDataLayer), nameof(ChunkDataLayer.Set), nameof(ChunkDataLayer.SetBulk), "NewDataBitsWithFirstValue", "MakeSpaceInPalette"),
-    ], IsKnown);
+    ];
 
     static readonly ConditionalWeakTable<ICoreAPI, StrongBox<Mode>> modes = new();
     static readonly ConditionalWeakTable<GenTerra, TerrainShape> shapes = new();
 
-    static IEnumerable<MethodBase> Named(Type type, params string[] names) => names.Select(n => (MethodBase)AccessTools.Method(type, n) ?? throw new MissingMethodException(type.Name, n));
+    internal static IEnumerable<MethodBase> Named(Type type, params string[] names) => names.Select(n => (MethodBase)AccessTools.Method(type, n) ?? throw new MissingMethodException(type.Name, n));
 
     public static void Apply(Harmony harmony) => harmony.Patch(generate, prefix: new HarmonyMethod(typeof(TerrainGenPatch), nameof(Before)));
 
@@ -107,7 +113,7 @@ internal sealed class TerrainShape
     static readonly AccessTools.FieldRef<GenTerra, SimplexNoise?> warpXOf = AccessTools.FieldRefAccess<GenTerra, SimplexNoise?>("distort2dx");
     static readonly AccessTools.FieldRef<GenTerra, SimplexNoise?> warpZOf = AccessTools.FieldRefAccess<GenTerra, SimplexNoise?>("distort2dz");
     static readonly AccessTools.FieldRef<GenTerra, NormalizedSimplexNoise?> upheavalNoiseOf = AccessTools.FieldRefAccess<GenTerra, NormalizedSimplexNoise?>("geoUpheavalNoise");
-    static readonly AccessTools.FieldRef<LerpedWeightedIndex2DMap, WeightedIndex[][]> groupsOf = AccessTools.FieldRefAccess<LerpedWeightedIndex2DMap, WeightedIndex[][]>("groups");
+    internal static readonly AccessTools.FieldRef<LerpedWeightedIndex2DMap, WeightedIndex[][]> groupsOf = AccessTools.FieldRefAccess<LerpedWeightedIndex2DMap, WeightedIndex[][]>("groups");
     static readonly AccessTools.FieldRef<WorldChunk, ChunkData?> dataOf = AccessTools.FieldRefAccess<WorldChunk, ChunkData?>("chunkdata");
     static readonly AccessTools.FieldRef<ChunkData, ChunkDataPool> poolOf = AccessTools.FieldRefAccess<ChunkData, ChunkDataPool>("pool");
     /// <summary>The game keeps these maps, and Terra Prety looks them up there.</summary>
@@ -144,7 +150,7 @@ internal sealed class TerrainShape
     }
 
     /// <summary>One octave of the noise in one column, with what doesn't depend on the height already worked out.</summary>
-    struct Octave
+    internal struct Octave
     {
         public long Seed;
         public double X, Y, Z, FrequencyY, Amplitude, Threshold, Smoothing, StopBound, PastValue, PastY;
@@ -346,7 +352,7 @@ internal sealed class TerrainShape
     }
 
     /// <summary>ApplyIsotropicDistortionThreshold.</summary>
-    static (double X, double Z) Limit(double x, double z, double threshold, double maximum)
+    internal static (double X, double Z) Limit(double x, double z, double threshold, double maximum)
     {
         double length = x * x + z * z, least = threshold * threshold;
         if (length <= least) return (0.0, 0.0);
@@ -420,7 +426,7 @@ internal sealed class TerrainShape
             }
             if (isSalt) saltHere |= bit;
 
-            int used = Prepare(column, amplitudes, thresholds, bounds, order, (double)blockX + moveX, (double)blockZ + moveZ, out double boundMin, out double boundMax);
+            int used = Prepare(noise, relativeFrequencyY, column, amplitudes, thresholds, bounds, order, (double)blockX + moveX, (double)blockZ + moveZ, out double boundMin, out double boundMax);
             int shift = (int)Math.Floor(lower);
             float slide = lower - (float)shift;
 
@@ -501,7 +507,8 @@ internal sealed class TerrainShape
     // The noise
 
     /// <summary>The constructor of NewNormalizedSimplexFractalNoise.ColumnNoise. Returns how many octaves matter; those that can change the most come first.</summary>
-    int Prepare(Span<Octave> column, ReadOnlySpan<double> amplitudes, ReadOnlySpan<double> thresholds, Span<double> bounds, Span<int> order, double x, double z, out double boundMin, out double boundMax)
+    internal static int Prepare(NewNormalizedSimplexFractalNoise noise, double relativeFrequencyY, Span<Octave> column, ReadOnlySpan<double> amplitudes, ReadOnlySpan<double> thresholds,
+        Span<double> bounds, Span<int> order, double x, double z, out double boundMin, out double boundMax)
     {
         int used = 0;
         double sum = 0.0;
@@ -541,7 +548,7 @@ internal sealed class TerrainShape
         GameMath.SmoothMax(0.0, value - threshold, smoothing) + GameMath.SmoothMin(0.0, value + threshold, smoothing);
 
     /// <summary>NewNormalizedSimplexFractalNoise.ColumnNoise.NoiseSign: above 0 where there is rock. First tries to tell from the noise a little further down.</summary>
-    static double NoiseSign(Span<Octave> column, double y, double start)
+    internal static double NoiseSign(Span<Octave> column, double y, double start)
     {
         double low = start, high = start;
         foreach (ref var octave in column)
