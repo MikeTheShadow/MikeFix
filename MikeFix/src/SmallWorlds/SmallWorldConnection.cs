@@ -75,6 +75,11 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         packer.Start();
     }
 
+    OtherReaders? readers;
+
+    /// <summary>From now on, mods that open the world file themselves can read the land in it.</summary>
+    public void LetOthersRead() => readers = OtherReaders.Start(store, log);
+
     bool warned;
 
     public void Upkeep()
@@ -115,6 +120,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
             if (timer.Dispose(done)) done.WaitOne();
         }
         packer?.Dispose();
+        readers?.Dispose();
         backups?.Stop();
         // Room for the last saves.
         room?.Dispose();

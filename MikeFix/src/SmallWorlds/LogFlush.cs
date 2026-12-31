@@ -112,16 +112,18 @@ internal sealed class LogFlush : IDisposable
     /// From the library that the game's SQLite uses. Another mod may have brought one of its own, which knows nothing of this connection. So it isn't looked for
     /// among all that is loaded, but in the way in which .NET finds it for the assembly that calls it.
     /// </summary>
-    static FileControl? Find()
+    internal static nint? Sqlite()
     {
         try
         {
             var caller = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(assembly => assembly.GetName().Name == "SQLitePCLRaw.provider.e_sqlite3");
-            return caller != null && NativeLibrary.TryLoad("e_sqlite3", caller, null, out nint library) && NativeLibrary.TryGetExport(library, "sqlite3_file_control", out nint function)
-                ? Marshal.GetDelegateForFunctionPointer<FileControl>(function) : null;
+            return caller != null && NativeLibrary.TryLoad("e_sqlite3", caller, null, out nint library) ? library : null;
         }
         catch (Exception) { return null; }
     }
+
+    static FileControl? Find() =>
+        Sqlite() is { } library && NativeLibrary.TryGetExport(library, "sqlite3_file_control", out nint function) ? Marshal.GetDelegateForFunctionPointer<FileControl>(function) : null;
 
     /// <summary>Before the connection is closed.</summary>
     public void Dispose()

@@ -41,13 +41,18 @@ internal static class WorldCheck
         return connection;
     }
 
+    /// <summary>While this thread opens a connection of our own, which has to see the file as it is.</summary>
+    [ThreadStatic] internal static bool IsOurs;
+
     static SqliteConnection OpenSource(string source, SqliteOpenMode mode, int wait)
     {
         var text = new SqliteConnectionStringBuilder { DataSource = source, Mode = mode, Pooling = false, DefaultTimeout = wait };
         var connection = new SqliteConnection(text.ConnectionString);
         try
         {
-            connection.Open();
+            IsOurs = true;
+            try { connection.Open(); }
+            finally { IsOurs = false; }
             NoFoldingOnClose(connection);
             using var command = connection.CreateCommand();
             command.CommandText = "pragma cell_size_check=on";

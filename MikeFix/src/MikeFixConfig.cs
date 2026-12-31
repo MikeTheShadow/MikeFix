@@ -251,6 +251,13 @@ public class MikeFixConfig
     public bool SmallWorldWatchDisk = true;
 
     /// <summary>
+    /// Mods that read the save file themselves, such as GhostChunks, find the land of an open small world there as in a normal one. They can't change it. Off: the file stays locked for them, and what they
+    /// do with it doesn't work.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool SmallWorldReadableByMods = true;
+
+    /// <summary>
     /// Packs land that isn't in use while a small world is open, on a thread of its own. Off: what is saved from then on stays as large as the game makes it, until this is on again. What is
     /// packed already stays packed.
     /// </summary>

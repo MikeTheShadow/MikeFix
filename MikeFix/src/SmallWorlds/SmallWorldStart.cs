@@ -273,6 +273,7 @@ internal static class SmallWorldStart
                     throw;
                 }
                 place.SetValue(database, small);
+                if (MF.Config.SmallWorldReadableByMods) small.LetOthersRead();
                 log.Notification("Small world opened: all of it is sound, checked in {0} ms", time.ElapsedMilliseconds);
                 return null;
             }

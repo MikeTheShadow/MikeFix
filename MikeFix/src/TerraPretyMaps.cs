@@ -85,17 +85,21 @@ internal static class TerraPretyMapsPatch
         type != null && AccessTools.DeclaredMethod(type, name) is { } method && KnownCode.IsSame(method, fingerprint) ? method
             : throw new NotSupportedException("this version has other code than the speed-up was written for");
 
-    // True means that the mod does it, as if we weren't there.
+    // True means that the mod does it, as if we weren't there. Last, so that ours is inside of what others put around it (CheckedMods.OnlyWaits).
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeUpheaval(object __instance, int sizeX, int sizeZ, ref int[] __result) =>
         upheaval is not { MayRun: true } part || part.Make(__instance, sizeX, sizeZ, ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeOceans(object __instance, int xCoord, int zCoord, int sizeX, int sizeZ, ref int[] __result) =>
         oceans is not { MayRun: true } part || part.Make(__instance, xCoord, zCoord, sizeX, sizeZ, ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeLandforms(object __instance, int xCoord, int zCoord, int sizeX, int sizeZ, ref int[] __result) =>
         landforms is not { MayRun: true } part || part.Make(__instance, xCoord, zCoord, sizeX, sizeZ, ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeCoasts(object __instance, int xCoord, int zCoord, int sizeX, int sizeZ, ref int[] __result) =>
         coasts is not { MayRun: true } part || part.Make(__instance, xCoord, zCoord, sizeX, sizeZ, ref __result);
 

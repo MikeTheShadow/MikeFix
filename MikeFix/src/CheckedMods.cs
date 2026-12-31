@@ -44,5 +44,15 @@ internal static class CheckedMods
             && e.Patch == patch.DeclaringType?.FullName + "." + patch.Name && e.Takes == Parameters(patch) && same.GetOrAdd((patch, e.Fingerprint), k => KnownCode.IsSame(k.Patch, k.Fingerprint))));
     }
 
+    /// <summary>
+    /// Patches that only make threads take turns at a map of new land, by their owner. Nobody has read these. From outside it can be seen that they return nothing and take
+    /// neither the numbers that the method is called with nor its result, and that the maps are the same, which was compared. Ours then runs last, so that it's still their turn while it works.
+    /// </summary>
+    static readonly (string Owner, string[] Features)[] turns = [("ghostchunks.maplayerturns", [nameof(MikeFixConfig.SpeedUpTerraPretyMaps), nameof(MikeFixConfig.SpeedUpMapRegionNoise)])];
+
+    public static bool OnlyWaits(string feature, string owner, IEnumerable<MethodInfo?> patches) =>
+        turns.Any(e => e.Owner == owner && e.Features.Contains(feature)) && patches.All(patch => patch != null && patch.ReturnType == typeof(void)
+            && patch.GetParameters().All(p => p.Name == "__state" || p.Name == "__instance" && !p.ParameterType.IsByRef));
+
     internal static string Parameters(MethodInfo patch) => $"{patch.ReturnType.Name} ({string.Join(", ", patch.GetParameters().Select(p => $"{p.ParameterType.Name} {p.Name}"))})";
 }

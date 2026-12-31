@@ -75,22 +75,29 @@ internal static class MapRegionNoisePatch
         return false;
     }
 
+    // All of them last: see CheckedMods.OnlyWaits.
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforePerlin(MapLayerPerlin __instance, int xCoord, int zCoord, int sizeX, int sizeZ, ref int[] __result) =>
         !Worthwhile(sizeX, sizeZ, LeastPerlin) || !perlinCode.IsUnchanged || LeftToGame(MapRegionNoise.Perlin(__instance, xCoord, zCoord, sizeX, sizeZ), ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforePerlinWithThresholds(MapLayerPerlin __instance, int xCoord, int zCoord, int sizeX, int sizeZ, double[] thresholds, ref int[] __result) =>
         !Worthwhile(sizeX, sizeZ, LeastPerlin) || !perlinCode.IsUnchanged || LeftToGame(MapRegionNoise.PerlinWith(__instance, xCoord, zCoord, sizeX, sizeZ, thresholds), ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeCustomPerlin(MapLayerCustomPerlin __instance, int xCoord, int zCoord, int sizeX, int sizeZ, ref int[] __result) =>
         !Worthwhile(sizeX, sizeZ, LeastCustomPerlin) || MapRegionNoise.InBatch || !customPerlinCode.IsUnchanged || LeftToGame(MapRegionNoise.CustomPerlin(__instance, xCoord, zCoord, sizeX, sizeZ), ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeWobble(MapLayerPerlinWobble __instance, int xCoord, int zCoord, int sizeX, int sizeZ, ref int[] __result) =>
         !Worthwhile(sizeX, sizeZ, LeastWobble) || MapRegionNoise.InBatch || !wobbleCode.IsUnchanged || LeftToGame(MapRegionNoise.Wobble(__instance, xCoord, zCoord, sizeX, sizeZ), ref __result);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeDeposits(GenDeposits __instance, IMapRegion mapRegion, int regionX, int regionZ) =>
         !MF.Config.SpeedUpMapRegionNoise || __instance.GetType() != typeof(GenDeposits) || depositsApiOf(__instance) is not { } api || !depositsCode.IsUnchanged(api)
             || !MapRegionNoise.OreMaps(__instance, api, mapRegion, regionX, regionZ);
 
+    [HarmonyPriority(Priority.Last)]
     internal static bool BeforeStrata(GenRockStrataNew __instance, IMapRegion mapRegion, int regionX, int regionZ) =>
         !MF.Config.SpeedUpMapRegionNoise || __instance.GetType() != typeof(GenRockStrataNew) || strataApiOf(__instance) is not { } api || !strataCode.IsUnchanged(api)
             || !MapRegionNoise.RockMaps(__instance, api, mapRegion, regionX, regionZ);

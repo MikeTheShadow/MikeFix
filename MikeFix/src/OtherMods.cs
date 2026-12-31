@@ -90,7 +90,9 @@ internal static class OtherMods
             var patches = theirs.Select(p => (p.Kind, Method: MethodOf(p.Patch))).ToList();
             if (harmless != null && patches.All(p => p.Method != null && harmless(p.Method))) continue;
             var file = patches.Select(p => p.Method?.DeclaringType?.Assembly.GetName().Name).FirstOrDefault(n => n != null);
-            var answer = MF.Config.AcceptCheckedMods && CheckedMods.Accepts(feature, method, theirs.Key, patches) ? Answer.Checked
+            var answer = MF.Config.AcceptCheckedMods && (CheckedMods.Accepts(feature, method, theirs.Key, patches) 
+                    // A turn that is taken as late as ours starts could come after it.
+                    || theirs.All(p => p.Kind != HarmonyPatchType.Prefix || p.Patch.priority > Priority.Last) && CheckedMods.OnlyWaits(feature, theirs.Key, patches.Select(p => p.Method))) ? Answer.Checked
                 : patches.All(p => p.Method != null) && IsIgnored(feature, theirs.Key, file) ? Answer.Ignored : Answer.InTheWay;
             Keep(feature, KnownCode.Name(method), theirs.Key, file, answer);
             if (answer == Answer.InTheWay) found.Add(theirs.Key);
