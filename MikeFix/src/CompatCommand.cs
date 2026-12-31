@@ -170,7 +170,7 @@ internal sealed class CompatTalk(string path, string command, bool dedicated, bo
     static string Finish(StringBuilder text) => Safe(text.ToString().TrimEnd());
 
     /// <summary>The chat takes angle brackets for formatting. Curly ones stand for a value in the game's texts: with something like {p0:a} in it, the client crashes, and the console shows nothing.</summary>
-    static string Safe(string text) => text.Replace('<', '(').Replace('>', ')').Replace('{', '(').Replace('}', ')');
+    internal static string Safe(string text) => text.Replace('<', '(').Replace('>', ')').Replace('{', '(').Replace('}', ')');
 }
 
 internal static class CompatCommands
@@ -181,11 +181,16 @@ internal static class CompatCommands
         bool dedicated = api is ICoreServerAPI { Server.IsDedicated: true };
         var talk = new CompatTalk(path, api.Side == EnumAppSide.Server ? "/mikefix compat" : ".mikefix compat", dedicated, dedicated || api is ICoreClientAPI { IsSinglePlayer: false });
         var words = api.ChatCommands.Parsers;
-        var command = api.ChatCommands.GetOrCreate("mikefix").WithDescription("About MikeFix");
-        if (api.Side == EnumAppSide.Server) command = command.RequiresPrivilege(Privilege.controlserver);
-        command.BeginSubCommand("compat").WithDescription("Lists the mods that features of MikeFix make way for").HandleWith(_ => TextCommandResult.Success(talk.Show()))
+        Root(api).BeginSubCommand("compat").WithDescription("Lists the mods that features of MikeFix make way for").HandleWith(_ => TextCommandResult.Success(talk.Show()))
             .BeginSubCommand("ignore").WithDescription("Don't make way for a mod").WithArgs(words.OptionalAll("mod")).HandleWith(args => TextCommandResult.Success(talk.Ignore(args[0] as string))).EndSubCommand()
             .BeginSubCommand("restore").WithDescription("Make way for it again").WithArgs(words.OptionalAll("mod")).HandleWith(args => TextCommandResult.Success(talk.Restore(args[0] as string))).EndSubCommand()
             .EndSubCommand();
+    }
+
+    /// <summary>What all commands of MikeFix stand under. On a server they are for admins.</summary>
+    internal static IChatCommand Root(ICoreAPI api)
+    {
+        var command = api.ChatCommands.GetOrCreate("mikefix").WithDescription("About MikeFix");
+        return api.Side == EnumAppSide.Server ? command.RequiresPrivilege(Privilege.controlserver) : command;
     }
 }

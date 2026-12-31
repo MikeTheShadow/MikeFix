@@ -98,6 +98,7 @@ public class MikeFixSystem : ModSystem
     public override void StartServerSide(ICoreServerAPI sapi)
     {
         CompatCommands.Add(sapi, Path.Combine(GamePaths.ModConfig, ConfigFile));
+        ConfigCommands.Add(sapi, Path.Combine(GamePaths.ModConfig, ConfigFile));
         SessionRelease.ServerStarted(sapi);
         sapi.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () =>
         {
@@ -141,6 +142,7 @@ public class MikeFixSystem : ModSystem
     public override void StartClientSide(ICoreClientAPI capi)
     {
         CompatCommands.Add(capi, Path.Combine(GamePaths.ModConfig, ConfigFile));
+        ConfigCommands.Add(capi, Path.Combine(GamePaths.ModConfig, ConfigFile));
         capi.Event.LevelFinalize += WarnOfMistakes;
         if (MF.MenuLog == null && MenuLogger.ParentOf(Mod.Logger) is { } processLogger) MF.MenuLog = new MenuLogger(processLogger);
         lock (patchLock) HandbookPatch.ApplyToCulinaryArtillery(harmony!, capi, Mod.Logger);
