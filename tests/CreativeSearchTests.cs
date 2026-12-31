@@ -44,4 +44,41 @@ public class CreativeSearchTests
             Assert.Equal(1, ran);
         }
     }
+
+    [Fact]
+    public void Compacting_waits_from_the_moment_the_search_is_queued_until_it_is_done()
+    {
+        Assert.False(CreativeSearchPatch.Running);
+        bool during = false;
+        var work = CreativeSearchPatch.Counted(() => during = CreativeSearchPatch.Running);
+        Assert.True(CreativeSearchPatch.Running);
+        work();
+        Assert.True(during);
+        Assert.False(CreativeSearchPatch.Running);
+    }
+
+    [Fact]
+    public void A_search_that_fails_does_not_keep_compacting_waiting()
+    {
+        var work = CreativeSearchPatch.Counted(() => throw new InvalidOperationException());
+        Assert.Throws<InvalidOperationException>(work);
+        Assert.False(CreativeSearchPatch.Running);
+    }
+
+    [Fact]
+    public void The_games_own_run_counts_as_well()
+    {
+        bool before = MF.Config.PrepareCreativeSearchLater;
+        MF.Config.PrepareCreativeSearchLater = false;
+        try
+        {
+            Assert.True(CreativeSearchPatch.Prefix(null!, null!, out bool runs));
+            Assert.True(CreativeSearchPatch.Running);
+            CreativeSearchPatch.Finalizer(runs);
+            Assert.False(CreativeSearchPatch.Running);
+            CreativeSearchPatch.Finalizer(false);
+            Assert.False(CreativeSearchPatch.Running);
+        }
+        finally { MF.Config.PrepareCreativeSearchLater = before; }
+    }
 }

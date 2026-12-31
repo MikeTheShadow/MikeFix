@@ -167,7 +167,7 @@ public class MikeFixSystem : ModSystem
 
         void CompactWhenShared(float dt)
         {
-            if (Volatile.Read(ref sharing) > 0) capi.Event.RegisterCallback(CompactWhenShared, 1000);
+            if (Volatile.Read(ref sharing) > 0 || CreativeSearchPatch.Running) capi.Event.RegisterCallback(CompactWhenShared, 1000);
             else HeapCompactor.Compact("world loaded", Mod.Logger);
         }
     }
