@@ -35,7 +35,19 @@ internal static partial class Ways
     }
 
     /// <summary>If there is no room for it, how much is needed. Otherwise null.</summary>
-    public static string? NoRoomToChange(string world, Func<string, long?>? freeOn = null) => NoRoom(world = SafeFiles.Real(world), Size(world) + Size(world + "-wal"), freeOn ?? SafeFiles.FreeSpace);
+    /// <param name="toSmall">Otherwise it becomes a normal one, which is never smaller than the small one. How big exactly is only known once it is looked into</param>
+    public static string? NoRoomToChange(string world, bool toSmall, Func<string, long?>? freeOn = null)
+    {
+        world = SafeFiles.Real(world);
+        long size = Size(world) + Size(world + "-wal");
+        return NoRoom(world, toSmall ? AsSmall(size) : size, freeOn ?? SafeFiles.FreeSpace);
+    }
+
+    /// <summary>Real worlds became 12 to 20 % of what they were. If one doesn't, that is noticed while it is made, before the disk is full.</summary>
+    static long AsSmall(long size) => size / 4 + Spare;
+
+    /// <summary>What stays free on the disk while a world is made small. Others write there as well.</summary>
+    const long Spare = 64L << 20;
 
     static string? WhyNotSmall(SqliteConnection plain, SqliteTransaction state, bool quick)
     {
@@ -65,8 +77,9 @@ internal static partial class Ways
     /// <summary>A small world with exactly the same content.</summary>
     /// <param name="note">Told how far it is</param>
     /// <param name="stop">Leaves everything as it was, with an <see cref="OperationCanceledException"/></param>
+    /// <param name="freeOn">For tests</param>
     /// <returns>How many records are in it. All have been compared</returns>
-    public static int ToSmall(string world, Action<string>? note = null, CancellationToken stop = default) => Prepare(world, 1, null, world =>
+    public static int ToSmall(string world, Action<string>? note = null, CancellationToken stop = default, Func<string, long?>? freeOn = null) => Prepare(world, AsSmall, null, world =>
     {
         string unfinished = world + Exchange.New + SafeFiles.Unfinished;
         using var plain = WorldCheck.Open(world, SqliteOpenMode.ReadOnly);
@@ -76,6 +89,12 @@ internal static partial class Ways
         // What is damaged now would be damaged for good, with checksums that say it is sound.
         if (Rows(plain, state, "pragma integrity_check").Select(row => (string)row[0]).ToList() is not ["ok"] and var problems) throw new NotPossibleException($"The world is damaged: {problems[0].Split('\n')[^1]}");
         stop.ThrowIfCancellationRequested();
+        long least = ToExchange(world) + Spare;
+        void Room()
+        {
+            if ((freeOn ?? SafeFiles.FreeSpace)(Path.GetDirectoryName(world)!) is { } free && free < least)
+                throw new NotPossibleException($"This world doesn't get as small as others, and there is no room for that: only {Report.Readable(free)} are left free on its disk");
+        }
         using (var small = WorldCheck.Open(unfinished, SqliteOpenMode.ReadWriteCreate))
         {
             // It counts only once it is flushed as a whole and compared.
@@ -83,7 +102,8 @@ internal static partial class Ways
             Run(small, null, "pragma synchronous=off");
             WorldLayout.Create(small);
             using var step = small.BeginTransaction();
-            using (var filling = new Filling(plain, state, small, step, note, stop)) filling.All();
+            using (var filling = new Filling(plain, state, small, step, note, stop, Room)) filling.All();
+            Room();
             step.Commit();
         }
         SafeFiles.Flush(unfinished);
@@ -94,7 +114,7 @@ internal static partial class Ways
         using (var madeState = made.BeginTransaction(deferred: true)) records = Compare(world, plain, state, unfinished, made, madeState, note, stop);
         SafeFiles.Replace(unfinished, world + Exchange.New);
         return records;
-    });
+    }, freeOn);
 
     /// <summary>Runs on several threads and throws what went wrong first, as it was.</summary>
     static void OnThreads<T>(IEnumerable<T> work, CancellationToken stop, Func<Action<T>> start)
@@ -128,10 +148,18 @@ internal static partial class Ways
     }
 
     /// <summary>Writes the content of a world of the game into an empty small one.</summary>
-    sealed class Filling(SqliteConnection plain, SqliteTransaction state, SqliteConnection small, SqliteTransaction step, Action<string>? note, CancellationToken stop) : IDisposable
+    sealed class Filling(SqliteConnection plain, SqliteTransaction state, SqliteConnection small, SqliteTransaction step, Action<string>? note, CancellationToken stop, Action room) : IDisposable
     {
         readonly Dictionary<long, byte[]> list = [];
-        long total;
+        long total, unseen;
+
+        /// <summary>However the land or what mods keep is made up, there is never much written without looking at the room.</summary>
+        void Written(int bytes)
+        {
+            if ((unseen += bytes) < Spare / 4) return;
+            unseen = 0;
+            room();
+        }
 
         public void All()
         {
@@ -146,6 +174,7 @@ internal static partial class Ways
                 long sum = WorldLayout.PlayerSum((long)row[0], (string)row[1], (byte[])row[2]);
                 Run(small, step, "insert into mf_player(playerid, sum) values($1,$2)", row[0], sum);
                 total = unchecked(total + sum);
+                Written(((byte[])row[2]).Length);
             }
             var data = (byte[])Rows(plain, state, "select data from gamedata").Single()[0];
             Run(small, step, "insert into gamedata values(1,$1)", data);
@@ -180,6 +209,7 @@ internal static partial class Ways
             command.Parameters.AddWithValue("$3", sum);
             command.ExecuteNonQuery();
             total = unchecked(total + sum);
+            Written(data.Length);
         }
 
         void Add(string table, long position, byte[] data) => Add(table + "(position, data, sum)", position, data, WorldLayout.Sum(table, position, data));
@@ -239,6 +269,7 @@ internal static partial class Ways
                 var progress = new Progress(note, "Packing", complete.Count);
                 foreach (var part in complete.Chunk(ColumnsAtOnce))
                 {
+                    room();
                     var land = part.Select(Whole).ToArray();
                     var packed = new byte[]?[part.Length];
                     OnThreads(Enumerable.Range(0, part.Length), stop, () => i =>
@@ -293,6 +324,7 @@ internal static partial class Ways
         {
             foreach (var part in Positions(RecordKind.MapRegion).Chunk(RegionsAtOnce))
             {
+                room();
                 var regions = part.Select(position => Read(RecordKind.MapRegion, position)).ToArray();
                 var packed = new byte[]?[part.Length];
                 OnThreads(Enumerable.Range(0, part.Length), stop, () => i => packed[i] = RegionFormat.Pack(regions[i]));

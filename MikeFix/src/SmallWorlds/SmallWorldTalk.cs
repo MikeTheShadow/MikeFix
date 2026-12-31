@@ -56,7 +56,7 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
         if (!config.SmallWorlds) return "Small worlds are switched off. Set \"SmallWorlds\" to true in mikefix.json first, and start the world again.";
         if ((WhyNotHere(gameVersion, readsPastUs, SmallWorldStart.IsUntestedMac(config), corruptionProtection, repairMode) ?? SafeFiles.WhyNotThisLink(world)) is { } not) return $"That doesn't work here: {not}.";
         if (Ways.WhyNotSmall(world, quick: true) is { } why) return $"This world can't be made smaller: {why}.";
-        if (Ways.NoRoomToChange(world, free) is { } room) return $"{room}.";
+        if (Ways.NoRoomToChange(world, true, free) is { } room) return $"{room}.";
         if (!IsConfirmed(word)) return $"""
             {Name} takes {Size()}, and would take about a fifth of that.
             - It can then only be opened with MikeFix. /smallworld disable makes it a normal world again.
@@ -72,7 +72,7 @@ internal sealed class SmallWorldTalk(string world, string id, bool isSmall, stri
     public string Disable(string? word)
     {
         if (!isSmall) return "This is a normal world already." + (Wish.Read(world) is { aim: Aim.Small } ? " /smallworld cancel keeps it like that." : "");
-        if (Ways.NoRoomToChange(world, free) is { } room) return $"{room}.";
+        if (Ways.NoRoomToChange(world, false, free) is { } room) return $"{room}.";
         if (!IsConfirmed(word))
         {
             long estimated = (Report.Size(world) + Report.Size(world + "-wal")) * 6 + (16L << 20);

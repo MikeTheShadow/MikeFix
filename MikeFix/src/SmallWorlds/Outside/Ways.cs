@@ -21,7 +21,7 @@ internal sealed record Loss(int Kept, long Bytes);
 internal static partial class Ways
 {
     /// <param name="backup">A copy of the world, or an old one that was kept with its log (also the normal world from before converting)</param>
-    public static void Restore(string world, string backup) => Prepare(world, 1, backup = SafeFiles.Real(backup), world =>
+    public static void Restore(string world, string backup) => Prepare(world, size => size, backup = SafeFiles.Real(backup), world =>
     {
         if (!File.Exists(backup)) throw new NotPossibleException($"There is no file {backup}");
         if (SafeFiles.IsSame(world, backup)) throw new NotPossibleException("That is the world itself, not a backup of it");
@@ -91,7 +91,7 @@ internal static partial class Ways
     }
 
     /// <summary>The world with the saves of its log up to the damage, or without that log if it doesn't belong there.</summary>
-    public static Loss WithoutRest(string world) => Prepare(world, 2, null, world =>
+    public static Loss WithoutRest(string world) => Prepare(world, size => size * 2, null, world =>
     {
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Sound) throw new NotPossibleException("The world and its log are sound. There is nothing to leave out");
@@ -154,7 +154,7 @@ internal static partial class Ways
     /// <param name="freeOn">What is free on the disk of a folder, if not what the system says</param>
     /// <param name="note">Told how far it is</param>
     /// <param name="stop">Leaves everything as it was, with an <see cref="OperationCanceledException"/></param>
-    public static int ToNormal(string world, Func<string, long?>? freeOn = null, Action<string>? note = null, CancellationToken stop = default) => Prepare(world, 1, null, world =>
+    public static int ToNormal(string world, Func<string, long?>? freeOn = null, Action<string>? note = null, CancellationToken stop = default) => Prepare(world, size => size, null, world =>
     {
         var result = WorldCheck.Check(world);
         if (result.Verdict == Verdict.Unavailable) throw new IOException(result.Problems[0]);
@@ -243,7 +243,7 @@ internal static partial class Ways
     /// the total says if those checksums can be trusted. So nothing older gets into the world.
     /// </summary>
     /// <returns>What was replaced</returns>
-    public static IReadOnlyList<string> Rescue(string world, string backup) => Prepare(world, 2, null, world =>
+    public static IReadOnlyList<string> Rescue(string world, string backup) => Prepare(world, size => size * 2, null, world =>
     {
         backup = SafeFiles.Real(backup);
         var result = WorldCheck.Check(world);
@@ -312,17 +312,17 @@ internal static partial class Ways
 
     // ---- for all of them
 
-    /// <param name="times">How often the size of the source is needed on the disk</param>
+    /// <param name="made">How big everything that is made can become, from the size of the source</param>
     /// <param name="source">What the new file is made from. Null for the world itself</param>
     /// <param name="work">Gets the real file, if the world is a link. Its log lies beside that one</param>
-    static T Prepare<T>(string world, int times, string? source, Func<string, T> work)
+    static T Prepare<T>(string world, Func<long, long> made, string? source, Func<string, T> work, Func<string, long?>? freeOn = null)
     {
         world = SafeFiles.Real(world);
         source ??= world;
         if (new FileInfo(world + "-journal") is { Exists: true, Length: > 0 }) throw new NotPossibleException($"{Path.GetFileName(world)}-journal is beside the world: a step was cut off. Open the world once with the game, which undoes it");
         if (Exchange.InUse(world)) throw new NotPossibleException("The world is in use. Close the game or the server first");
         Exchange.RemovePrepared(world);
-        if (NoRoom(world, (Size(source) + Size(source + "-wal")) * times, SafeFiles.FreeSpace) is { } why) throw new NotPossibleException(why);
+        if (NoRoom(world, made(Size(source) + Size(source + "-wal")), freeOn ?? SafeFiles.FreeSpace) is { } why) throw new NotPossibleException(why);
         try
         {
             return work(world);
@@ -356,14 +356,17 @@ internal static partial class Ways
         }
     }
 
-    /// <summary>For the new file and a copy of the old one. Null if there is enough.</summary>
+    /// <summary>For the new file, and a copy of the old one where it can't just get another name. Null if there is enough.</summary>
     /// <param name="made">How big the new file and all that is needed to make it can become</param>
     static string? NoRoom(string world, long made, Func<string, long?> freeOn)
     {
-        long need = made + Size(world) + Size(world + "-wal") * 2 + (16L << 20);
+        long need = made + ToExchange(world);
         long free = freeOn(Path.GetDirectoryName(world)!) ?? long.MaxValue;
         return free < need ? $"This needs {Report.Readable(need)} free on the disk of the world, and there are only {Report.Readable(free)}" : null;
     }
+
+    /// <summary>What is needed beside the new file until it is in place.</summary>
+    static long ToExchange(string world) => (SafeFiles.KnowsLinks(world) ? 0 : Size(world)) + Size(world + "-wal") * 2 + (16L << 20);
 
     static long Size(string file) => Report.Size(file);
 

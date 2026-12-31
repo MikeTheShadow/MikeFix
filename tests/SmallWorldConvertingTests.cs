@@ -186,6 +186,54 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Contains("small already", Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
     }
 
+    /// <summary>Somebody with a big world and little room is the one who needs a small world the most.</summary>
+    [Fact]
+    public void Making_it_small_needs_a_fraction_of_the_room_of_the_world()
+    {
+        const long GB = 1L << 30;
+        // Only its size counts here, and it takes no room itself.
+        using (var file = File.Create(World)) file.SetLength(20 * GB);
+        Assert.Null(Ways.NoRoomToChange(World, true, _ => 6 * GB));
+        Assert.Contains("free", Ways.NoRoomToChange(World, true, _ => 4 * GB));
+        SafeFiles.WithoutLinks = true;
+        // There, the old world has to be copied.
+        try { Assert.Contains("free", Ways.NoRoomToChange(World, true, _ => 20 * GB)); }
+        finally { SafeFiles.WithoutLinks = false; }
+        // Back to a normal world, the new file is never smaller than the small one.
+        Assert.Contains("free", Ways.NoRoomToChange(World, false, _ => 19 * GB));
+        Assert.Null(Ways.NoRoomToChange(World, false, _ => 21 * GB));
+    }
+
+    /// <summary>How small it gets is only known in the end. The disk is never filled to the last byte: the game and others write there as well.</summary>
+    [Fact]
+    public void If_the_room_runs_out_while_it_is_made_small_nothing_has_changed()
+    {
+        MakePlain(30, odd: false);
+        var before = Exchange.StateOf(World);
+        var there = Directory.GetFiles(files.Folder).Order().ToArray();
+        int asked = 0;
+        Assert.Contains("free", Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World, freeOn: _ => asked++ == 0 ? 1L << 40 : 10 << 20)).Message);
+        Assert.True(asked > 1);
+        Assert.Equal(before, Exchange.StateOf(World));
+        // Looking into a world leaves an empty log and an index of SQLite beside it.
+        Assert.Equal(there, Directory.GetFiles(files.Folder).Where(file => !(file.EndsWith("-wal") && new FileInfo(file).Length == 0) && !file.EndsWith("-shm")).Order());
+    }
+
+    /// <summary>Not only land takes room: some mods keep a lot with each player.</summary>
+    [Fact]
+    public void The_room_is_looked_at_whatever_is_written()
+    {
+        MakePlain(3, odd: false);
+        using (var plain = SmallWorldFiles.Connect(World))
+            for (int i = 0; i < 4; i++) SmallWorldFiles.Run(plain, $"insert into playerdata(playeruid, data) values('big{i}', randomblob(20000000))");
+        int little = 0, much = 0;
+        Ways.ToSmall(World, freeOn: _ => { much++; return 1L << 40; });
+        Exchange.RemovePrepared(World);
+        using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, "delete from playerdata where playeruid like 'big%'");
+        Ways.ToSmall(World, freeOn: _ => { little++; return 1L << 40; });
+        Assert.True(much >= little + 4, $"asked {little} times, and {much} times with 80 MB more");
+    }
+
     /// <summary>It is several times as big as the small one. That is said before anything is written, and not by a full disk.</summary>
     [Fact]
     public void Turning_back_knows_how_much_room_the_normal_world_needs()
@@ -196,9 +244,9 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Exchange.Put(World, "before-mikefix");
         long small = new FileInfo(World).Length;
         Assert.True(big > small * 1.5);
-        Assert.Contains("free", Assert.Throws<NotPossibleException>(() => Ways.ToNormal(World, _ => small + big * 3 / 4 + (16 << 20))).Message);
+        Assert.Contains("free", Assert.Throws<NotPossibleException>(() => Ways.ToNormal(World, _ => big * 3 / 4 + (16 << 20))).Message);
         Assert.False(File.Exists(World + Exchange.New));
-        Ways.ToNormal(World, _ => small + big * 3 / 2 + (16 << 20));
+        Ways.ToNormal(World, _ => big * 3 / 2 + (16 << 20));
         Assert.True(File.Exists(World + Exchange.New));
     }
 

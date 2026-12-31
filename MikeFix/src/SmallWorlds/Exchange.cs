@@ -15,13 +15,16 @@ namespace MikeFix.SmallWorlds;
 /// a server would make an empty one. So for a moment a stub takes the place, which is no world: the game can't open it, and leaves it alone.
 ///
 ///  1. a note says what is going to happen
-///  2. the old world and its log are copied
+///  2. the old world gets a second name, which takes no room, and its log is copied. Where a file can't have two names, the world is copied as well
 ///  3. the note says that this is complete, with the checksums of both
 ///  4. the stub takes the place of the world
 ///  5. the old log goes
 ///  6. the note says that only the last step is missing
 ///  7. the new world takes the place of the stub
-///  8. the copies get their lasting names, and the note goes
+///  8. what was set aside gets its lasting name, and the note goes
+///
+/// Until step 4, the world is in its place and is as much the player's as before: whatever is done with it then also happens to its second name, which counts for
+/// nothing. From step 4 on, nobody can reach it any more, and not one byte of it is changed.
 ///
 /// After a cut, only checksums and the note decide what is what. A world that isn't exactly the old one any more was used in the meantime. Then it stays if it
 /// is sound, and otherwise it is kept under another name.
@@ -57,15 +60,15 @@ internal static class Exchange
 
     enum Phase
     {
-        /// <summary>Only copies are being made. The world is untouched.</summary>
+        /// <summary>The old world is being set aside. It is untouched, and in its place.</summary>
         Begun,
-        /// <summary>The copies are complete.</summary>
+        /// <summary>That is complete.</summary>
         Ready,
         /// <summary>Only the stub is there, without a log. If the new file is gone, it has taken the place.</summary>
         Replacing,
         /// <summary>The new file can't be used.</summary>
         PuttingBack,
-        /// <summary>The old world is back as a whole. Only copies are left.</summary>
+        /// <summary>The old world is back as a whole. What is left beside it is of no use.</summary>
         Back,
         /// <summary>The world was used in the meantime, and stays.</summary>
         Staying
@@ -108,7 +111,8 @@ internal static class Exchange
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The world itself hasn't been touched.
+            // The world itself hasn't been touched. Windows doesn't let a name of an open file be deleted, not even its second one.
+            held?.Dispose();
             Try(() => ClearUp(world, null));
             throw;
         }
@@ -121,7 +125,8 @@ internal static class Exchange
             held?.Dispose();
             Try(() =>
             {
-                if (IsWorld(world) && StateOf(world) == plan.World) PutBack(world, plan, null, out _);
+                // Without the new file, it may be in place already, and can be the same as the old one.
+                if (File.Exists(world + New) && IsWorld(world) && StateOf(world) == plan.World) PutBack(world, plan, null, out _);
             });
             throw;
         }
@@ -163,27 +168,52 @@ internal static class Exchange
         }
         var seen = StateOf(world);
         bool changed = IsWorld(world) && seen != plan.World;
-        if (plan.Phase == Phase.Staying || changed && StaysThere(world, before))
+        // Then it was never out of its place, and what was changed is the old world itself.
+        bool itself = changed && SafeFiles.IsSameFile(world, world + Old);
+        bool lost = changed && LogIsLost(world, seen, plan.World);
+        if (plan.Phase == Phase.Staying || changed && !lost && StaysThere(world, itself, before))
         {
             kept = Stay(world, plan, before);
             return Outcome.Stayed;
         }
-        if (!File.Exists(world + New) || Sum(world + New) != plan.Sum) return PutBack(world, plan, before, out kept);
+        if (itself && !lost)
+        {
+            // Of no use, but it is all there is of the old world, and the log beside it is the one that belongs to it now.
+            KeepLog(world, seen, plan.World, before);
+            before?.Invoke();
+            if (seen.Log == None) SafeFiles.Delete(world + Old + Log);
+            else SafeFiles.Copy(world + Log, world + Old + Log);
+            plan = plan with { World = seen };
+            Write(world, plan, before);
+            changed = false;
+        }
+        if (!File.Exists(world + New) || Sum(world + New) != plan.Sum) return PutBack(world, plan, before, out kept, lost ? null : seen);
         using var held = IsWorld(world) ? Held.Take(world) : null;
         if (held != null && held.State(world) != seen) throw new InUseException(world);
         if (held != null && !changed) SetAside(world, held, before);
+        // Its log stays as it was copied.
+        if (held != null && lost) SetAside(world, held, seen.World, before);
         // What is there instead of the old world has just been copied together with its log. Beside the stub, only the old log has been copied.
-        kept = Forward(world, changed ? plan with { World = seen } : plan, held, before);
+        kept = Forward(world, changed && !lost ? plan with { World = seen } : plan, held, before, seen);
         return Outcome.Done;
     }
 
-    /// <summary>What is in the place of the world stays there. The copies of the old one get their lasting name.</summary>
+    /// <summary>What is in the place of the world stays there. If the old one is another file, it gets its lasting name.</summary>
     static string? Stay(string world, Plan plan, Action? before)
     {
         // So that this is what goes on if it is cut off, and nobody looks at half of the copies.
         if (plan.Phase != Phase.Staying) Write(world, plan with { Phase = Phase.Staying }, before);
         before?.Invoke();
         SafeFiles.Delete(world + New);
+        if (SafeFiles.IsSameFile(world, world + Old))
+        {
+            // The world has its own log. Its second name goes last: without it, the copy of the log would look like something to keep.
+            KeepLog(world, StateOf(world), plan.World, before);
+            before?.Invoke();
+            SafeFiles.Delete(world + Old + Log);
+            before?.Invoke();
+            SafeFiles.Delete(world + Old);
+        }
         return Finish(world, plan, before);
     }
 
@@ -191,16 +221,75 @@ internal static class Exchange
     /// For a world that isn't the old one: SQLite has written the old log into it or into the stub, someone has played, or somebody has put something there.
     /// If it can be used, it stays. If not, it isn't for the program to judge what it is, and it is copied.
     /// </summary>
-    static bool StaysThere(string world, Action? before)
+    /// <param name="itself">It has a second name already, and needs no copy</param>
+    static bool StaysThere(string world, bool itself, Action? before)
     {
         if (InUse(world)) throw new InUseException(world);
         if (CanBeUsed(world)) return true;
+        if (itself) return false;
         string name = world + Free(world, "unknown");
         before?.Invoke();
         if (Size(world + Log) > 0) SafeFiles.Copy(world + Log, name + Log);
         before?.Invoke();
         SafeFiles.Copy(world, name);
         return false;
+    }
+
+    /// <summary>
+    /// The world itself is as it was, but its log is gone, or damaged so that nothing is in it that the copy doesn't have: a program has taken it, or the disk has lost something. That is not how a world looks
+    /// that was played in, and the copy holds the last saves. It wouldn't do to ask if the world can be opened: SQLite leaves out what is damaged without a word, and opens it as it was before.
+    /// </summary>
+    /// <param name="known">The world and the copied log</param>
+    static bool LogIsLost(string world, State now, State known) => CopyFits(world, now, known) && (now.Log == None || !Compare(world).HasMore);
+
+    /// <summary>If someone has played on after damage in the log, that counts. But then the copy has saves that nothing else has, so it isn't deleted with the rest.</summary>
+    static void KeepLog(string world, State now, State known, Action? before)
+    {
+        if (!CopyFits(world, now, known) || now.Log != None && Compare(world).HasAll) return;
+        before?.Invoke();
+        SafeFiles.Replace(world + Old + Log, world + Free(world, "unknown") + Log);
+        SafeFiles.FlushFolderOf(world);
+    }
+
+    /// <summary>The copied log is there and belongs to this world, which has another one now.</summary>
+    static bool CopyFits(string world, State now, State known) =>
+        known.Log != None && now.World == known.World && now.Log != known.Log && SumOrNone(world + Old + Log) == known.Log;
+
+    /// <summary>If the log of the world has complete saves that the copy lacks, and if it has all that the copy has.</summary>
+    static (bool HasMore, bool HasAll) Compare(string world)
+    {
+        int pageSize = PageSize(world);
+        long end = WorldLog.SoundPart(world, pageSize).End, endOfCopy = WorldLog.SoundPart(world + Old, pageSize).End;
+        // A damaged header alone adds nothing. But SQLite doesn't look at anything behind it.
+        return (end > 0 && !AreAlike(world, WorldLog.HeaderBytes, end), AreAlike(world, 0, endOfCopy));
+    }
+
+    /// <summary>If the log and its copy are the same from here to there, and both go that far.</summary>
+    static bool AreAlike(string world, long from, long to)
+    {
+        using var copy = SafeFiles.Reading(world + Old + Log);
+        using var log = SafeFiles.Reading(world + Log);
+        if (Math.Min(copy.Length, log.Length) < to) return false;
+        copy.Position = log.Position = from;
+        byte[] ours = new byte[1 << 16], theirs = new byte[1 << 16];
+        while (from < to)
+        {
+            int length = (int)Math.Min(ours.Length, to - from);
+            copy.ReadExactly(ours, 0, length);
+            log.ReadExactly(theirs, 0, length);
+            if (!ours.AsSpan(0, length).SequenceEqual(theirs.AsSpan(0, length))) return false;
+            from += length;
+        }
+        return true;
+    }
+
+    /// <summary>Not for a world that is held, see <see cref="Held"/>.</summary>
+    static int PageSize(string world)
+    {
+        using var file = SafeFiles.Reading(world);
+        var header = new byte[18];
+        // SQLite writes the largest, 65536, as 1.
+        return file.ReadAtLeast(header, header.Length, false) < header.Length ? 4096 : (header[16] << 8 | header[17]) is var size && size == 1 ? 65536 : size;
     }
 
     static bool CanBeUsed(string world)
@@ -230,9 +319,10 @@ internal static class Exchange
 
     /// <summary>From the complete copies on. Every step can be there already.</summary>
     /// <param name="held">The world, if it is still there</param>
-    static string? Forward(string world, Plan plan, Held? held, Action? before)
+    /// <param name="now">How the world is, if not as in the plan</param>
+    static string? Forward(string world, Plan plan, Held? held, Action? before, State? now = null)
     {
-        PutStub(world, held, plan.World, before);
+        PutStub(world, held, now ?? plan.World, before);
         RemoveLog(world, plan.World.Log, before);
         Write(world, plan with { Phase = Phase.Replacing }, before);
         before?.Invoke();
@@ -305,22 +395,29 @@ internal static class Exchange
         SafeFiles.FlushFolderOf(world);
     }
 
-    /// <summary>The old world takes its place again. The copies stay until it is there as a whole.</summary>
-    static Outcome PutBack(string world, Plan plan, Action? before, out string? kept)
+    /// <summary>The old world takes its place again. It is moved there, after its log: there may be no room for a copy.</summary>
+    /// <param name="copied">What was in its place and has been copied already, if it was of no use</param>
+    static Outcome PutBack(string world, Plan plan, Action? before, out string? kept, State? copied = null)
     {
         kept = null;
-        if (plan.Phase != Phase.PuttingBack) Write(world, plan with { Phase = Phase.PuttingBack }, before);
+        if (plan.Phase != Phase.PuttingBack)
+        {
+            plan = plan with { Phase = Phase.PuttingBack };
+            Write(world, plan, before);
+        }
         for (int tries = 0; ; tries++)
         {
             var now = StateOf(world);
             if (now == plan.World)
             {
-                // The copies go only while nobody can change what is there.
+                // The note may only say so while nobody can change what is there.
                 using var held = Held.Take(world);
                 if (held == null || held.State(world) == now)
                 {
-                    // With half of the copies gone, and someone playing, it would look as if there was something to put back.
+                    // With half of it gone, and someone playing, it would look as if there was something to put back.
                     Write(world, plan with { Phase = Phase.Back }, before);
+                    // Windows doesn't let a name of an open file be deleted, not even its second one. From here on, the world isn't looked at any more.
+                    held?.Dispose();
                     ClearUp(world, before);
                     return Outcome.PutBack;
                 }
@@ -329,19 +426,39 @@ internal static class Exchange
                 continue;
             }
             if (tries == 5) throw new InUseException(world);
-            // If a copy was damaged since then, it is still the best there is.
-            var aim = new State(StateOf(world + Old).World, SumOrNone(world + Old + Log));
-            if (IsWorld(world) && now.World == aim.World && now.Log == None && aim.Log != None)
+            if (SafeFiles.IsSameFile(world, world + Old))
             {
-                // Only the log is missing. Nobody may use the world until it is there: it would be the log of another state then. There is a copy, so the stub
-                // takes its place, and both come back as from the beginning.
+                // It was in its place already, about to leave it again for its log, and somebody has used it. Now it is just the world.
+                before?.Invoke();
+                SafeFiles.Delete(world + Old);
+            }
+            bool aside = File.Exists(world + Old), there = IsWorld(world);
+            // If it was damaged since then, it is still the best there is.
+            var aim = new State(aside ? Sum(world + Old) : there && now.World == plan.World.World ? now.World : None, SumOrNone(world + Old + Log));
+            if (there && now.World == aim.World && aim.Log != None && (now.Log == None || LogIsLost(world, now, aim)))
+            {
+                // Only the log is missing or damaged. Nobody may use the world until it is there: it would be the log of another state then. So the stub takes its place, and
+                // both come back as from the beginning.
                 using var held = Held.Take(world);
-                if (held != null && held.State(world) == now) PutStub(world, held, now, before);
+                if (held != null && held.State(world) == now)
+                {
+                    if (!aside) SetAside(world, held, now.World, before);
+                    PutStub(world, held, now, before);
+                }
                 continue;
             }
-            bool copied = IsWorld(world);
-            if (copied && (now == aim || StaysThere(world, before)))
+            // Then the old world was back with its log, and has been used since. Whether it can still be opened doesn't matter: there is no better one.
+            bool back = there && !aside && plan.World.World != None;
+            if (back && InUse(world)) throw new InUseException(world);
+            if (back || there && (now == aim || now != copied && StaysThere(world, false, before)))
             {
+                if (back)
+                {
+                    // It belongs to nothing any more.
+                    KeepLog(world, now, plan.World, before);
+                    before?.Invoke();
+                    SafeFiles.Delete(world + Old + Log);
+                }
                 kept = Stay(world, plan, before);
                 return now == aim ? Outcome.PutBack : Outcome.Stayed;
             }
@@ -352,11 +469,16 @@ internal static class Exchange
                 RemoveNote(world);
                 throw new IOException($"Neither the new world {world + New} nor the old one {world + Old} can be found. Restore a backup");
             }
+            if (aim != plan.World)
+            {
+                // Once it is moved, only the note says that this is what was meant to be there.
+                plan = plan with { World = aim };
+                Write(world, plan, before);
+            }
             PutStub(world, null, now, before);
             before?.Invoke();
-            // Makes room for the copies.
             SafeFiles.Delete(world + New);
-            RemoveLog(world, copied ? now.Log : aim.Log, before);
+            RemoveLog(world, there ? now.Log : aim.Log, before);
             if (aim.Log != None)
             {
                 before?.Invoke();
@@ -364,17 +486,21 @@ internal static class Exchange
             }
             before?.Invoke();
             if (aim.World == None) SafeFiles.Delete(world);
-            else SafeFiles.Copy(world + Old, world);
+            // A disk that knows no links may not replace a file in one step for sure, either. There was room for a copy, and if there still is, the other stays until this one is complete.
+            else if (!SafeFiles.KnowsLinks(world) && !(FreeBeside(world) < Size(world + Old) + Spare)) SafeFiles.Copy(world + Old, world);
+            else SafeFiles.Replace(world + Old, world);
             SafeFiles.FlushFolderOf(world);
         }
     }
 
-    /// <summary>Copies what isn't copied yet, and looks at the copies again.</summary>
+    /// <summary>What isn't set aside yet: the world gets its second name, and the log is copied.</summary>
     static State SetAside(string world, Held? held, Action? before)
     {
         string log = None, file = None;
         if (Size(world + Log) > 0)
         {
+            // Without it, a power cut could take the last saves while the note says that all is as it was.
+            SafeFiles.Flush(world + Log);
             log = Sum(world + Log);
             if (SumOrNone(world + Old + Log) != log)
             {
@@ -386,14 +512,26 @@ internal static class Exchange
         if (held != null)
         {
             file = held.Sum();
-            if (SumOrNone(world + Old) != file)
-            {
-                before?.Invoke();
-                held.CopyTo(world + Old);
-                if (Sum(world + Old) != file) throw new IOException("A copy is not the same as the world. Look at the disk");
-            }
+            SetAside(world, held, file, before);
         }
         return new(file, log);
+    }
+
+    /// <param name="sum">Of the world as it is now</param>
+    static void SetAside(string world, Held held, string sum, Action? before)
+    {
+        // Whoever has written to it may have been killed before the system had it on the disk, and its log goes soon.
+        held.Flush(world);
+        // Only if it is another file may it be opened, see Held.
+        if (SafeFiles.IsSameFile(world, world + Old) || SumOrNone(world + Old) == sum) return;
+        before?.Invoke();
+        SafeFiles.Delete(world + Old);
+        // Asked first with another file: on Windows, a name that turns out to be of no use can't be deleted while the world is open.
+        if (SafeFiles.KnowsLinks(world) && SafeFiles.Link(world, world + Old)) return;
+        if (FreeBeside(world) is { } free && free < held.Length + Spare)
+            throw new IOException($"On this disk, the world can't just get another name and has to be copied, and only {Outside.Report.Readable(free)} are free there");
+        held.CopyTo(world + Old);
+        if (Sum(world + Old) != sum) throw new IOException("A copy is not the same as the world. Look at the disk");
     }
 
     /// <returns>The lasting name of the old world, if there is one</returns>
@@ -510,6 +648,11 @@ internal static class Exchange
         return new(File.Exists(world) ? Sum(world) : None, SumOrNone(world + Log));
     }
 
+    /// <summary>For the note and what others write there.</summary>
+    const long Spare = 16L << 20;
+
+    static long? FreeBeside(string world) => SafeFiles.FreeSpace(Path.GetDirectoryName(world)!);
+
     static long Size(string file) => new FileInfo(file) is { Exists: true } info ? info.Length : 0;
 
     static IOException JournalError(string world) => new($"{world}{Journal} is there: a step was cut off. Open the world once with the game, which undoes it");
@@ -559,17 +702,32 @@ internal static class Exchange
 
     /// <summary>
     /// The world, locked and open for reading. On Linux and Mac, a program loses its locks on a file as soon as it closes that file anywhere, so while this is
-    /// held, the world is only read through it.
+    /// held, the world is only read through it, and never under its second name.
     /// </summary>
     sealed class Held : IDisposable
     {
+        // What SQLite locks: 512 bytes, 1 GB into the file.
+        const long LockAt = 1L << 30;
+        const int LockLength = 512, LockViolation = unchecked((int)0x80070021);
+
         readonly FileStream file;
+        readonly AroundLock around;
         readonly SqliteConnection? connection;
 
         Held(string world)
         {
-            file = new(world, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            try { connection = Lock(world); }
+            // Without a buffer, which would read on into the locked bytes.
+            file = new(world, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 0);
+            try
+            {
+                around = new(file, LockAt, LockLength);
+                connection = Lock(world);
+            }
+            catch (IOException e) when (e.HResult == LockViolation)
+            {
+                file.Dispose();
+                throw new InUseException(world);
+            }
             catch
             {
                 file.Dispose();
@@ -581,16 +739,25 @@ internal static class Exchange
 
         public string Sum()
         {
-            file.Position = 0;
-            return Convert.ToHexString(SHA256.HashData(file));
+            around.Position = 0;
+            return Convert.ToHexString(SHA256.HashData(around));
         }
+
+        public long Length => file.Length;
 
         public State State(string world) => new(Sum(), SumOrNone(world + Log));
 
+        public void Flush(string world)
+        {
+            // Windows wants the right to write for this, and doesn't let go of locks when the file is closed.
+            if (OperatingSystem.IsWindows()) SafeFiles.Flush(world);
+            else SafeFiles.Flush(file);
+        }
+
         public void CopyTo(string target)
         {
-            file.Position = 0;
-            SafeFiles.Copy(file, target);
+            around.Position = 0;
+            SafeFiles.Copy(around, target);
         }
 
         public void Dispose()

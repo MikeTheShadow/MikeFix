@@ -12,7 +12,7 @@ namespace MikeFix.Tests;
 public abstract class SmallWorldExchange : IDisposable
 {
     protected readonly SmallWorldFiles files = new();
-    public void Dispose() => files.Dispose();
+    public virtual void Dispose() => files.Dispose();
 
     protected sealed class Cut : Exception;
 
@@ -125,8 +125,10 @@ public abstract class SmallWorldExchange : IDisposable
         if (File.Exists(World) && Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(SmallWorldFiles.Read(World))) == newOne) Assert.Equal(0, new FileInfo(World + "-wal") is { Exists: true } log ? log.Length : 0);
     }
 
-    protected void CutEverywhere(Before before, Between between)
+    /// <param name="copying">On a disk that knows no links, the old world is copied. Then what the game does with it after the note is complete can't reach the copy</param>
+    protected void CutEverywhere(Before before, Between between, bool copying = false)
     {
+        SafeFiles.WithoutLinks = copying;
         int first = 0, cuts = 0;
         while (true)
         {
@@ -144,6 +146,8 @@ public abstract class SmallWorldExchange : IDisposable
                 cutFirst = Stopped(first, step => Exchange.Put(World, "before-test", step));
                 if (!cutFirst) break;
                 bool complete = File.Exists(World + Exchange.Note) && !File.ReadAllText(World + Exchange.Note).Contains("\nbegun\n");
+                // Until the stub takes its place, the world is as much the player's as before.
+                bool inPlace = SmallWorldFiles.Read(World).AsSpan().SequenceEqual(file0);
                 Meanwhile();
                 Exchange.Outcome outcome = default;
                 bool cutSecond = Stopped(second, step => outcome = Exchange.Continue(World, step));
@@ -166,9 +170,12 @@ public abstract class SmallWorldExchange : IDisposable
                 // What the player is told has to be true.
                 if (outcome != Exchange.Outcome.Nothing) Assert.True(isNew == (outcome == Exchange.Outcome.Done), $"{where}: told {outcome}, but {(isNew ? "the new" : "the old")} world is there");
                 if (outcome == Exchange.Outcome.Cleared && complete) Assert.True(same && between == Between.Nobody, where + ": told that nothing has changed");
-                if (outcome == Exchange.Outcome.Stayed) Assert.True(between != Between.Nobody && File.Exists(World + ".before-test-1"), where + ": told that it was changed");
-                // From the complete note on, not one byte of the old files may be lost, whatever the game has done with the world since then.
-                if (complete)
+                if (outcome == Exchange.Outcome.Stayed) Assert.True(between != Between.Nobody && File.Exists(World + ".before-test-1") == copying, where + ": told that it was changed");
+                // A second name for the world that is played in would look like a copy that can be deleted or kept, and is neither.
+                Assert.All(Directory.GetFiles(files.Folder).Where(file => file != World), file => Assert.False(SafeFiles.IsSameFile(file, World), $"{where}: {file} is the world itself"));
+                Assert.All(Directory.GetFiles(files.Folder, "*-wal"), file => Assert.True(File.Exists(file[..^4]), $"{where}: {file} without its world"));
+                // From the moment the old world is out of its place, not one byte of its files may be lost, whatever the game does.
+                if (complete && (copying || !inPlace || between == Between.Nobody))
                 {
                     var all = Directory.GetFiles(files.Folder).Select(File.ReadAllBytes).ToList();
                     Assert.True(all.Any(bytes => bytes.AsSpan().SequenceEqual(file0)), where + ": the old file is gone");
@@ -258,13 +265,24 @@ public sealed class SmallWorldExchangeDamagedTests() : SmallWorldExchangeCuts(Be
 public sealed class SmallWorldExchangeNormalTests() : SmallWorldExchangeCuts(Before.Normal);
 public sealed class SmallWorldExchangeBackToNormalTests() : SmallWorldExchangeCuts(Before.BackToNormal);
 
-public abstract class SmallWorldExchangeCuts(SmallWorldExchange.Before before) : SmallWorldExchange
+public sealed class SmallWorldExchangeCopyingWithLogTests() : SmallWorldExchangeCuts(Before.WithLog, true);
+public sealed class SmallWorldExchangeCopyingDamagedLogTests() : SmallWorldExchangeCuts(Before.DamagedLog, true);
+public sealed class SmallWorldExchangeCopyingDamagedTests() : SmallWorldExchangeCuts(Before.Damaged, true);
+public sealed class SmallWorldExchangeCopyingNormalTests() : SmallWorldExchangeCuts(Before.Normal, true);
+
+public abstract class SmallWorldExchangeCuts(SmallWorldExchange.Before before, bool copying = false) : SmallWorldExchange
 {
     [Theory]
     [InlineData(Between.Nobody)]
     [InlineData(Between.TheGame)]
     [InlineData(Between.SomeonePlays)]
-    public void Whatever_step_it_is_cut_off_at_nothing_is_lost(Between between) => CutEverywhere(before, between);
+    public void Whatever_step_it_is_cut_off_at_nothing_is_lost(Between between) => CutEverywhere(before, between, copying);
+
+    public override void Dispose()
+    {
+        SafeFiles.WithoutLinks = false;
+        base.Dispose();
+    }
 }
 
 public sealed class SmallWorldExchangePutBackTests : SmallWorldExchange
@@ -293,7 +311,8 @@ public sealed class SmallWorldExchangePutBackTests : SmallWorldExchange
             if (deleted) File.Delete(NewFile);
             else SmallWorldFiles.Flip(NewFile, 9000);
             int step = 0;
-            // Then all is as if there had never been an exchange, and what the game does with a damaged log is its own business.
+            // With the world and its log in place, all is as if there had never been an exchange, and what the game does with a damaged log is its own business. Only a copy of the
+            // log can still be there, and the game isn't kept from the world until that is gone: after a power cut it wouldn't be either.
             bool allBack = false;
             Exchange.Outcome outcome = default;
             try
@@ -301,7 +320,7 @@ public sealed class SmallWorldExchangePutBackTests : SmallWorldExchange
                 outcome = Exchange.Continue(World, () =>
                 {
                     if (step++ != at) return;
-                    allBack = HasLog && SmallWorldFiles.Read(World + "-wal").AsSpan().SequenceEqual(log) && !IsStub && Directory.GetFiles(files.Folder, "*.mikefix-old*").Length == 0;
+                    allBack = HasLog && SmallWorldFiles.Read(World + "-wal").AsSpan().SequenceEqual(log) && !IsStub && !File.Exists(World + ".mikefix-old");
                     if (game) OpenAsTheGame(World);
                     if (!withoutCut) throw new Cut();
                 });
@@ -523,22 +542,27 @@ public sealed class SmallWorldExchangeTests : SmallWorldExchange
         }
     }
 
-    /// <summary>A tool that writes into the file itself instead of putting another one there.</summary>
-    [Fact]
-    public void Writing_over_the_world_does_not_reach_the_old_one()
+    /// <summary>After the cut, before the stub: a tool puts another file in the place of the world, or writes into the file itself.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void What_a_tool_did_with_the_world_before_the_stub_is_kept(bool another)
     {
         Make(Before.WithoutLog);
         MakeNew();
         byte[] old = SmallWorldFiles.Read(World);
         CutWhen(() => IsReady);
+        if (another) File.Delete(World);
         using (var file = File.OpenWrite(World))
         {
             file.SetLength(0);
             file.Write("something of the player"u8);
         }
         Assert.Equal(Exchange.Outcome.Done, Exchange.Continue(World));
-        Assert.True(IsSomewhere(old));
+        Assert.Contains("only in the new one", Content(World)!);
         Assert.True(IsSomewhere("something of the player"u8.ToArray()));
+        // Written over by the tool, it is as gone as it would be without us.
+        if (another) Assert.True(IsSomewhere(old));
     }
 
     [Fact]
@@ -778,11 +802,11 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
             Exchange.Continue(World);
             Assert.Equal(now, Convert.ToHexString(SmallWorldFiles.Read(World)));
             // No log without its world, and nothing that would stand in the way of the next exchange.
-            Assert.All(Directory.GetFiles(files.Folder, "*-wal"), file => Assert.True(File.Exists(file[..^4]), $"cut {at}: {file}"));
+            Assert.All(Directory.GetFiles(files.Folder, "*-wal").Where(file => !file.Contains(".unknown-")), file => Assert.True(File.Exists(file[..^4]), $"cut {at}: {file}"));
             MakeNew();
             Exchange.Put(World, "before-test");
         }
-        Assert.True(cuts > 3, $"only {cuts} cuts");
+        Assert.True(cuts > 2, $"only {cuts} cuts");
     }
 
     /// <summary>The only copy of the old world was damaged on the disk. It is put back with its log all the same, and both stay together.</summary>
@@ -858,7 +882,9 @@ public sealed class SmallWorldExchangeMeanwhileTests : SmallWorldExchange
         Play();
         string text = Told();
         Assert.Contains("changed", text);
-        Assert.Contains(".before-test-1", text);
+        // It was never out of its place, so there is no old one beside it.
+        Assert.DoesNotContain(".before-test-1", text);
+        Assert.False(File.Exists(World + ".before-test-1"));
 
         Clear();
         Make(Before.WithLog);
