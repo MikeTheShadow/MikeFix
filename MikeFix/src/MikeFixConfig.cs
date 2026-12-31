@@ -495,6 +495,10 @@ public class MikeFixConfig
     [Group(Group.Fixes)]
     public bool CompatCommand = true;
 
+    /// <summary>The commands "/mikefix config" on the server and ".mikefix config" on the client, which show these settings and change them in the file.</summary>
+    [Group(Group.Fixes)]
+    public bool ConfigCommand = true;
+
     /// <summary>
     /// When the window is closed in a singleplayer world, the game doesn't wait until the world is saved. Keep the
     /// window open until it is. Also when the computer is shut down or the user logs out; that no longer crashes the
@@ -603,7 +607,10 @@ public static class ConfigStore
     }
 
     /// <summary>What the file says now, which may differ from the settings in use. The defaults if there is none.</summary>
-    public static MikeFixConfig Read(string path) => File.Exists(path) ? Parse(File.ReadAllText(path), out _) : new();
+    public static MikeFixConfig Read(string path)
+    {
+        lock (changing) return File.Exists(path) ? Parse(File.ReadAllText(path), out _) : new(); // on Windows a file can't be replaced while it is being read
+    }
 
     /// <summary>Changes the file, not the settings in use. Whatever else was edited in it since the start stays.</summary>
     /// <exception cref="Exception">The file can't be read or written. It is left as it is.</exception>

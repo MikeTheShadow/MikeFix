@@ -6,6 +6,7 @@ using Xunit;
 
 namespace MikeFix.Tests;
 
+[Collection("config")]
 public class CreativeSearchTests
 {
     [Fact]

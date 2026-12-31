@@ -2,7 +2,7 @@
 
 A mod that fixes a lot of issues that start to appear in larger modpacks and long playthrus, for Vintage Story 1.22 (mod id `mikefix`,
 formerly "Data Compaction"). It lowers memory use, makes loading, the handbook, crafting and saving faster, and prevents some crashes.
-Every feature can be switched off in `ModConfig/mikefix.json`. Nothing is required on the other
+Every feature can be switched off in `ModConfig/mikefix.json` or with the command `.mikefix config`. Nothing is required on the other
 side: the host and each player can install it independently. On a server without MikeFix, everything marked "Client" or "Both" works for you.
 Crafting is the exception: with a big mod pack the server freezes in its own slow search, so there it needs MikeFix as well.
 
@@ -129,6 +129,7 @@ Problems of the game and of mods.
 | `AcceptCheckedMods` | Some mods' changes have been read and work together with the feature that speeds up the same code, so that feature stays on: crafting with Toolsmith 1.2.20 and XLib Fork 1.0.44, and the handbook with Toolsmith. This goes by the mod's code, not its version: once an update changes that code, the feature steps aside again. | Both |
 | `IgnorePatchesFrom` | Empty by default. Mods that features don't step aside for although nobody has checked them, as `"modid"`, or `"modid:Setting"` for one feature. Only for crafting, the handbook and the help for building, where a mistake does no lasting harm. Easier with the command below. | Both |
 | `CompatCommand` | `.mikefix compat` lists the mods that features step aside for in your game, and `/mikefix compat` those on the server (for admins). `ignore <number>` says what could go wrong and, with `confirm`, adds the mod to `IgnorePatchesFrom`; `restore <number>` takes it out again. Both count from the next time you join, on a dedicated server from its next start. Crafting is done on both sides, so in multiplayer a mod has to be ignored on both. | Both |
+| `ConfigCommand` | `.mikefix config` shows which settings of your game differ from their defaults, and `/mikefix config` those of the server (for admins). `.mikefix config handbook` shows all with that in their name. `.mikefix config CompactHeapAfterLoad off` changes one in `mikefix.json`; `on`, a number or `default` work too. Counts from the next time you join, on a dedicated server from its next start. | Both |
 | `FinishSavingBeforeClosing` | When the window is closed inside a singleplayer world, the game doesn't wait until the world is saved, so the last minutes can be lost. Keeps the window open on the "shutting down" screen until the save is done, also at logout or shutdown. If the server hangs, closing the window again after two minutes closes it. At logout or shutdown the game often crashed, because it closed the world while still drawing it; it now closes in good order, on other people's servers too. | Client/host |
 | `FreeMenuMusic`, `FreeSentChunks`, `FixInventoryGridLeak` | Things the game no longer needs but kept: the menu's music while you play, the chunks last sent to a player, and the old slots each time the creative inventory is built anew (33 MB). |
 

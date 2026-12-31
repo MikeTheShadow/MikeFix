@@ -27,17 +27,20 @@ internal static class CreativeSearchPatch
     }
 
     static readonly ConditionalWeakTable<object, Loading> worlds = new();
-    static readonly AccessTools.FieldRef<ClientSystem, ClientMain> gameOf = AccessTools.FieldRefAccess<ClientSystem, ClientMain>("game");
+    // Set in Apply: if one of them is missing in another version of the game, only this feature may fail, and not Running, which is asked for either way.
+    static AccessTools.FieldRef<ClientSystem, ClientMain> gameOf = null!;
+    static Action<CreativeTabs, IWorldAccessor> create = null!;
 
     public static void Apply(Harmony harmony)
     {
+        var search = AccessTools.Method(typeof(CreativeTabs), "CreateSearchCache") ?? throw new MissingMethodException("CreativeTabs.CreateSearchCache");
+        create = search.CreateDelegate<Action<CreativeTabs, IWorldAccessor>>();
+        gameOf = AccessTools.FieldRefAccess<ClientSystem, ClientMain>("game");
         harmony.Patch(AccessTools.Method(typeof(ClientSystemStartup), "HandleLevelFinalize") ?? throw new MissingMethodException("ClientSystemStartup.HandleLevelFinalize"),
             finalizer: new HarmonyMethod(typeof(CreativeSearchPatch), nameof(Loaded)));
-        harmony.Patch(AccessTools.Method(typeof(CreativeTabs), "CreateSearchCache") ?? throw new MissingMethodException("CreativeTabs.CreateSearchCache"),
+        harmony.Patch(search,
             prefix: new HarmonyMethod(typeof(CreativeSearchPatch), nameof(Prefix)), finalizer: new HarmonyMethod(typeof(CreativeSearchPatch), nameof(Finalizer)));
     }
-
-    static readonly Action<CreativeTabs, IWorldAccessor> create = AccessTools.Method(typeof(CreativeTabs), "CreateSearchCache").CreateDelegate<Action<CreativeTabs, IWorldAccessor>>();
 
     static int running;
 
