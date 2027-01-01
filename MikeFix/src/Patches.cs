@@ -60,6 +60,7 @@ internal static class Patches
         ("saved land", (harmony, log) => SavedLandPatch.Apply(harmony)),
         ("chunk thread", (harmony, log) => ChunkThreadRestPatch.Apply(harmony)),
         ("chunk meshes", (harmony, log) => ChunkMeshesPatch.Apply(harmony)),
+        ("lost chunks", (harmony, log) => LostChunksPatch.Apply(harmony)),
         ("ore veins", (harmony, log) => OreVeinsPatch.Apply(harmony)),
         ("ore vein outlines", (harmony, log) => OreNoisePatch.Apply(harmony, log)),
         ("caves", (harmony, log) => CaveReachPatch.Apply(harmony)),

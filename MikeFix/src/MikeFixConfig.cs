@@ -364,6 +364,13 @@ public class MikeFixConfig
     public bool PreventInvalidMotionCrash = true;
 
     /// <summary>
+    /// The game pauses the drawing of chunks for a moment while it notes many changed lights, and could lose the chunk it was about to draw: a hole in the land, or a chunk
+    /// that doesn't show what was built there. Draw it after the pause.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool DrawChunksAfterPause = true;
+
+    /// <summary>
     /// A recipe that needs a liquid of a mod that isn't there crashed the game as soon as the handbook drew it. Draw the container empty instead.
     /// </summary>
     [Group(Group.Fixes)]

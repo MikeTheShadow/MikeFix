@@ -183,6 +183,7 @@ virtual System.Void Vintagestory.API.Common.RecipeBase::GenerateOutputStack(Vint
 virtual System.Void Vintagestory.API.Common.RecipeBase::MergeIngredientStacks(Vintagestory.API.Common.ItemSlot[] slots, System.Collections.Generic.List`1<System.ValueTuple`2<Vintagestory.API.Common.ItemStack, Vintagestory.API.Common.IRecipeIngredient>> stacks, Vintagestory.API.Common.IRecipeIngredient[] ingredients, Vintagestory.API.Common.IWorldAccessor world) = 53DD89D34E700C52
 virtual System.Void Vintagestory.API.Common.RecipeBase::MergeStacks(Vintagestory.API.Common.ItemSlot[] slots, System.Collections.Generic.List`1<Vintagestory.API.Common.ItemStack> stacks) = 18BB92463DC98448
 virtual System.Void Vintagestory.API.Datastructures.TreeAttribute::FromBytes(System.IO.BinaryReader stream) = 25227B5463E8D8E6
+virtual System.Void Vintagestory.Client.NoObf.ChunkTesselatorManager::OnSeperateThreadGameTick(System.Single dt) = 1641A061A6AF72C6
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::DeleteMesh(Vintagestory.API.Client.MeshRef modelref) = 2E69EB1E5828E311
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::GLDeleteTexture(System.Int32 id) = 42E1DAEE1AF1892E
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::LoadIntoTexture(Vintagestory.API.Common.IBitmap srcBmp, System.Int32 targetTextureId, System.Int32 destX, System.Int32 destY, System.Boolean generateMipmaps) = 66D5478C4173606C
