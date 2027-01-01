@@ -15,7 +15,7 @@ namespace MikeFix.SmallWorlds;
 /// <param name="note">For the log</param>
 internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, Func<long, bool> isRegionLoaded, Action<string> note) : IDisposable
 {
-    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20;
+    const int AtOnce = 32, RegionsAtOnce = 4, WaitMs = 5000, LeastRestMs = 20, LongestRestMs = 60_000;
 
     /// <summary>In complete columns. Fewer say too little about a world, and are little to save.</summary>
     public const int Least = 250;
@@ -76,6 +76,12 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
     /// <summary>What fails once may fail every time, and each time is a long text in the log.</summary>
     internal static int WaitAfter(int failures) => failures >= 8 ? 600_000 : Math.Min(600_000, WaitMs << failures);
 
+    /// <summary>
+    /// How long to rest after a piece of work. At least as long as it took: the game needs the processor more. And while it is put in place, nobody can read land from the
+    /// world, the game included, which takes long on a slow disk. So that is never more than a tenth of the time.
+    /// </summary>
+    internal static int RestAfter(long workMs, long heldMs) => (int)Math.Clamp(Math.Max(workMs, heldMs * 9), LeastRestMs, LongestRestMs);
+
     void Run()
     {
         var time = new Stopwatch();
@@ -83,6 +89,7 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
         while (!stop.IsCancellationRequested)
         {
             bool more = false;
+            long held = store.HeldBesideMs;
             time.Restart();
             try
             {
@@ -97,8 +104,7 @@ internal sealed class WorldPacker(WorldStore store, Func<long, bool> isLoaded, F
                 failures++;
                 Quietly($"Packing failed, and is tried again later: {e}");
             }
-            // As long a rest as the work took: the game needs the processor more.
-            stop.Token.WaitHandle.WaitOne(more ? Math.Max(LeastRestMs, (int)time.ElapsedMilliseconds) : WaitAfter(failures));
+            stop.Token.WaitHandle.WaitOne(more ? RestAfter(time.ElapsedMilliseconds, store.HeldBesideMs - held) : WaitAfter(failures));
         }
     }
 

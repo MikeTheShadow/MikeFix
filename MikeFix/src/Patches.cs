@@ -10,6 +10,8 @@ using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using Vintagestory.API.Common;
 using Vintagestory.API.MathTools;
+using Vintagestory.API.Util;
+using Vintagestory.Common;
 using Vintagestory.GameContent;
 
 namespace MikeFix;
@@ -46,6 +48,7 @@ internal static class Patches
         (SoundMemoryPatch.Name, (harmony, log) => SoundMemoryPatch.Apply(harmony)),
         ("far shadows", (harmony, log) => FarShadowsPatch.Apply(harmony)),
         ("motion guard", (harmony, log) => MotionGuardPatch.Apply(harmony)),
+        ("position guard", (harmony, log) => PositionGuardPatch.Apply(harmony)),
         ("missing liquids", (harmony, log) => LiquidPicturePatch.Apply(harmony)),
         (CreativeSearchPatch.Name, (harmony, log) => CreativeSearchPatch.Apply(harmony)),
         ("broken handbook pages", (harmony, log) => BrokenPagePatch.Apply(harmony)),
@@ -57,6 +60,8 @@ internal static class Patches
         ("handbook item pages", (harmony, log) => LazyPages.Apply(harmony)),
         ("saved land", (harmony, log) => SavedLandPatch.Apply(harmony)),
         ("chunk thread", (harmony, log) => ChunkThreadRestPatch.Apply(harmony)),
+        ("lost chunks", (harmony, log) => LostChunksPatch.Apply(harmony)),
+        ("clutter meshes", (harmony, log) => ClutterMeshesPatch.Apply(harmony)),
         ("chunk meshes", (harmony, log) => ChunkMeshesPatch.Apply(harmony)),
         ("ore veins", (harmony, log) => OreVeinsPatch.Apply(harmony)),
         ("ore vein outlines", (harmony, log) => OreNoisePatch.Apply(harmony, log)),
@@ -85,6 +90,34 @@ internal static class Patches
     [
         (LazyInventoryMeshesPatch.Name, ShapeUnloadingPatch.Name), // makes pictures when the game has already dropped the shapes and their files
     ];
+
+    /// <summary>
+    /// Small methods that one feature patches and another one's method calls. That other method is compiled anew when it is patched, and .NET copies small methods into it. If they are
+    /// patched only later, the copy stays as it was. Methods that the game itself has used a lot before any mod is loaded may contain copies anyway.
+    /// </summary>
+    static MethodBase?[] CalledEarly =>
+    [
+        AccessTools.Constructor(typeof(AssetLocation), [typeof(string), typeof(string)]),
+        AccessTools.Method(typeof(StringExtensions), nameof(StringExtensions.DeDuplicate)),
+        AccessTools.Method(typeof(BlockList), nameof(BlockList.PreAlloc)),
+        AccessTools.Method("Vintagestory.Client.NoObf.ClientMain:EnqueueGameLaunchTask"),
+        AccessTools.Method(typeof(BlockSchematic), nameof(BlockSchematic.Init)),
+    ];
+
+    /// <summary>Harmony's own way to forbid such copies, which it uses for each method at the moment it is patched. Without it, only some of the speed is lost.</summary>
+    internal static bool KeepCalledApart()
+    {
+        try
+        {
+            var platform = AccessTools.TypeByName("MonoMod.Core.Platforms.PlatformTriple");
+            var forbid = AccessTools.Method(platform, "TryDisableInlining", [typeof(MethodBase)]);
+            object? current = AccessTools.Property(platform, "Current").GetValue(null);
+            bool all = true;
+            foreach (var method in CalledEarly) all &= method != null && (bool)forbid.Invoke(current, [method])!;
+            return all;
+        }
+        catch (Exception) { return false; }
+    }
 
     /// <summary>The features that were applied and not taken back, each with the id of its patches and the methods they are on.</summary>
     static readonly ConcurrentDictionary<string, (string Id, MethodBase[] Methods)> applied = new();
@@ -115,6 +148,7 @@ internal static class Patches
 
     internal static List<string> Apply(IEnumerable<(string Name, Action<Harmony, ILogger> Apply)> wanted, Harmony harmony, ILogger log)
     {
+        KeepCalledApart();
         List<string> off = [.. wanted.Where(f => !Try(harmony, log, f.Name, f.Apply)).Select(f => f.Name)];
         foreach (var (name, other) in needs)
         {

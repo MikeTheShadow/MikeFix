@@ -1,3 +1,4 @@
+System.Boolean Vintagestory.API.Common.EntityPlayer::canStandUp() = 433646FF485DF6CF
 System.Boolean Vintagestory.API.Common.ItemStack::Satisfies(Vintagestory.API.Common.ItemStack sourceStack) = 395B13AF703F6E31
 System.Boolean Vintagestory.Client.NoObf.ChunkTesselator::CalculateVisibleFaces(System.Boolean skipChunkCenter, System.Int32 baseX, System.Int32 baseY, System.Int32 baseZ) = 56E882321AF044A0
 System.Boolean Vintagestory.Client.NoObf.ChunkTesselator::CalculateVisibleFaces_Fluids(System.Boolean skipChunkCenter, System.Int32 baseX, System.Int32 baseY, System.Int32 baseZ) = 024972EA262C9066
@@ -137,6 +138,7 @@ System.Void Vintagestory.Common.ModContainer::Unpack(System.String unpackPath) =
 System.Void Vintagestory.Common.ModContainer::Unpack(System.String unpackPath) = E7C6FA6D3B803CE1
 System.Void Vintagestory.Common.ModLoader::LoadMods(System.Collections.Generic.List`1<Vintagestory.Common.ModContainer> mods, System.Collections.Generic.IEnumerable`1<System.String> disabledModsByIdAndVersion) = EE76ECC595DFB24C
 System.Void Vintagestory.Common.ModLoader::LoadMods(Vintagestory.API.Common.EnumAppSide side, System.Collections.Generic.List`1<Vintagestory.Common.ModContainer> mods, System.Collections.Generic.IEnumerable`1<System.String> disabledModsByIdAndVersion) = 5434CD7C8FE3B2B7
+System.Void Vintagestory.GameContent.BEBehaviorShapeFromAttributes::MaybeInitialiseMesh_OffThread() = 7F12499C2F233F6A
 System.Void Vintagestory.GameContent.BlockEntityMicroBlock::TransformList(System.Int32 degrees, System.Nullable`1<Vintagestory.API.MathTools.EnumAxis> flipAroundAxis, System.Collections.Generic.List`1<System.UInt32> list) = 12DC726EA14794E3
 System.Void Vintagestory.GameContent.CollectibleBehaviorHandbookTextAndExtraInfo::addDropsInfo(Vintagestory.API.Client.ICoreClientAPI capi, Vintagestory.API.Common.ActionConsumable`1<System.String> openDetailPageFor, Vintagestory.API.Common.ItemStack stack, System.Collections.Generic.List`1<Vintagestory.API.Client.RichTextComponentBase> components, System.Single marginTop, System.Collections.Generic.List`1<Vintagestory.API.Common.ItemStack> breakBlocks) = 4523A8AFA8541F35
 System.Void Vintagestory.GameContent.CollectibleBehaviorHandbookTextAndExtraInfo::addEatenByInfo(Vintagestory.API.Client.ICoreClientAPI capi, Vintagestory.API.Common.ItemStack stack, System.Collections.Generic.List`1<Vintagestory.API.Client.RichTextComponentBase> components, System.Single marginTop) = 7FACC47743CD21C9
@@ -200,6 +202,7 @@ System.Void Vintagestory.ServerMods.NoObf.ResolvedVariant::AddCodePart(System.St
 System.Void Vintagestory.ServerMods.NoiseBase::InitPositionSeed(System.Int32 xPos, System.Int32 zPos) = 60558F4BA348F3D5
 Vintagestory.API.Client.MeshData Vintagestory.API.Client.MeshData::Clone() = 56C66BABB8B69029
 Vintagestory.API.Client.MeshData Vintagestory.API.Client.MeshData::CloneUsingRecycler() = 4B28D63B7E319942
+Vintagestory.API.Client.MeshData Vintagestory.GameContent.BEBehaviorShapeFromAttributes::TransformMesh(Vintagestory.API.Client.MeshData baseMesh, Vintagestory.GameContent.IShapeTypeProps cprops, System.Boolean forceClone) = 9C7300A91E8FAF34
 Vintagestory.API.Client.WorldInteraction[] Vintagestory.GameContent.<>c__DisplayClass1_0::<OnLoaded>b__0() = 8D3E895D64F59E91
 Vintagestory.API.Common.Block Vintagestory.ServerMods.NoObf.BlockType::CreateBlock(Vintagestory.API.Server.ICoreServerAPI api) = 26802FF6514A34BC
 Vintagestory.API.Common.Block Vintagestory.ServerMods.NoObf.BlockType::CreateBlock(Vintagestory.API.Server.ICoreServerAPI api) = 295B2FC6E385D8DF
@@ -274,6 +277,8 @@ virtual System.Boolean Vintagestory.API.Common.RecipeBase::MatchesShapeLess(Vint
 virtual System.Boolean Vintagestory.API.Config.TranslationService::HasTranslation(System.String key, System.Boolean findWildcarded, System.Boolean logErrors) = 747E906148DF5F5A
 virtual System.Boolean Vintagestory.API.Config.TranslationService::HasTranslation(System.String key, System.Boolean findWildcarded, System.Boolean logErrors) = 94E65F4682975001
 virtual System.Boolean Vintagestory.Client.NoObf.AudioMetaData::Load() = 90EB540A6E9DE00B
+virtual System.Boolean Vintagestory.GameContent.BEBehaviorRockRubbleFromAttributes::OnTesselation(Vintagestory.API.Client.ITerrainMeshPool mesher, Vintagestory.API.Client.ITesselatorAPI tessThreadTesselator) = B638EF81ECC87BA3
+virtual System.Boolean Vintagestory.GameContent.BEBehaviorShapeFromAttributes::OnTesselation(Vintagestory.API.Client.ITerrainMeshPool mesher, Vintagestory.API.Client.ITesselatorAPI tessThreadTesselator) = 382B0B1177D59514
 virtual System.Boolean Vintagestory.GameContent.BlockContainer::Equals(Vintagestory.API.Common.ItemStack thisStack, Vintagestory.API.Common.ItemStack otherStack, System.String[] ignoreAttributeSubTrees) = A1DFD48FC8B336ED
 virtual System.Boolean Vintagestory.GameContent.BlockMicroBlock::Equals(Vintagestory.API.Common.ItemStack thisStack, Vintagestory.API.Common.ItemStack otherStack, System.String[] ignoreAttributeSubTrees) = B048C6CF514039B4
 virtual System.Collections.Generic.IEnumerable`1<Vintagestory.API.Common.ModSystem> Vintagestory.Common.ModLoader::get_Systems() = 238A85A29F9ACB2E
@@ -321,11 +326,13 @@ virtual System.Void Vintagestory.API.Common.BlockSchematic::PlaceDecors(Vintages
 virtual System.Void Vintagestory.API.Common.BlockSchematic::PlaceDecors(Vintagestory.Datastructures.SchematicPlacementData data, Vintagestory.API.MathTools.Rectanglei rect) = 80FF1B60EDBE919F
 virtual System.Void Vintagestory.API.Common.BlockSchematic::TransformWhilePacked(Vintagestory.API.Common.IWorldAccessor worldForResolve, Vintagestory.API.Common.EnumOrigin aroundOrigin, System.Int32 angle, System.Nullable`1<Vintagestory.API.MathTools.EnumAxis> flipAxis) = EA2D66F1586B95B4
 virtual System.Void Vintagestory.API.Common.BlockSchematic::TransformWhilePacked(Vintagestory.API.Common.IWorldAccessor worldForResolve, Vintagestory.API.Common.EnumOrigin aroundOrigin, System.Int32 angle, System.Nullable`1<Vintagestory.API.MathTools.EnumAxis> flipAxis) = EEC8925B75DD123A
+virtual System.Void Vintagestory.API.Common.EntityPlayer::OnGameTick(System.Single dt) = 249472E06BCBFD7E
 virtual System.Void Vintagestory.API.Common.RecipeBase::GenerateOutputStack(Vintagestory.API.Common.ItemSlot[] inputSlots, Vintagestory.API.Common.ItemSlot outputSlot) = ADD7D5B465808F4A
 virtual System.Void Vintagestory.API.Common.RecipeBase::MergeIngredientStacks(Vintagestory.API.Common.ItemSlot[] slots, System.Collections.Generic.List`1<System.ValueTuple`2<Vintagestory.API.Common.ItemStack, Vintagestory.API.Common.IRecipeIngredient>> stacks, Vintagestory.API.Common.IRecipeIngredient[] ingredients, Vintagestory.API.Common.IWorldAccessor world) = 53DD89D34E700C52
 virtual System.Void Vintagestory.API.Common.RecipeBase::MergeStacks(Vintagestory.API.Common.ItemSlot[] slots, System.Collections.Generic.List`1<Vintagestory.API.Common.ItemStack> stacks) = 18BB92463DC98448
 virtual System.Void Vintagestory.API.Datastructures.TreeAttribute::FromBytes(System.IO.BinaryReader stream) = 25227B5463E8D8E6
 virtual System.Void Vintagestory.API.Datastructures.TreeAttribute::FromBytes(Vintagestory.API.Datastructures.BinarySpanReader& reader) = FA70B460F46DA8B7
+virtual System.Void Vintagestory.Client.NoObf.ChunkTesselatorManager::OnSeperateThreadGameTick(System.Single dt) = 1641A061A6AF72C6
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::DeleteMesh(Vintagestory.API.Client.MeshRef modelref) = 2E69EB1E5828E311
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::GLDeleteTexture(System.Int32 id) = 42E1DAEE1AF1892E
 virtual System.Void Vintagestory.Client.NoObf.ClientPlatformWindows::LoadIntoTexture(Vintagestory.API.Common.IBitmap srcBmp, System.Int32 targetTextureId, System.Int32 destX, System.Int32 destY, System.Boolean generateMipmaps) = 66D5478C4173606C
@@ -344,6 +351,8 @@ virtual System.Void Vintagestory.Common.ChunkData::SetBlocklight(System.Int32 in
 virtual System.Void Vintagestory.Common.ChunkData::SetFluid(System.Int32 index3d, System.Int32 value) = 2A117F7C74531672
 virtual System.Void Vintagestory.Common.ChunkData::SetSunlight(System.Int32 index3d, System.Int32 sunLevel) = 504064261961780B
 virtual System.Void Vintagestory.Common.ChunkData::set_Item(System.Int32 index3d, System.Int32 value) = BA81112AD08267C4
+virtual System.Void Vintagestory.GameContent.BEBehaviorClutterBookshelf::loadMesh() = 2A5A2C856AD7B373
+virtual System.Void Vintagestory.GameContent.BEBehaviorShapeFromAttributes::loadMesh() = 991CA293F102F15A
 virtual System.Void Vintagestory.GameContent.BlockBehaviorDisplay::OnLoaded(Vintagestory.API.Common.ICoreAPI api) = 6FC216CC5FCA2A32
 virtual System.Void Vintagestory.GameContent.BlockBehaviorDisplay::OnLoaded(Vintagestory.API.Common.ICoreAPI api) = 9015FAA04DFA9458
 virtual System.Void Vintagestory.GameContent.BlockFruitTreeBranch::OnLoaded(Vintagestory.API.Common.ICoreAPI api) = 370B98AF19EA845F
@@ -375,6 +384,7 @@ virtual System.Void Vintagestory.ServerMods.GenDeposits::GeneratePartial(Vintage
 virtual System.Void Vintagestory.ServerMods.NoObf.ModRegistryObjectTypeLoader::AssetsLoaded(Vintagestory.API.Common.ICoreAPI coreApi) = 6B3D5CE540F2090A
 virtual System.Void Vintagestory.ServerMods.RecipeLoader::AssetsLoaded(Vintagestory.API.Common.ICoreAPI api) = DCA0E4459DB18FDB
 virtual Vintagestory.API.Client.FrameBufferRef Vintagestory.Client.NoObf.ClientPlatformWindows::CreateFramebuffer(Vintagestory.API.Client.FramebufferAttrs fbAttrs) = 8232349949055B87
+virtual Vintagestory.API.Client.MeshData Vintagestory.GameContent.BEBehaviorShapeFromAttributes::createMesh(Vintagestory.GameContent.IShapeTypeProps cprops, System.Boolean forLOD2) = 98A434E75D015E8C
 virtual Vintagestory.API.Client.MeshRef Vintagestory.Client.NoObf.ClientPlatformWindows::AllocateEmptyMesh(System.Int32 xyzSize, System.Int32 normalsSize, System.Int32 uvSize, System.Int32 rgbaSize, System.Int32 flagsSize, System.Int32 indicesSize, Vintagestory.API.Client.CustomMeshDataPartFloat customFloats, Vintagestory.API.Client.CustomMeshDataPartShort customShorts, Vintagestory.API.Client.CustomMeshDataPartByte customBytes, Vintagestory.API.Client.CustomMeshDataPartInt customInts, Vintagestory.API.Client.EnumDrawMode drawMode, System.Boolean staticDraw) = 1B60E51EA4AF99EB
 virtual Vintagestory.API.Client.MeshRef Vintagestory.Client.NoObf.ClientPlatformWindows::AllocateEmptyMesh(System.Int32 xyzSize, System.Int32 normalsSize, System.Int32 uvSize, System.Int32 rgbaSize, System.Int32 flagsSize, System.Int32 indicesSize, Vintagestory.API.Client.CustomMeshDataPartFloat customFloats, Vintagestory.API.Client.CustomMeshDataPartShort customShorts, Vintagestory.API.Client.CustomMeshDataPartByte customBytes, Vintagestory.API.Client.CustomMeshDataPartInt customInts, Vintagestory.API.Client.EnumDrawMode drawMode, System.Boolean staticDraw) = DEB8D3D624C2C5BB
 virtual Vintagestory.API.Client.MeshRef Vintagestory.Client.NoObf.ClientPlatformWindows::AllocateEmptySSBOMesh(System.Int32 xyzSize, System.Int32 normalsSize, System.Int32 uvSize, System.Int32 rgbaSize, System.Int32 flagsSize, System.Int32 indicesSize, Vintagestory.API.Client.CustomMeshDataPartFloat customFloats, Vintagestory.API.Client.CustomMeshDataPartShort customShorts, Vintagestory.API.Client.CustomMeshDataPartByte customBytes, Vintagestory.API.Client.CustomMeshDataPartInt customInts, Vintagestory.API.Client.EnumDrawMode drawMode, System.Boolean staticDraw) = 2DB77B6112117EB7

@@ -294,6 +294,20 @@ public class ChunkSnapshotTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void The_chunk_just_taken_from_the_queue_is_not_given_up_when_more_are_looked_for()
+    {
+        int prepared = 0;
+        var slots = new ChunkMeshesPatch.Slots(4, 1, _ => Interlocked.Increment(ref prepared));
+        slots.Want([(1, 0, 0), (2, 0, 0)]);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref prepared) == 2, 5000));
+        // The game's thread has taken 1 from the queue, so it is no longer among those that come next.
+        slots.Want([(2, 0, 0), (3, 0, 0)], (1, 0, 0));
+        Assert.NotNull(slots.Take(1, 0, 0));
+        slots.PutBack();
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref prepared) == 3, 5000)); // none twice
+    }
+
+    [Fact]
     public void A_change_next_to_a_prepared_chunk_discards_it()
     {
         var slots = new ChunkMeshesPatch.Slots(4, 1, _ => { });
@@ -416,7 +430,7 @@ public class ChunkSnapshotTests(ITestOutputHelper output)
         AccessTools.Field(typeof(WorldMap), "chunkMapSizeY").SetValue(world.Game.WorldMap, 8);
         for (int i = 1; i <= 3; i++) queue.Enqueue(MapUtil.Index3dL(i, 1, 1, 64, 64));
         var preparer = new ChunkMeshesPatch.Preparer(world.Game);
-        var looking = new Thread(preparer.LookAhead) { IsBackground = true };
+        var looking = new Thread(() => preparer.LookAhead(default)) { IsBackground = true };
         bool gotIt;
         lock (chunksLock)
         {

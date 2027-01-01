@@ -378,8 +378,8 @@ internal static class EntryCompactionPatch
         harmony.Patch(AccessTools.Constructor(AccessTools.TypeByName("Vintagestory.Client.NoObf.SystemCompressChunks"), [typeof(ClientMain)]),
             postfix: new HarmonyMethod(typeof(EntryCompactionPatch), nameof(Postfix)));
 
-    static void Postfix(ref int ___lastCompactionTime)
+    static void Postfix(ref long ___lastCompactionTime)
     {
-        if (MF.Config.SkipCompactionOnEntry) ___lastCompactionTime = Environment.TickCount / 1000;
+        if (MF.Config.SkipCompactionOnEntry) ___lastCompactionTime = Environment.TickCount64;
     }
 }

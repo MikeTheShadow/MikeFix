@@ -68,6 +68,13 @@ public class MikeFixConfig
     public bool UnloadShapesAfterLoad = true;
 
     /// <summary>
+    /// Clutter in ruins, rubble and bookshelves keep a mesh of their own each, which is only needed while their chunk is being drawn.
+    /// Drop it afterwards, and make it again from the one they share when the chunk is drawn the next time.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool PutAwayClutterMeshes = true;
+
+    /// <summary>
     /// Decode most sounds when they are first played instead of all of them after entering a world, and drop
     /// them again when they haven't been played for five minutes. Weather and block sounds always stay ready.
     /// </summary>
@@ -431,6 +438,20 @@ public class MikeFixConfig
     /// </summary>
     [Group(Group.Fixes)]
     public bool PreventInvalidMotionCrash = true;
+
+    /// <summary>
+    /// If a player's position suddenly is billions of blocks away, which has happened once, the game freezes for good. Put the player back where it was just before instead,
+    /// and log what could show the cause.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool PreventAbsurdPositionFreeze = true;
+
+    /// <summary>
+    /// The game pauses the drawing of chunks for a moment while it notes many changed lights, and could lose the chunk it was about to draw: a hole in the land, or a chunk
+    /// that doesn't show what was built there. Draw it after the pause.
+    /// </summary>
+    [Group(Group.Fixes)]
+    public bool DrawChunksAfterPause = true;
 
     /// <summary>
     /// A recipe that needs a liquid of a mod that isn't there crashed the game as soon as the handbook drew it. Draw the container empty instead.

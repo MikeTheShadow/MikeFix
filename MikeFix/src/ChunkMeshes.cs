@@ -112,7 +112,7 @@ internal static class ChunkMeshesPatch
 
     // The game's mesh thread ---------------------------------------------------------------------------
 
-    static void BeforeChunk(ChunkTesselatorManager __instance)
+    static void BeforeChunk(ChunkTesselatorManager __instance, int chunkX, int chunkY, int chunkZ)
     {
         if (!MF.Config.PrepareChunkMeshesInParallel) return;
         var game = gameOfManager(__instance);
@@ -124,7 +124,7 @@ internal static class ChunkMeshesPatch
             if (queueOf(game).Count + urgentOf(game).Count < 2) return;
             lock (activeLock) active = preparer = new Preparer(game);
         }
-        preparer.LookAhead();
+        preparer.LookAhead((chunkX, chunkY, chunkZ));
         // The last helper to end lets go of the world. If none was needed, nobody else would.
         if (!preparer.HasHelpers) preparer.LetGo();
     }
@@ -228,13 +228,15 @@ internal static class ChunkMeshesPatch
         }
 
         /// <summary>Prepares these chunks, in this order, and gives up those that are no longer among them.</summary>
-        public void Want(List<(int X, int Y, int Z)> chunks)
+        /// <param name="current">The chunk the game's thread is about to take up. It has left the queue already, but what was prepared for it is needed now.</param>
+        public void Want(List<(int X, int Y, int Z)> chunks, (int X, int Y, int Z)? current = null)
         {
             lock (slots)
             {
                 foreach (var slot in slots)
                 {
-                    if (slot.Stage is Stage.Waiting or Stage.Ready && (slot.Outdated || !chunks.Contains((slot.X, slot.Y, slot.Z)))) Free(slot);
+                    if (slot.Stage is Stage.Waiting or Stage.Ready && (slot.Outdated
+                        || !(slot.Stage == Stage.Ready && (slot.X, slot.Y, slot.Z) == current) && !chunks.Contains((slot.X, slot.Y, slot.Z)))) Free(slot); // what nobody has begun comes too late for it
                 }
                 foreach (var (x, y, z) in chunks)
                 {
@@ -379,13 +381,13 @@ internal static class ChunkMeshesPatch
         public Preparer(ClientMain game) : base(Ahead, helpers, slot => Prepare(game, slot)) => Game = game;
 
         /// <summary>Has the chunks prepared that the game's thread will come to next.</summary>
-        public void LookAhead()
+        public void LookAhead((int, int, int) current)
         {
             if (!RunningLow) return;
             next.Clear();
             Collect(urgentLockOf(Game), urgentOf(Game));
             Collect(queueLockOf(Game), queueOf(Game));
-            if (next.Count > 0) Want(next);
+            if (next.Count > 0) Want(next, current);
         }
 
         void Collect(object queueLock, UniqueQueue<long> queue)

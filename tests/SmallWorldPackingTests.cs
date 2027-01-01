@@ -217,6 +217,25 @@ public sealed class SmallWorldPackingTests : IDisposable
         Assert.Equal([5_000, 10_000, 20_000, 600_000, 600_000], new[] { 0, 1, 2, 7, 1000 }.Select(WorldPacker.WaitAfter));
     }
 
+    /// <summary>While something is put in place, the game can't read land. On a slow disk that took up to half of the time.</summary>
+    [Theory]
+    [InlineData(5, 0, 20)]
+    [InlineData(300, 2, 300)]
+    [InlineData(130, 100, 900)]
+    [InlineData(5_000, 5_000, 45_000)]
+    [InlineData(20_000, 20_000, 60_000)]
+    public void It_keeps_others_waiting_for_a_tenth_of_the_time_at_most(long work, long held, int rest) => Assert.Equal(rest, WorldPacker.RestAfter(work, held));
+
+    [Fact]
+    public void A_step_notes_how_long_it_kept_others_waiting()
+    {
+        using var store = New(30);
+        SaveColumn(store, 1, 50);
+        long before = store.HeldBesideMs;
+        store.Beside((ref long _) => { System.Threading.Thread.Sleep(60); return false; }, () => { });
+        Assert.InRange(store.HeldBesideMs - before, 50, 5_000);
+    }
+
     /// <summary>It takes some seconds, reads hundreds of columns, and was done again after every 32 packed ones.</summary>
     [Fact]
     public void Learning_that_could_not_be_saved_waits_before_the_next_try()

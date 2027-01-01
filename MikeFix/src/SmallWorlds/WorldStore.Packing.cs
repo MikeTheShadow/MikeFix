@@ -293,6 +293,11 @@ internal sealed partial class WorldStore
     /// <returns>If there is anything to keep</returns>
     internal delegate bool ChangeOf(ref long total);
 
+    long heldBesideMs;
+
+    /// <summary>How long steps beside the saves have kept everybody else waiting, all in all. Nearly all of that is the flush to the disk.</summary>
+    public long HeldBesideMs => Interlocked.Read(ref heldBesideMs);
+
     /// <summary>
     /// A step that only changes how something is kept. If it isn't possible right now, nothing has changed, and nothing is lost: what the game saved stays where it is.
     /// </summary>
@@ -306,6 +311,7 @@ internal sealed partial class WorldStore
             return Locked(() =>
             {
                 if (!MayFold) return false;
+                long start = Environment.TickCount64;
                 try
                 {
                     if (!Step(change)) return false;
@@ -327,6 +333,7 @@ internal sealed partial class WorldStore
                     Set(ref writing, Trouble.Stopped, e.Message);
                     return false;
                 }
+                finally { Interlocked.Add(ref heldBesideMs, Environment.TickCount64 - start); }
                 after();
                 return true;
             });
