@@ -48,13 +48,6 @@ internal sealed class PageIndex
             if (entries.Count == 0 || entries[^1] != entry) entries.Add(entry);
         }
 
-        /// <summary>Like Always, for an entry that isn't the latest. Ignores negative ones.</summary>
-        public void AddLate(int entry)
-        {
-            int at = always.BinarySearch(entry);
-            if (entry >= 0 && at < 0) always.Insert(~at, entry);
-        }
-
         /// <summary>In the original order, each entry once.</summary>
         public IEnumerable<int> For(ItemStack target)
         {
@@ -139,7 +132,6 @@ internal sealed class PageIndex
     {
         var workable = DistinctIngredients(capi.GetKnappingRecipes().Select(r => r.Ingredient).Concat(capi.GetClayformingRecipes().Select(r => r.Ingredient)));
         var positions = new Dictionary<CollectibleObject, List<int>>(ReferenceEqualityComparer.Instance);
-        int hottest = -1, hottestOwn = -1, highest = int.MinValue, highestOwn = int.MinValue;
         for (int i = 0; i < stacks.Length; i++)
         {
             var stack = stacks[i];
@@ -152,13 +144,7 @@ internal sealed class PageIndex
                 continue;
             }
             int n = i;
-            Try(firstLoop, i, () =>
-            {
-                if (collectible.GetCombustibleProperties(capi.World, stack, null) is { } fuel && fuel.BurnTemperature > highest) (hottest, highest) = (n, fuel.BurnTemperature);
-                if (collectible.CombustibleProps is { } own && own.BurnTemperature > highestOwn) (hottestOwn, highestOwn) = (n, own.BurnTemperature);
-                if (stack.ItemAttributes?.KeyExists("cookingContainerSlots") == true || collectible is BlockToolMold or BlockIngotMold or BlockAnvil) firstLoop.Always(n);
-                AddDrops(n, stack);
-            });
+            Try(firstLoop, i, () => AddDrops(n, stack));
             Try(harvested, i, () => AddHarvest(n, stack));
             Try(createdBy, i, () => AddCreatedBy(n, stack, workable));
             if (IsContainer(stack)) containers.Add(stack);
@@ -171,10 +157,6 @@ internal sealed class PageIndex
             same.Add(i);
             if (i % 50 == 49) yield return false;
         }
-        // The game only wants to know how hot the hottest fuel burns; A Culinary Artillery asks the same of
-        // the fuel's own properties. Sorting all of them for every question took most of an ingot's page.
-        firstLoop.AddLate(hottest);
-        firstLoop.AddLate(hottestOwn);
         containerArray = [.. containers];
         byPath.Sort((a, b) => string.CompareOrdinal(a.Collectible.Code.Path, b.Collectible.Code.Path));
         yield return false;
@@ -234,7 +216,6 @@ internal sealed class PageIndex
         var world = capi.World;
         var collectible = stack.Collectible;
         var attributes = stack.ItemAttributes;
-        var info = collectible.GetBehavior<CollectibleBehaviorHandbookTextAndExtraInfo>();
         void Makes(ItemStack? made) => createdBy.Add(i, made, EqualsById);
 
         var smelted = collectible.GetCombustibleProperties(world, stack, null)?.SmeltedStack?.ResolvedItemstack;
@@ -256,31 +237,27 @@ internal sealed class PageIndex
             var nugget = world.GetItem(new AssetLocation("nugget-" + collectible.Variant["ore"].Replace("quartz_", "").Replace("galena_", "")));
             if (nugget != null) Makes(new ItemStack(nugget));
         }
-        if (attributes?["juiceableProperties"].Exists == true)
+        if (JuiceableProperties.ReadFrom(stack, world) is { } juice)
         {
-            if (info == null) createdBy.Always(i);
-            else if (info.getjuiceableProps(stack) is { } juice)
-            {
-                Makes(juice.LiquidStack?.ResolvedItemstack);
-                Makes(juice.PressedStack?.ResolvedItemstack);
-                Makes(juice.ReturnStack?.ResolvedItemstack);
-            }
+            Makes(juice.LiquidStack?.ResolvedItemstack);
+            Makes(juice.PressedStack?.ResolvedItemstack);
+            Makes(juice.ReturnStack?.ResolvedItemstack);
         }
-        if (collectible.GetCollectibleBehavior<CollectibleBehaviorSqueezable>(true) is { ReturnStacks: not null } squeezable)
+        if (collectible.GetCollectibleBehavior<CollectibleBehaviorSqueezable>(true) is { } squeezable)
         {
-            foreach (var left in squeezable.ReturnStacks) Makes(left?.ResolvedItemstack);
-            if (squeezable.SqueezedLiquid != null) Makes(new ItemStack(squeezable.SqueezedLiquid));
+            if (LooksAtItem(squeezable.GetType())) createdBy.Always(i);
+            else if (squeezable.GetReturnStacks(new DummySlot(stack)) is { } left)
+            {
+                foreach (var one in left) Makes(one?.ResolvedItemstack);
+                Makes(squeezable.GetLiquidStack(new DummySlot(stack)));
+            }
         }
         if (collectible.GetCollectibleBehavior<CollectibleBehaviorGroundStoredProcessable>(true) is { } processable)
         {
             foreach (var made in processable.ProcessedStacks ?? []) Makes(made?.ResolvedItemstack);
             Makes(processable.RemainingItem?.ResolvedItemstack);
         }
-        if (attributes?["distillationProps"].Exists == true)
-        {
-            if (info == null) createdBy.Always(i);
-            else Makes(info.getDistillationProps(stack)?.DistilledStack?.ResolvedItemstack);
-        }
+        Makes(DistillationProps.ReadFrom(stack, world)?.DistilledStack?.ResolvedItemstack);
         foreach (var change in collectible.GetTransitionableProperties(world, stack, null) ?? []) Makes(change.TransitionedStack?.ResolvedItemstack);
     }
 
@@ -294,6 +271,16 @@ internal sealed class PageIndex
         var type = collectible.GetType();
         if (ownTags.TryGetValue(type, out bool own)) return own;
         return ownTags[type] = type.GetMethod(nameof(CollectibleObject.GetTags), [typeof(ItemStack)])?.DeclaringType != typeof(CollectibleObject);
+    }
+
+    readonly Dictionary<Type, bool> looksAtItem = [];
+
+    /// <summary>The game asks what is left after squeezing with the page's item instead of the squeezed one. Its own class doesn't look at it, but a mod's may.</summary>
+    bool LooksAtItem(Type squeezable)
+    {
+        if (looksAtItem.TryGetValue(squeezable, out bool looks)) return looks;
+        return looksAtItem[squeezable] = new[] { nameof(CollectibleBehaviorSqueezable.GetReturnStacks), nameof(CollectibleBehaviorSqueezable.GetLiquidStack) }.Any(name =>
+            squeezable.GetMethod(name, [typeof(ItemSlot)]) is not { } method || method.DeclaringType != typeof(CollectibleBehaviorSqueezable) || HandbookPatch.IsPatched(nameof(MikeFixConfig.NarrowHandbookPages), method));
     }
 
     void AddEntityDrops(int i, EntityProperties entity)
@@ -354,7 +341,7 @@ internal sealed class PageIndex
         if (ingredient.Type != target.Class) return true;
         var path = ingredient.Code?.Path;
         int star = path?.IndexOf('*') ?? -1;
-        return star > 0 && !path!.Contains('(') && !target.Collectible.Code.Path.AsSpan().StartsWith(path.AsSpan(0, star), StringComparison.OrdinalIgnoreCase);
+        return star > 0 && path![0] != '@' && !target.Collectible.Code.Path.AsSpan().StartsWith(path.AsSpan(0, star), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>What decides which stacks a wildcard ingredient accepts.</summary>
@@ -378,7 +365,7 @@ internal sealed class PageIndex
     IEnumerable<ItemStack> Beginning(string? path)
     {
         int star = path?.IndexOf('*') ?? -1;
-        if (star <= 0 || path!.Contains('(')) return stacks;
+        if (star <= 0 || path![0] == '@') return stacks;
         var beginning = path[..star];
         int low = 0, high = byPath.Count;
         while (low < high)

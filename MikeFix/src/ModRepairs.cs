@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Vintagestory.API.Common;
@@ -27,16 +26,11 @@ public class ModRepairSystem : ModSystem
 /// </summary>
 internal static class ModRepairs
 {
-    public static readonly AssetLocation BiodiversityTreesRecipes = new("bdtree", "recipes/grid/mechpowerblocks.json");
-
     public static readonly AssetLocation ExpandedMatterRecipes = new("em", "recipes/grid/blastingpowder.json");
     public static readonly AssetLocation PlantDebris = new("game", "itemtypes/resource/plantdebris.json");
 
-    static readonly Regex placeholder = new(@"\{(\w+)\}");
-
     public static void Run(IAssetManager assets, ILogger log)
     {
-        if (MF.Config.RepairBiodiversityTreesRecipes) Repair(assets, log, BiodiversityTreesRecipes, "Repaired {0} recipes of Biodiversity: Trees that could never be crafted", TakeAnyPlank);
         if (MF.Config.RepairExpandedMatterRecipes) Repair(assets, log, ExpandedMatterRecipes, "Left out {0} recipes of Expanded Matter that need plant debris, which another mod switches off", recipes => IsSwitchedOff(assets, PlantDebris) ? LeaveOut(recipes, "game:plantdebris-") : 0);
     }
 
@@ -78,51 +72,6 @@ internal static class ModRepairs
     }
 
     static IEnumerable<JObject> RecipesIn(JToken file) => (file is JArray several ? several : new[] { file }.AsEnumerable()).OfType<JObject>();
-
-    /// <summary>
-    /// "*:plank-*" fits the planks of every mod, but only as it stands. If the game fills in the wood, for "{plank}" or because the ingredient
-    /// has a name, "*:plank-aged" is left, and WildcardUtil.Match finds nothing for a path without a "*". So leave the wood open.
-    /// </summary>
-    /// <returns>How many recipes were changed.</returns>
-    static int TakeAnyPlank(JToken file) => RecipesIn(file).Count(TakeAnyPlank);
-
-    static bool TakeAnyPlank(JObject recipe)
-    {
-        if (recipe["ingredients"] is not JObject all) return false;
-        var ingredients = all.PropertyValues().OfType<JObject>().ToList();
-        var broken = ingredients.Where(IsBroken).ToList();
-        if (broken.Count == 0) return false;
-
-        // The wood that is left open must not be needed anywhere else in the recipe.
-        var filledIn = new HashSet<string>();
-        foreach (var i in broken)
-        {
-            if (NameOf(i) is { } name) filledIn.Add(name);
-            foreach (Match m in placeholder.Matches(CodeOf(i)!)) filledIn.Add(m.Groups[1].Value);
-        }
-        if (ingredients.Except(broken).Any(i => NameOf(i) is { } name && filledIn.Contains(name))) return false;
-        var rest = (JObject)recipe.DeepClone();
-        foreach (var i in broken) ((JObject)rest["ingredients"]![((JProperty)i.Parent!).Name]!).Remove("code");
-        if (placeholder.Matches(rest.ToString(Formatting.None)).Any(m => filledIn.Contains(m.Groups[1].Value))) return false;
-        if (new[] { "allowedVariants", "skipVariants" }.Any(key => recipe[key] is JObject perName && filledIn.Any(perName.ContainsKey))) return false;
-
-        foreach (var i in broken)
-        {
-            i["code"] = placeholder.Replace(CodeOf(i)!, "*");
-            i.Remove("name");
-        }
-        return true;
-    }
-
-    /// <summary>Whether no "*" is left in the path once the game has filled in the wood.</summary>
-    static bool IsBroken(JObject ingredient)
-    {
-        if (CodeOf(ingredient) is not { } code || !code.StartsWith("*:plank-")) return false;
-        int open = code.Count(c => c == '*') - 1; // without the one before the colon
-        return placeholder.IsMatch(code) ? open == 0 : open == 1 && NameOf(ingredient) != null;
-    }
-
-    static string? NameOf(JObject ingredient) => ingredient["name"] is JValue { Value: string { Length: > 0 } name } ? name : null;
 
     static string? CodeOf(JObject ingredient) => ingredient["code"] is JValue { Value: string code } ? code : null;
 }

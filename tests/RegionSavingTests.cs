@@ -46,6 +46,22 @@ public class RegionSavingTests : IDisposable
         Assert.All(regions, r => Assert.True(r.DirtyForSaving));
     }
 
+    /// <summary>Otherwise an older one would be loaded in place of it, and the next save would even put that one over it.</summary>
+    [Fact]
+    public void Unloaded_regions_are_saved_first_and_loaded_ones_over_them()
+    {
+        using var files = new SmallWorldFiles();
+        using var database = new Vintagestory.Common.GameDatabase(new SmallWorldLayoutTests.NoLog());
+        Assert.True(database.OpenConnection(files.At("plain"), 2, true, false));
+        static Vintagestory.Common.Database.DbChunk At(int x, byte[] data) => new(new Vintagestory.Common.Database.ChunkPos(x, 0, 7, 0), data);
+        database.SetStageMapRegions([At(1, [1]), At(2, [2])]);
+        RegionSavingPatch.Write(database, [At(1, [3])]);
+        Assert.Null(database.GetStageMapRegion(1, 7));
+        Assert.Null(database.GetStageMapRegion(2, 7));
+        Assert.Equal([3], database.GetMapRegion(1, 7));
+        Assert.Equal([2], database.GetMapRegion(2, 7));
+    }
+
     [Fact]
     public void The_pause_is_noticed_sooner_but_never_given_up_sooner()
     {

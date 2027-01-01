@@ -49,6 +49,9 @@ internal static partial class Ways
     /// <summary>What stays free on the disk while a world is made small. Others write there as well.</summary>
     const long Spare = 64L << 20;
 
+    /// <summary>Tables that the game has made in place of older ones have quotes around their names and other spaces.</summary>
+    static string Words(string sql) => string.Join(' ', sql.Replace("\"", "").Replace("(", " ( ").Replace(")", " ) ").Replace(",", " , ").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
     static string? WhyNotSmall(SqliteConnection plain, SqliteTransaction state, bool quick)
     {
         if (WorldCheck.IsSmall(plain, state)) return "This world is small already";
@@ -56,15 +59,14 @@ internal static partial class Ways
         var expected = theirTables.ToDictionary(sql => sql.Split(' ')[2]);
         foreach (var row in Rows(plain, state, "select name, coalesce(sql,'') from sqlite_master where name not like 'sqlite\\_%' escape '\\'"))
         {
-            string name = (string)row[0];
+            string name = (string)row[0], made = Words((string)row[1]);
             if (!expected.Remove(name, out var sql)) return $"There is something in the world file that MikeFix doesn't know: {name}";
-            if (sql != (string)row[1]) return $"The table {name} in the world file is not as this version of the game makes it";
+            if (made != Words(sql)) return $"The table {name} in the world file is not as this version of the game makes it. If the world is from an older version, open it once with this one first";
         }
-        if (expected.Count > 0) return $"The table {expected.Keys.First()} is missing in the world file";
+        if (expected.Count > 0) return $"The table {expected.Keys.First()} is missing in the world file. If the world is from an older version, open it once with this one first";
         if (Rows(plain, state, "select savegameid from gamedata").Select(row => (long)row[0]).ToList() is not [1]) return "The table gamedata doesn't have exactly the one row of the game";
         if (Rows(plain, state, "select 1 from gamedata where typeof(data)<>'blob'").Any()) return "The one row of gamedata is empty";
-        if (Rows(plain, state, "select playerid from playerdata where typeof(playeruid)<>'text' or typeof(data)<>'blob'").FirstOrDefault() is { } odd) return $"The player number {odd[0]} has no name or no content";
-        if (Rows(plain, state, "select playeruid from playerdata group by playeruid having count(*)>1").FirstOrDefault() is { } twice) return $"The player {twice[0]} is in the world twice";
+        if (Rows(plain, state, "select coalesce(playeruid, '(nobody)') from playerdata where typeof(playeruid)<>'text' or typeof(data)<>'blob'").FirstOrDefault() is { } odd) return $"The player {odd[0]} has no name or no content";
         if (quick) return null;
         foreach (var kind in Enum.GetValues<RecordKind>())
         {
@@ -168,21 +170,18 @@ internal static partial class Ways
             Land();
             Regions();
             foreach (var (key, bits) in list.OrderBy(row => row.Key)) Add("mf_list(key, bits, sum)", key, bits, WorldLayout.Sum("mf_list", key, bits));
-            foreach (var row in Rows(plain, state, "select playerid, playeruid, data from playerdata order by 1"))
+            foreach (var row in Rows(plain, state, "select playeruid, data from playerdata order by 1"))
             {
-                Run(small, step, "insert into playerdata values($1,$2,$3)", row);
-                long sum = WorldLayout.PlayerSum((long)row[0], (string)row[1], (byte[])row[2]);
-                Run(small, step, "insert into mf_player(playerid, sum) values($1,$2)", row[0], sum);
+                Run(small, step, "insert into playerdata values($1,$2)", row);
+                long sum = WorldLayout.PlayerSum((string)row[0], (byte[])row[1]);
+                Run(small, step, "insert into mf_player(playeruid, sum) values($1,$2)", row[0], sum);
                 total = unchecked(total + sum);
-                Written(((byte[])row[2]).Length);
+                Written(((byte[])row[1]).Length);
             }
             var data = (byte[])Rows(plain, state, "select data from gamedata").Single()[0];
             Run(small, step, "insert into gamedata values(1,$1)", data);
             long game = WorldLayout.Sum("gamedata", 1, data);
             total = unchecked(total + game);
-            // The number for the next player, also if the last one was deleted.
-            Run(small, step, "delete from sqlite_sequence");
-            foreach (var row in Rows(plain, state, "select name, seq from sqlite_sequence")) Run(small, step, "insert into sqlite_sequence values($1,$2)", row);
             Run(small, step, "update mf_state set total=$1, game=$2, writer=0", total, game);
         }
 
@@ -394,8 +393,6 @@ internal static partial class Ways
             }
             if (other.MoveNext()) throw new IOException($"{different}: one has more in it. {look}");
         }
-        const string next = "select name, seq from sqlite_sequence order by name";
-        if (!Rows(plain, plainState, next).SelectMany(row => row).SequenceEqual(Rows(small, smallState, next).SelectMany(row => row))) throw new IOException($"The new file has another number for the next player. {look}");
         return records;
     }
 

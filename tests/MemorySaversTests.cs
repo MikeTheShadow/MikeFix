@@ -26,11 +26,8 @@ public class MemorySaversTests
     {
         StructurePacking.Apply(harmony);
         SentChunksPatch.Apply(harmony);
-        SlotGridPatch.Apply(harmony);
         HandbookPageInventoryPatch.Apply(harmony);
         JsonTextPatch.Apply(harmony);
-        AnimatorDepthPatch.Apply(harmony);
-        ChunkMeshCopiesPatch.Apply(harmony);
     }
 
     [Fact]
@@ -38,7 +35,7 @@ public class MemorySaversTests
     {
         var patched = harmony.GetPatchedMethods().Select(m => m.DeclaringType!.Name + "." + m.Name).ToHashSet();
         foreach (var name in new[] { "BlockSchematicStructure.Unpack", "BlockSchematicStructure.PlaceRespectingBlockLayers", "BlockSchematicPartial.PlacePartial", "WorldGenStructure.TryGenerate", "WorldGenVillage.TryGenerate",
-            "ServerSystemSendChunks.sendAndEnqueueChunks", "GuiHandbookItemStackPage..ctor", "GuiHandbookMealRecipePage..ctor", "JsonObject.ToString", "ClientAnimator.getMaxDepth", "GuiElementItemSlotGridBase.Dispose", "GuiElementItemSlotGridBase.ComposeInteractiveElements", "ChunkTesselator.populateTesselatedChunkPart" })
+            "ServerSystemSendChunks.sendAndEnqueueChunks", "GuiHandbookItemStackPage..ctor", "GuiHandbookMealRecipePage..ctor", "JsonObject.ToString" })
         {
             Assert.Contains(name, patched);
         }
@@ -258,65 +255,9 @@ public class MemorySaversTests
         finally { MF.Config.ForgetJsonTexts = true; }
     }
 
-    static List<ElementPose> Poses(Random random, int levels) =>
-        [.. Enumerable.Range(0, random.Next(1, 5)).Select(_ => new ElementPose { ChildElementPoses = levels <= 1 || random.Next(3) == 0 ? random.Next(2) == 0 ? null : [] : Poses(random, levels - 1) })];
-
-    static int Deepest(List<ElementPose> poses) => 1 + poses.Max(p => p.ChildElementPoses is { Count: > 0 } below ? Deepest(below) : 0);
-
-    [Fact]
-    public void Animators_have_room_for_every_level_and_never_more_than_the_games()
-    {
-        var game = AccessTools.Method(typeof(ClientAnimator), "getMaxDepth");
-        var animator = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ClientAnimator));
-        var random = new Random(4);
-        int smaller = 0;
-        for (int i = 0; i < 300; i++)
-        {
-            var poses = Poses(random, 1 + i % 7);
-            MF.Config.SmallerAnimators = false;
-            int games = (int)game.Invoke(animator, [poses, 1])!;
-            MF.Config.SmallerAnimators = true;
-            int ours = (int)game.Invoke(animator, [poses, 1])!;
-            Assert.InRange(ours, Math.Min(games, Deepest(poses) + 1), games);
-            if (ours < games) smaller++;
-        }
-        Assert.True(smaller > 100, $"{smaller}");
-    }
-
     class FakeClient : DispatchProxy
     {
         protected override object? Invoke(MethodInfo? method, object?[]? args) => null;
-    }
-
-    static int Listeners(InventoryBase inventory) =>
-        ((Delegate?)AccessTools.Field(typeof(InventoryBase), "SlotNotified").GetValue(inventory))?.GetInvocationList().Length ?? 0;
-
-    [Fact]
-    public void An_old_slot_grid_no_longer_listens_to_its_inventory()
-    {
-        var inventory = new CreativeInventoryTab(1, "test-1", null);
-        // Without a game it gets as far as listening.
-        var why = Assert.ThrowsAny<Exception>(() => new GuiElementItemSlotGrid(DispatchProxy.Create<ICoreClientAPI, FakeClient>(), inventory, null, 1, null, ElementBounds.Empty));
-        Assert.True(Listeners(inventory) == 1, why.ToString());
-        var grid = (GuiElementItemSlotGridBase)((Delegate)AccessTools.Field(typeof(InventoryBase), "SlotNotified").GetValue(inventory)!).Target!;
-        // The game draws the slots again, for a search or another tab, and disposes of the textures on the way.
-        SlotGridPatch.Composing(grid, out var before);
-        SlotGridPatch.Disposed(grid);
-        SlotGridPatch.Composed(before);
-        Assert.Equal(1, Listeners(inventory));
-        MF.Config.FixInventoryGridLeak = false;
-        try { SlotGridPatch.Disposed(grid); }
-        finally { MF.Config.FixInventoryGridLeak = true; }
-        Assert.Equal(1, Listeners(inventory));
-        SlotGridPatch.Disposed(grid);
-        SlotGridPatch.Disposed(grid);
-        Assert.Equal(0, Listeners(inventory));
-        SlotGridPatch.Composing(grid, out before);
-        SlotGridPatch.Disposed(grid);
-        SlotGridPatch.Composed(before);
-        SlotGridPatch.Composing(grid, out before);
-        SlotGridPatch.Composed(before);
-        Assert.Equal(1, Listeners(inventory));
     }
 
     [Fact]
@@ -355,32 +296,6 @@ public class MemorySaversTests
         }
         for (int i = 0; i < corners / 4 * 6; i++) mesh.AddIndex(random.Next(corners));
         return mesh;
-    }
-
-    [Fact]
-    public void Mesh_copies_hold_everything_that_is_used()
-    {
-        var random = new Random(5);
-        for (int i = 0; i < 200; i++)
-        {
-            var mesh = Mesh(random, random.Next(1, 30) * 4, random.Next(3));
-            var (ints, shorts) = (mesh.CustomInts.Values, mesh.CustomShorts?.Values);
-            var games = mesh.CloneUsingRecycler();
-            var ours = ChunkMeshCopiesPatch.Copy(mesh);
-            Assert.Same(ints, mesh.CustomInts.Values);
-            Assert.Same(shorts, mesh.CustomShorts?.Values);
-            foreach (var field in typeof(MeshData).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Where(f => !f.Name.StartsWith("Custom")))
-            {
-                Assert.Equal(field.GetValue(games), field.GetValue(ours));
-            }
-            Assert.Equal(games.CustomInts.Count, ours.CustomInts.Count);
-            Assert.Equal(games.CustomInts.InterleaveStride, ours.CustomInts.InterleaveStride);
-            Assert.Equal(games.CustomInts.AllocationSize, ours.CustomInts.AllocationSize);
-            int needed = Math.Max(ours.CustomInts.Count, 2 * mesh.VerticesCount);
-            Assert.InRange(ours.CustomInts.Values.Length, needed, 8999); // 9000 is what the game's own copy has
-            Assert.Equal(games.CustomInts.Values.Take(ours.CustomInts.Values.Length), ours.CustomInts.Values);
-            Assert.Equal(games.CustomShorts?.Values.Take(games.CustomShorts.Count), ours.CustomShorts?.Values.Take(ours.CustomShorts.Count));
-        }
     }
 
     [Fact]

@@ -20,11 +20,11 @@ internal static class BrokenPagePatch
         $"MikeFix prevented a crash when trying to load this page.\n\nPage: {page}\n\nTo report it, please send the log file client-main.log. It says what went wrong.\n", CairoFont.WhiteSmallText());
 
     /// <summary>How the game opens a folder. Replaced in tests.</summary>
-    internal static System.Action<string> OpenFolder = NetUtil.OpenUrlInBrowser;
+    internal static System.Action<ICoreClientAPI, string> OpenFolder = (capi, folder) => capi.PlatformUtils.OpenWithDefaultSchemaHandler(folder);
 
     static void OpenLogs(ICoreClientAPI capi)
     {
-        try { OpenFolder(GamePaths.Logs); }
+        try { OpenFolder(capi, GamePaths.Logs); }
         catch (Exception e)
         {
             capi.Logger.Warning("[mikefix] Could not open the logs folder: {0}", e.Message);

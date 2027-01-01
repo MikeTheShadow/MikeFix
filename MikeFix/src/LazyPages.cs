@@ -11,6 +11,8 @@ using Vintagestory.Client.NoObf;
 using Vintagestory.GameContent;
 using BuildPage = System.Func<Vintagestory.GameContent.GuiHandbookItemStackPage, Vintagestory.API.Client.ICoreClientAPI,
     Vintagestory.API.Common.ItemStack[], Vintagestory.API.Common.ActionConsumable<string>, Vintagestory.API.Client.RichTextComponentBase[]>;
+// The one for commands is made from the same class, but of other parts, and is left to the game.
+using HandbookDialog = Vintagestory.GameContent.GuiDialogHandbook<Vintagestory.GameContent.LoadCraftableInfoWorkSpace>;
 
 namespace MikeFix;
 
@@ -26,7 +28,7 @@ internal static class LazyPages
 
     sealed class Job
     {
-        public required GuiDialogHandbook Dialog;
+        public required HandbookDialog Dialog;
         public required BrowseHistoryElement Entry;
         public required SlicedWork Work;
         public GuiComposer? Gui;
@@ -37,16 +39,16 @@ internal static class LazyPages
         public long Opened, LastDrawn;
     }
 
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, Stack<BrowseHistoryElement>> history =
-        AccessTools.FieldRefAccess<GuiDialogHandbook, Stack<BrowseHistoryElement>>("browseHistory");
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, GuiComposer?> detailGui =
-        AccessTools.FieldRefAccess<GuiDialogHandbook, GuiComposer?>("detailViewGui");
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, double> listHeight =
-        AccessTools.FieldRefAccess<GuiDialogHandbook, double>("listHeight");
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, string?> searchText =
-        AccessTools.FieldRefAccess<GuiDialogHandbook, string?>("currentSearchText");
-    static readonly Action<GuiDialogHandbook, float> scrollTo =
-        AccessTools.MethodDelegate<Action<GuiDialogHandbook, float>>(AccessTools.Method(typeof(GuiDialogHandbook), "OnNewScrollbarvalueDetailPage"));
+    static readonly AccessTools.FieldRef<HandbookDialog, Stack<BrowseHistoryElement>> history =
+        AccessTools.FieldRefAccess<HandbookDialog, Stack<BrowseHistoryElement>>("browseHistory");
+    static readonly AccessTools.FieldRef<HandbookDialog, GuiComposer?> detailGui =
+        AccessTools.FieldRefAccess<HandbookDialog, GuiComposer?>("detailViewGui");
+    static readonly AccessTools.FieldRef<HandbookDialog, double> listHeight =
+        AccessTools.FieldRefAccess<HandbookDialog, double>("listHeight");
+    static readonly AccessTools.FieldRef<HandbookDialog, string?> searchText =
+        AccessTools.FieldRefAccess<HandbookDialog, string?>("currentSearchText");
+    static readonly Action<HandbookDialog, float> scrollTo =
+        AccessTools.MethodDelegate<Action<HandbookDialog, float>>(AccessTools.Method(typeof(HandbookDialog), "OnNewScrollbarvalueDetailPage"));
     static readonly MethodInfo getPageText = AccessTools.Method(typeof(GuiHandbookItemStackPage), "GetPageText",
         [typeof(ICoreClientAPI), typeof(ItemStack[]), typeof(ActionConsumable<string>)]);
     static readonly BuildPage build =
@@ -67,7 +69,7 @@ internal static class LazyPages
     /// <summary>For the tests: otherwise the answer is up to a second old.</summary>
     internal static void AskAgain() => code = Code();
 
-    static GuiDialogHandbook? opening;
+    static HandbookDialog? opening;
     static Job? job;
     static readonly PagesInPieces pieces = new();
 
@@ -98,11 +100,11 @@ internal static class LazyPages
         harmony.Patch(Find(platform, nameof(ClientPlatformWindows.LoadOrUpdateCairoTexture)), prefix: Own(nameof(UploadIntoPrefix)));
         ApplyUploads(harmony);
 
-        var dialog = typeof(GuiDialogHandbook);
+        var dialog = typeof(HandbookDialog);
         harmony.Patch(getPageText ?? throw new MissingMethodException("GuiHandbookItemStackPage.GetPageText"), prefix: Own(nameof(PageTextPrefix)));
-        harmony.Patch(Find(dialog, nameof(GuiDialogHandbook.OnRenderGUI)), prefix: Own(nameof(RenderPrefix)));
-        harmony.Patch(Find(dialog, nameof(GuiDialogHandbook.OnGuiClosed)), prefix: Own(nameof(StopPrefix)));
-        harmony.Patch(Find(dialog, nameof(GuiDialogHandbook.Dispose)), prefix: Own(nameof(StopPrefix)));
+        harmony.Patch(Find(dialog, nameof(HandbookDialog.OnRenderGUI)), prefix: Own(nameof(RenderPrefix)));
+        harmony.Patch(Find(dialog, nameof(HandbookDialog.OnGuiClosed)), prefix: Own(nameof(StopPrefix)));
+        harmony.Patch(Find(dialog, nameof(HandbookDialog.Dispose)), prefix: Own(nameof(StopPrefix)));
         // Last, so that everything it relies on is in place.
         harmony.Patch(Find(dialog, "initDetailGui"), prefix: Own(nameof(OpenPrefix)), finalizer: Own(nameof(OpenFinalizer)));
     }
@@ -181,13 +183,13 @@ internal static class LazyPages
         return false;
     }
 
-    static void OpenPrefix(GuiDialogHandbook __instance)
+    static void OpenPrefix(HandbookDialog __instance)
     {
         Stop();
         if (MF.Config.LoadHandbookLazily) opening = __instance;
     }
 
-    static void OpenFinalizer(GuiDialogHandbook __instance, Exception? __exception)
+    static void OpenFinalizer(HandbookDialog __instance, Exception? __exception)
     {
         opening = null;
         if (job == null) return;
@@ -238,7 +240,7 @@ internal static class LazyPages
         return false;
     }
 
-    static void RenderPrefix(GuiDialogHandbook __instance, ICoreClientAPI ___capi)
+    static void RenderPrefix(HandbookDialog __instance, ICoreClientAPI ___capi)
     {
         if (job is not { } mine || mine.Dialog != __instance) return;
         var entries = history(__instance);
@@ -310,7 +312,7 @@ internal static class LazyPages
         mine.LastDrawn = Stopwatch.GetTimestamp();
     }
 
-    static void StopPrefix(GuiDialogHandbook __instance)
+    static void StopPrefix(HandbookDialog __instance)
     {
         if (job?.Dialog == __instance) Stop();
     }

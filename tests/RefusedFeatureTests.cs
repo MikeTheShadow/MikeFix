@@ -68,60 +68,7 @@ public class RefusedFeatureTests : IDisposable
         return proxy;
     }
 
-    // Join packet
-
-    static readonly MethodBase send = AccessTools.Method(typeof(ServerMain), "SendServerAssets");
-
-    static (ICoreServerAPI Api, BoxedPacket Packet) Server()
-    {
-        var server = (ServerMain)RuntimeHelpers.GetUninitializedObject(typeof(ServerMain));
-        GC.SuppressFinalize(server);
-        var packet = (BoxedPacket)Activator.CreateInstance(typeof(BoxedPacket).Assembly.GetType("Vintagestory.Server.BoxedPacket_ServerAssets", true)!, true)!;
-        (packet.buffer, packet.Length) = (new byte[5000], 4000);
-        AccessTools.Field(typeof(ServerMain), "serverAssetsPacket").SetValue(server, packet);
-        return (Proxy<ICoreServerAPI>(("get_World", server)), packet);
-    }
-
-    [Fact]
-    public void The_join_packet_stays_as_it_is_if_nothing_would_unpack_it()
-    {
-        Change(send);
-        Assert.Equal([JoinPacketPatch.Name], Apply(JoinPacketPatch.Name));
-        var (api, packet) = Server();
-        JoinPacketPatch.StoreWhenBuilt(api, log, TimeSpan.Zero);
-        Assert.NotNull(packet.buffer);
-    }
-
-    [Fact]
-    public void The_join_packet_is_compressed_while_the_feature_is_on()
-    {
-        Assert.Empty(Apply(JoinPacketPatch.Name));
-        var (api, packet) = Server();
-        JoinPacketPatch.StoreWhenBuilt(api, log, TimeSpan.Zero);
-        Assert.Null(packet.buffer);
-    }
-
-    [Fact]
-    public void The_join_packet_stays_as_it_is_if_another_mod_has_removed_the_patches()
-    {
-        Assert.Empty(Apply(JoinPacketPatch.Name));
-        harmony.Unpatch(send, HarmonyPatchType.All, "*");
-        var (api, packet) = Server();
-        JoinPacketPatch.StoreWhenBuilt(api, log, TimeSpan.Zero);
-        Assert.NotNull(packet.buffer);
-    }
-
     // What only the patches bring back has to stay if a mod could remove them later.
-
-    [Fact]
-    public void The_join_packet_stays_as_it_is_if_a_mod_could_remove_the_patches_later()
-    {
-        MF.Config.ScopeGlobalUnpatchAll = false;
-        Assert.Empty(Apply(JoinPacketPatch.Name));
-        var (api, packet) = Server();
-        JoinPacketPatch.StoreWhenBuilt(api, log, TimeSpan.Zero);
-        Assert.NotNull(packet.buffer);
-    }
 
     [Fact]
     public void Nothing_of_the_client_is_dropped_if_a_mod_could_remove_the_patches_later()
@@ -130,7 +77,7 @@ public class RefusedFeatureTests : IDisposable
         Assert.Empty(Apply(SoundMemoryPatch.Name, ShapeUnloadingPatch.Name, LazyInventoryMeshesPatch.Name));
         Assert.Equal((false, false), DropSounds());
         Assert.False(DropsFiles());
-        Assert.True((bool)AccessTools.Method(typeof(LazyInventoryMeshesPatch), "TesselateItemsPrefix").Invoke(null, [5, 0])!);
+        Assert.True((bool)AccessTools.Method(typeof(LazyInventoryMeshesPatch), "TesselateItemsPrefix").Invoke(null, [null, 5, 0, null, 0])!);
     }
 
     /// <summary>The menu and all worlds of a start share the sounds, but each world reads the settings again.</summary>
@@ -193,9 +140,9 @@ public class RefusedFeatureTests : IDisposable
     [Fact]
     public void A_mod_that_removes_all_patches_leaves_ours()
     {
-        Assert.Empty(Apply(JoinPacketPatch.Name));
+        Assert.Empty(Apply(SoundMemoryPatch.Name));
         new Harmony("mikefix-tests-careless").UnpatchAll();
-        Assert.True(Patches.WillStay(JoinPacketPatch.Name));
+        Assert.True(Patches.WillStay(SoundMemoryPatch.Name));
     }
 
     // Sounds
@@ -272,9 +219,11 @@ public class RefusedFeatureTests : IDisposable
     {
         if (!fits) Change(AccessTools.Method(typeof(BlockType), nameof(BlockType.CreateBlock)));
         Assert.Equal(fits ? [] : [ObjectCreationPatch.Name], Apply(ObjectCreationPatch.Name));
+        var server = (ServerMain)RuntimeHelpers.GetUninitializedObject(typeof(ServerMain));
+        GC.SuppressFinalize(server);
         var registry = ServerMain.ClassRegistry;
         ServerMain.ClassRegistry = new ClassRegistry();
-        try { Assert.Equal(fits, ObjectCreationPatch.ForServer(Server().Api) != null); }
+        try { Assert.Equal(fits, ObjectCreationPatch.ForServer(Proxy<ICoreServerAPI>(("get_World", server))) != null); }
         finally { ServerMain.ClassRegistry = registry; }
     }
 
@@ -307,7 +256,7 @@ public class RefusedFeatureTests : IDisposable
     [InlineData(false)]
     public void The_handbook_of_another_mod_is_left_alone_if_ours_is_off(bool fits)
     {
-        if (!fits) Change(AccessTools.Method(typeof(CookingRecipe), nameof(CookingRecipe.GenerateRandomMeal)));
+        if (!fits) Change(AccessTools.Method(typeof(IngredientWithMatchingStacks), nameof(IngredientWithMatchingStacks.Resolve)));
         Assert.Equal(fits ? [] : [HandbookPatch.Name], Apply(HandbookPatch.Name));
         var api = DispatchProxy.Create<ICoreClientAPI, Recorder>();
         HandbookPatch.ApplyToCulinaryArtillery(harmony, api, log);

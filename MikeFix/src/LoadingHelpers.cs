@@ -174,7 +174,7 @@ internal static class JsonPatchPatch
             catch (Exception) { }
         });
 
-        var mods = ___api.ModLoader.Mods.Select(m => m.Info.ModID).ToHashSet();
+        var mods = ___api.ModLoader.Mods.Where(m => m.Info != null).Select(m => m.Info.ModID).ToHashSet();
         var wanted = new HashSet<AssetLocation>();
         foreach (var patch in parsed.Where(p => p != null).SelectMany(p => p!))
         {
@@ -189,7 +189,7 @@ internal static class JsonPatchPatch
             var location = locations[i];
             try
             {
-                if (___api.Assets.TryGet(location) is { } asset) read[location] = (JToken.Parse(asset.ToText()), asset);
+                if (___api.Assets.TryGet(location) is { } asset) read[location] = (JToken.Parse(asset.ToText(), JsonUtil.DefaultLoadSettings), asset);
             }
             catch (Exception) { }
         });

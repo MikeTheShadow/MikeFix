@@ -156,7 +156,7 @@ public sealed class BlockLayersTests : IDisposable
             var log = DispatchProxy.Create<ILogger, TerrainGenTests.Log>();
             Log = (TerrainGenTests.Log)(object)log;
             Api = Make<ICoreServerAPI>(("get_Logger", log), ("get_World", Make<IServerWorldAccessor>(("get_Blocks", Blocks()))),
-                ("get_WorldManager", Make<IWorldManagerAPI>(("get_MapSizeY", Height), ("get_RegionSize", RegionChunks * 32), ("get_Seed", seed))));
+                ("get_WorldManager", Make<IWorldManagerAPI>(("get_MapSizeY", Height), ("get_RegionSize", RegionChunks * 32), ("get_Seed", seed), ("get_SeedWorldgen", seed))));
             Set(Game, "api", Api);
             Set(Game, "mapheight", Height);
             Set(Game, "boilingWaterBlockId", BoilingWater);

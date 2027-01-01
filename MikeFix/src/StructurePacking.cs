@@ -191,7 +191,7 @@ internal sealed class StructurePacking(ICoreServerAPI api, ILogger logger)
     static IEnumerable<MethodBase> Users()
     {
         BindingFlags own = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
-        string[] names = ["Unpack", "Init", "ClonePacked", "TransformWhilePacked", "LoadMetaInformationAndValidate", "Remap", "Place", "PlaceDecors", "PlaceReplacingBlocks",
+        string[] names = ["Unpack", "Init", "ClonePacked", "TransformWhilePacked", "LoadMetaInformationAndValidate", "Remap", "Place", "PlaceOnlyBlocks", "PlaceDecors", "PlaceReplacingBlocks",
             "PlaceRespectingBlockLayers", "PlacePartial", "PlaceEntitiesAndBlockEntities", "GetJustPositions", "Pack", "AddArea", "ToJson", "Save", "PasteToMiniDimension"];
         return new[] { typeof(BlockSchematic), typeof(BlockSchematicStructure), typeof(BlockSchematicPartial) }.SelectMany(t => t.GetMethods(own)).Where(m => names.Contains(m.Name));
     }
@@ -472,7 +472,7 @@ internal sealed class StructurePacking(ICoreServerAPI api, ILogger logger)
             foreach (var turned in cache.Values.ToArray()) Add(turned);
         }
         foreach (var story in mods.GetModSystem<GenStoryStructures>()?.scfg?.Structures ?? []) Add([storySchematic?.GetValue(story) as BlockSchematicStructure]);
-        foreach (var dungeon in mods.GetModSystem<ModSystemTiledDungeons>()?.Tcfg?.Dungeons ?? []) AddDungeon(dungeon);
+        foreach (var dungeon in mods.GetModSystem<ModSystemTiledDungeons>()?.Tcfg?.MaybeDungeons ?? []) AddDungeon(dungeon);
         return all;
     }
 }

@@ -104,6 +104,7 @@ public class NewLandLightTests
                 if (block == 7) { data[index] = 0; data.SetFluid(index, 7); }
                 else if (random.Next(8) > 0) data[index] = block; // sometimes, something else has been put there since
                 Lamps.Add(new Vec4i(x, y, z, block));
+                if (random.Next(4) == 0) Lamps.Add(random.Next(2) == 0 ? new Vec4i(x, y, z, block) : Lamps[random.Next(Lamps.Count)]); // noted twice
             }
         }
 
@@ -139,7 +140,7 @@ public class NewLandLightTests
 
         public void GameLamps()
         {
-            foreach (var lamp in Lamps)
+            foreach (var lamp in new HashSet<Vec4i>(Lamps)) // as in RunScheduledBlockLightUpdates
             {
                 var hsv = Blocks[lamp.W].GetLightHsv(null!, new BlockPos(0));
                 if (hsv[2] > 0) Illuminator.PlaceBlockLight(hsv, lamp.X, lamp.Y, lamp.Z);

@@ -10,6 +10,11 @@ namespace MikeFix.Tests;
 
 public sealed class SmallWorldLayoutTests : IDisposable
 {
+    internal sealed class NoLog : Vintagestory.API.Common.LoggerBase
+    {
+        protected override void LogImpl(Vintagestory.API.Common.EnumLogType logType, string format, params object[] args) { }
+    }
+
     readonly SqliteConnection world = SmallWorldFiles.Connect(":memory:");
     public SmallWorldLayoutTests() => WorldLayout.Create(world);
     public void Dispose() => world.Dispose();
@@ -31,6 +36,9 @@ public sealed class SmallWorldLayoutTests : IDisposable
     [InlineData("insert or replace into chunk (position, data) values (1, x'00')")]
     [InlineData("insert or replace into mapchunk (position, data) values (1, x'00')")]
     [InlineData("insert or replace into mapregion (position, data) values (1, x'00')")]
+    [InlineData("insert or replace into stagechunk (position, data) values (1, x'00')")]
+    [InlineData("insert or replace into stagemapchunk (position, data) values (1, x'00')")]
+    [InlineData("insert or replace into stagemapregion (position, data) values (1, x'00')")]
     public void Writing_without_us_names_the_mod(string sql) => Assert.Contains(WorldLayout.LockMessage, Assert.Throws<SqliteException>(() => Run(sql)).Message);
 
     [Theory]
@@ -65,6 +73,9 @@ public sealed class SmallWorldLayoutTests : IDisposable
     [InlineData("SELECT data FROM chunk WHERE position=@position")]
     [InlineData("SELECT position FROM mapchunk WHERE position=@position")]
     [InlineData("SELECT data FROM mapregion WHERE position=@position")]
+    [InlineData("SELECT data FROM stagechunk WHERE position=@position")]
+    [InlineData("INSERT OR REPLACE INTO stagemapregion (position, data) VALUES (@position,@data)")]
+    [InlineData("INSERT OR REPLACE INTO chunk (position, data) SELECT position, data FROM stagechunk; DELETE FROM stagechunk;")]
     public void The_commands_of_the_game_can_be_prepared(string sql)
     {
         using var command = world.CreateCommand();
@@ -77,12 +88,46 @@ public sealed class SmallWorldLayoutTests : IDisposable
     [Theory]
     [InlineData("CREATE TABLE IF NOT EXISTS chunk (position integer PRIMARY KEY, data BLOB);")]
     [InlineData("CREATE TABLE IF NOT EXISTS gamedata (savegameid integer PRIMARY KEY, data BLOB);")]
-    [InlineData("CREATE TABLE IF NOT EXISTS playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB);")]
-    [InlineData("CREATE index IF NOT EXISTS index_playeruid on playerdata(playeruid);")]
+    [InlineData("CREATE TABLE IF NOT EXISTS playerdata (playeruid TEXT PRIMARY KEY, data BLOB);")]
+    [InlineData("CREATE TABLE IF NOT EXISTS stagechunk (position integer PRIMARY KEY, data BLOB);")]
     public void The_game_creating_its_tables_changes_nothing(string sql)
     {
         Run(sql);
         Assert.Null(WorldLayout.Unexpected(world, null));
+    }
+
+    /// <summary>
+    /// The game does this with every world, before any mod is loaded. An error there and no small world would open; and whatever it wrote would lie in front of
+    /// our check, over what may still be saved of a damaged log.
+    /// </summary>
+    [Fact]
+    public void The_game_opening_a_small_world_leaves_every_byte()
+    {
+        using var files = new SmallWorldFiles();
+        string path = files.Make("world.vcdbs"), error = "";
+        string copy = files.At("copy.vcdbs");
+        using (var open = WorldStore.Open(path))
+        {
+            open.SavePlayer("new", [1]);
+            System.IO.File.Copy(path, copy);
+            System.IO.File.Copy(path + "-wal", copy + "-wal");
+        }
+        byte[] before = SmallWorldFiles.Read(copy), log = SmallWorldFiles.Read(copy + "-wal");
+        Assert.NotEmpty(log);
+        using (var game = new SQLiteDbConnectionv2(new NoLog()))
+        {
+            Assert.True(game.OpenOrCreate(copy, ref error, true, true, false), error);
+            Assert.NotNull(game.GetGameData());
+            game.ClearStageData();
+            game.TryMigrate();
+            Assert.Null(game.GetStageChunk(0));
+            Assert.ThrowsAny<SqliteException>(() => game.GetChunk(0));
+            Assert.ThrowsAny<SqliteException>(() => game.SetStageChunks([new DbChunk(new ChunkPos(1, 0, 1, 0), [1])]));
+            Assert.Equal(before, SmallWorldFiles.Read(copy));
+            Assert.Equal(log, SmallWorldFiles.Read(copy + "-wal"));
+        }
+        using var again = WorldStore.Open(copy);
+        Assert.Equal([1], again.Player("new"));
     }
 
     /// <summary>Two different places must not add up to the same text.</summary>
@@ -90,7 +135,7 @@ public sealed class SmallWorldLayoutTests : IDisposable
     public void Odd_names_cannot_imitate_another_place()
     {
         byte[] inner = [1, 2, 0, 0, 0, 0, 0, 0, 0, 1, 7];
-        Assert.NotEqual(WorldLayout.PlayerSum(1, "a", [1, 0, 0, 0, 0, 0, 0, 0, 1, 7]), WorldLayout.PlayerSum(1, "a\0\u0001\0\0\0\0\0\0\0\u0001", [7]));
+        Assert.NotEqual(WorldLayout.PlayerSum("a", [0, 0, 0, 0, 0, 0, 0, 0, 1, 7]), WorldLayout.PlayerSum("a\0\0\0\0\0\0\0\0\u0001", [7]));
         Assert.NotEqual(WorldLayout.Sum("a", 1, inner), WorldLayout.Sum("a\0", 1, inner));
     }
 
@@ -146,15 +191,13 @@ public sealed class SmallWorldLayoutTests : IDisposable
     }
 
     [Fact]
-    public void A_player_has_another_sum_under_another_name_or_number()
+    public void A_player_has_another_sum_under_another_name()
     {
         byte[] data = [1];
-        long sum = WorldLayout.PlayerSum(1, "a", data);
-        Assert.Equal(sum, WorldLayout.PlayerSum(1, "a", data));
-        Assert.NotEqual(sum, WorldLayout.PlayerSum(2, "a", data));
-        Assert.NotEqual(sum, WorldLayout.PlayerSum(1, "b", data));
-        Assert.NotEqual(sum, WorldLayout.PlayerSum(1, "a", null));
-        Assert.NotEqual(WorldLayout.PlayerSum(1, "", data), WorldLayout.PlayerSum(1, null, data));
+        long sum = WorldLayout.PlayerSum("a", data);
+        Assert.Equal(sum, WorldLayout.PlayerSum("a", data));
+        Assert.NotEqual(sum, WorldLayout.PlayerSum("b", data));
+        Assert.NotEqual(sum, WorldLayout.PlayerSum("a", null));
     }
 
     [Fact]
@@ -164,7 +207,8 @@ public sealed class SmallWorldLayoutTests : IDisposable
     [InlineData("create table extra(a)", "extra")]
     [InlineData("alter table playerdata add column more", "playerdata")]
     [InlineData("drop trigger mf_lock_gamedata_update", "mf_lock_gamedata_update")]
-    [InlineData("drop index index_playeruid", "index_playeruid")]
+    [InlineData("drop table stagechunk", "stagechunk")]
+    [InlineData("drop trigger mf_lock_stagechunk_insert", "mf_lock_stagechunk_insert")]
     [InlineData("drop table mf_list", "mf_list")]
     [InlineData("drop table mf_player", "mf_player")]
     public void A_changed_layout_is_noticed(string sql, string name)

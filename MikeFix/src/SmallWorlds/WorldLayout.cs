@@ -15,7 +15,8 @@ internal enum RecordKind { Chunk, MapChunk, MapRegion }
 /// </summary>
 internal static class WorldLayout
 {
-    public const int Format = 1;
+    /// <summary>1 was for Vintage Story 1.22 and only in test versions.</summary>
+    public const int Format = 2;
     public const string LockMessage = "This world was made smaller by the mod MikeFix and can only be opened with it. Nothing was changed.";
 
     /// <summary>The text isn't JSON, so json(lock) is an error whenever someone reads one of the locked views.</summary>
@@ -69,7 +70,7 @@ internal static class WorldLayout
         Run("create trigger mf_lock_state_insert before insert on mf_state begin select raise(abort,'mf_state always has one row'); end");
         Run("create table mf_list(key integer primary key, bits blob not null check(length(bits)=128), sum integer not null) strict");
         // Beside the game's own table of players, which has no room for a checksum.
-        Run("create table mf_player(playerid integer primary key, sum integer not null) strict");
+        Run("create table mf_player(playeruid text primary key not null, sum integer not null) strict");
         foreach (var kind in Enum.GetValues<RecordKind>())
         {
             string table = TableOf(kind), locked = table["mf_".Length..];
@@ -88,15 +89,23 @@ internal static class WorldLayout
 
         // As the game makes them.
         Run("CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)");
-        Run("CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)");
-        Run("CREATE INDEX index_playeruid on playerdata(playeruid)");
+        Run("CREATE TABLE playerdata (playeruid TEXT PRIMARY KEY, data BLOB)");
         foreach (var table in new[] { "gamedata", "playerdata" })
         foreach (var operation in operations)
         {
             Run($"create trigger mf_lock_{table}_{operation} before {operation} on {table} when (select writer from mf_state) is not 1 begin select raise(abort,'{LockMessage}'); end");
         }
+        // Where the game puts what it unloads until the next save. It empties them while it opens a world, before any mod is loaded, so that has to work. They are always empty
+        // here, see Stage. With a trigger for deleting, SQLite looks for rows instead of writing an empty page over an empty page.
+        foreach (var table in Stages)
+        {
+            Run($"CREATE TABLE {table} (position integer PRIMARY KEY, data BLOB)");
+            foreach (var operation in operations) Run($"create trigger mf_lock_{table}_{operation} before {operation} on {table} begin select raise(abort,'{LockMessage}'); end");
+        }
         transaction.Commit();
     }
+
+    public static readonly string[] Stages = ["stagechunk", "stagemapchunk", "stagemapregion"];
 
     /// <summary>Far above the heights, so that there is room if the game ever makes worlds higher.</summary>
     public const int Heights = 512;
@@ -157,7 +166,7 @@ internal static class WorldLayout
         return BinaryPrimitives.ReadInt64BigEndian(result);
     }
 
-    public static long PlayerSum(long number, string? uid, byte[]? data) => Sum(uid == null ? "playerdata" : "playerdata/" + uid, number, data);
+    public static long PlayerSum(string uid, byte[]? data) => Sum("playerdata/" + uid, 0, data);
 
     static readonly Lazy<SortedDictionary<string, string>> expected = new(() =>
     {

@@ -46,6 +46,13 @@ public class CraftingSearchTests
         return made;
     }
 
+    /// <summary>For a grid made without its constructor: where the game notes the recipes that may match.</summary>
+    static void Lists(InventoryCraftingGrid grid)
+    {
+        AccessTools.Field(typeof(InventoryCraftingGrid), "recipes").SetValue(grid, new List<GridRecipe>());
+        AccessTools.Field(typeof(InventoryCraftingGrid), "recipeslookup").SetValue(grid, new HashSet<GridRecipe>());
+    }
+
     /// <returns>The recipes in the order they were asked, the one that was found, and the number of comparisons.</returns>
     static (List<int> Order, int? Found, int Comparisons) Search(int seed, int recipes, int? fits)
     {
@@ -72,13 +79,14 @@ public class CraftingSearchTests
         AccessTools.Field(typeof(InventoryCraftingGrid), "outputSlot").SetValue(grid, RuntimeHelpers.GetUninitializedObject(AccessTools.Field(typeof(InventoryCraftingGrid), "outputSlot").FieldType));
         AccessTools.Field(typeof(InventoryBase), "dirtySlots").SetValue(grid, new HashSet<int>());
         AccessTools.Field(typeof(InventoryBase), "Api").SetValue(grid, api);
+        Lists(grid);
         Asked.Comparisons = 0;
         AccessTools.Method(typeof(InventoryCraftingGrid), "FindMatchingRecipe").Invoke(grid, null);
         return (order, (grid.MatchingRecipe as Asked)?.Number, Asked.Comparisons);
     }
 
     [Fact]
-    public void The_same_recipes_are_asked_in_the_same_order_without_comparing_each_with_all()
+    public void Recipes_of_mods_are_asked_in_the_same_order()
     {
         var before = MF.Config;
         var harmony = new Harmony("mikefix-tests-crafting");
@@ -96,9 +104,6 @@ public class CraftingSearchTests
                 Assert.Equal(game[i].Found, ours[i].Found);
             }
             Assert.Contains(ours, o => o.Found != null);
-            Assert.True(game[^2].Comparisons > 50_000, $"{game[^2].Comparisons}");
-            Assert.InRange(ours[^2].Comparisons, 0, 10_000);
-
             MF.Config = new MikeFixConfig { SpeedUpCrafting = false };
             Assert.Equal(game[^2].Comparisons, Run()[^2].Comparisons);
         }
@@ -135,29 +140,6 @@ public class CraftingSearchTests
         Add(recipes[35]);
         for (int i = 0; i < 40; i++) Add(new Alike(i % 7));
         Add(recipes[36]);
-    }
-
-    [Fact]
-    public void The_list_holds_the_same_recipes_as_the_games()
-    {
-        var before = MF.Config;
-        MF.Config = new MikeFixConfig();
-        try
-        {
-            var random = new Random(3);
-            var all = Enumerable.Range(0, 400).Select(_ => new GridRecipe()).ToArray();
-            List<GridRecipe> game = [], ours = [];
-            for (int i = 0; i < 5000; i++)
-            {
-                var recipe = i == 100 ? null! : all[random.Next(all.Length)];
-                Vintagestory.API.Util.ListExtensions.AddIfNotPresent(game, recipe);
-                CraftingSearchPatch.AddIfNotPresent(ours, recipe);
-                if (i == 2500) { game.RemoveAt(5); ours.RemoveAt(5); } // by another mod in between
-            }
-            Assert.Equal(game, ours);
-            Assert.True(game.Count > 300);
-        }
-        finally { MF.Config = before; }
     }
 
     /// <summary>Real recipes of the game's own class, in every shape, with items that are often the same.</summary>
@@ -197,12 +179,13 @@ public class CraftingSearchTests
                 AccessTools.Field(typeof(CollectibleObject), "api").SetValue(item, api);
                 return item;
             })];
-            // One ingredient for each item, one for each item with an attribute, and three with a wildcard.
+            // One ingredient for each item, one for each item with an attribute, three with a wildcard, and one with a wildcard that wants an attribute as well.
             var ingredients = items.Select(Exact).Concat(items.Take(4).Select(Dyed))
-                .Concat(new[] { "thing-even-*", "thing-odd-*", "thing-*" }.Select(code => new CraftingRecipeIngredient { Type = EnumItemClass.Item, Code = new AssetLocation("game", code), MatchingType = EnumRecipeMatchType.Wildcard })).ToArray();
+                .Concat(new[] { "thing-even-*", "thing-odd-*", "thing-*" }.Select(code => new CraftingRecipeIngredient { Type = EnumItemClass.Item, Code = new AssetLocation("game", code), MatchingType = EnumRecipeMatchType.Wildcard }))
+                .Append(new CraftingRecipeIngredient { Type = EnumItemClass.Item, Code = new AssetLocation("game", "thing-odd-*"), MatchingType = EnumRecipeMatchType.Wildcard, Attributes = Vintagestory.API.Datastructures.JsonObject.FromJson("{\"color\":\"red\"}") }).ToArray();
             var lists = ingredients.Select(_ => new List<IRecipeBase>()).ToArray();
             for (int i = 0; i < ingredients.Length; i++)
-                known.Add(new FastSearchCraftingRecipeIngredient(ingredients[i]) { MatchingType = ingredients[i].MatchingType, ResolvedItemStack = ingredients[i].ResolvedItemStack?.Clone() }, lists[i]);
+                known.Add(new FastSearchCraftingRecipeIngredient(ingredients[i], world) { MatchingType = ingredients[i].MatchingType, ResolvedItemStack = ingredients[i].ResolvedItemStack?.Clone() }, lists[i]);
             for (int i = 0; i < 6000; i++)
             {
                 int width = random.Next(1, 5), height = random.Next(1, 4); // some are too wide for the grid
@@ -307,12 +290,19 @@ public class CraftingSearchTests
                 {
                     if (recipe.ResolvedIngredients[i] is not { } wanted) continue;
                     var stack = wanted.ResolvedItemStack?.Clone();
-                    for (int j = 0; stack == null; j = random.Next(Items)) if (wanted.SatisfiesAsIngredient(new ItemStack(items[j], 9))) stack = new ItemStack(items[j], 1);
+                    for (int j = 0; stack == null; j = random.Next(Items)) if (wanted.SatisfiesAsIngredient(Some(items[j], 9))) stack = Some(items[j], 1);
+                    ItemStack Some(Item item, int size)
+                    {
+                        var made = new ItemStack(item, size);
+                        if (wanted.Attributes != null) made.Attributes.SetString("color", "red");
+                        return made;
+                    }
                     stack.StackSize = wanted.Quantity + random.Next(2);
                     slots[(down + i / recipe.Width) * 3 + right + i % recipe.Width].Itemstack = stack;
                 }
             }
             else foreach (var slot in slots) if (random.Next(2) == 0) slot.Itemstack = new ItemStack(items[random.Next(Items)], random.Next(60) == 0 ? 0 : random.Next(1, 3));
+            foreach (var slot in slots) if (random.Next(8) == 0) slot.Itemstack?.Attributes.SetString("color", random.Next(3) == 0 ? "blue" : "red");
             return slots;
         }
 
@@ -326,10 +316,47 @@ public class CraftingSearchTests
             AccessTools.Field(typeof(InventoryCraftingGrid), "outputSlot").SetValue(grid, new ItemSlotCraftingOutput(grid));
             AccessTools.Field(typeof(InventoryBase), "dirtySlots").SetValue(grid, new HashSet<int>());
             AccessTools.Field(typeof(InventoryBase), "Api").SetValue(grid, api);
+            Lists(grid);
             AccessTools.Method(typeof(InventoryCraftingGrid), "FindMatchingRecipe").Invoke(grid, null);
             return grid.MatchingRecipe;
         }
+
+        /// <summary>With several changes at once: what is found while they are made, and after the last.</summary>
+        public (GridRecipe? During, GridRecipe? After, bool LeftOvers) SearchAfterSeveral(ItemSlot[] slots)
+        {
+            var grid = (InventoryCraftingGrid)RuntimeHelpers.GetUninitializedObject(typeof(InventoryCraftingGrid));
+            AccessTools.Field(typeof(InventoryCraftingGrid), "GridSize").SetValue(grid, 3);
+            AccessTools.Field(typeof(InventoryCraftingGrid), "slots").SetValue(grid, slots);
+            var output = new ItemSlotCraftingOutput(grid) { hasLeftOvers = true };
+            AccessTools.Field(typeof(InventoryCraftingGrid), "outputSlot").SetValue(grid, output);
+            AccessTools.Field(typeof(InventoryBase), "dirtySlots").SetValue(grid, new HashSet<int>());
+            AccessTools.Field(typeof(InventoryBase), "Api").SetValue(grid, api);
+            Lists(grid);
+            grid.BeginMultiUpdate();
+            AccessTools.Method(typeof(InventoryCraftingGrid), "FindMatchingRecipe").Invoke(grid, null);
+            var during = grid.MatchingRecipe;
+            grid.EndMultiUpdate();
+            Assert.Equal(false, AccessTools.Field(typeof(InventoryCraftingGrid), "recipeCheckPending").GetValue(grid));
+            return (during, grid.MatchingRecipe, output.hasLeftOvers);
+        }
     }
+
+    [Fact]
+    public void Several_changes_at_once_are_searched_for_once_at_the_end() => InKitchen(5, kitchen =>
+    {
+        int found = 0;
+        for (int i = 0; i < 60; i++)
+        {
+            var slots = kitchen.NewGrid(true);
+            MF.Config.SpeedUpCrafting = false;
+            var game = kitchen.SearchAfterSeveral(slots);
+            MF.Config.SpeedUpCrafting = true;
+            Assert.Equal(game, kitchen.SearchAfterSeveral(slots));
+            Assert.Null(game.During);
+            if (game.After != null) found++;
+        }
+        Assert.True(found > 10, $"{found}");
+    });
 
     [Theory]
     [InlineData(false, 5)]
@@ -554,7 +581,7 @@ public class CraftingSearchTests
         public void AddIngredient(CraftingRecipeIngredient ingredient)
         {
             ingredients.Add(ingredient);
-            Known.Add(new FastSearchCraftingRecipeIngredient(ingredient) { MatchingType = ingredient.MatchingType, ResolvedItemStack = ingredient.ResolvedItemStack?.Clone() }, []);
+            Known.Add(new FastSearchCraftingRecipeIngredient(ingredient, null!) { MatchingType = ingredient.MatchingType, ResolvedItemStack = ingredient.ResolvedItemStack?.Clone() }, []);
         }
 
         /// <param name="wanted">Row by row, -1 for nothing.</param>
@@ -596,6 +623,7 @@ public class CraftingSearchTests
             AccessTools.Field(typeof(InventoryCraftingGrid), "outputSlot").SetValue(grid, new ItemSlotCraftingOutput(grid));
             AccessTools.Field(typeof(InventoryBase), "dirtySlots").SetValue(grid, new HashSet<int>());
             AccessTools.Field(typeof(InventoryBase), "Api").SetValue(grid, api);
+            Lists(grid);
             AccessTools.Method(typeof(InventoryCraftingGrid), "FindMatchingRecipe").Invoke(grid, null);
             return grid.MatchingRecipe;
         }

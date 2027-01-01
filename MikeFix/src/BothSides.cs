@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
@@ -111,11 +112,7 @@ internal static class BlockSoundSharing
     {
         if (s.GetType() != typeof(BlockSounds)) return false;
         key.Append(s.Ambient).Append('|').Append((int)s.AmbientSoundType).Append('|').Append(s.AmbientMaxDistanceMerge.ToString("R")).Append('|').Append(s.AmbientBlockCount.ToString("R"));
-        Describe(s.Walk, key);
-        Describe(s.Inside, key);
-        Describe(s.Break, key);
-        Describe(s.Place, key);
-        Describe(s.Hit, key);
+        if (!(Describe(s.Walk, key) && Describe(s.Inside, key) && Describe(s.Break, key) && Describe(s.Place, key) && Describe(s.Hit, key))) return false;
         if (s.ByTool == null) return true;
         key.Append("|tools");
         foreach (var (tool, sounds) in s.ByTool.OrderBy(t => t.Key))
@@ -127,18 +124,27 @@ internal static class BlockSoundSharing
         return true;
     }
 
-    static void Describe(SoundAttributes a, StringBuilder key)
+    static bool Describe(SoundAttributes a, StringBuilder key)
     {
         key.Append('[').Append(a.Location).Append(';').Append((int)a.Type).Append(';').Append(a.Range.ToString("R"));
-        Describe(a.Pitch, key);
-        Describe(a.Volume, key);
+        if (!Describe(a.Pitch, key) || !Describe(a.Volume, key)) return false;
         key.Append(']');
+        return true;
     }
 
-    static void Describe(NatFloat? f, StringBuilder key)
+    static bool Describe(INatFloat? number, StringBuilder key)
     {
-        if (f == null) key.Append(";-");
-        else key.Append(';').Append(f.avg.ToString("R")).Append(',').Append(f.var.ToString("R")).Append(',').Append(f.offset.ToString("R")).Append(',').Append((int)f.dist);
+        if (number == null) key.Append(";-");
+        // The same for every sound, with nothing to set.
+        else if (number.GetType() == typeof(NatFloatOne) || number.GetType() == typeof(NatFloatVar25Random)) key.Append(';').Append(number.Type);
+        else if (number.GetType() != typeof(NatFloat)) return false;
+        else Describe((NatFloat)number, key);
+        return true;
+    }
+
+    static void Describe(NatFloat f, StringBuilder key)
+    {
+        key.Append(';').Append(f.avg.ToString("R")).Append(',').Append(f.var.ToString("R")).Append(',').Append(f.offset.ToString("R")).Append(',').Append((int)f.dist);
     }
 }
 
@@ -153,12 +159,15 @@ internal static class KeyframeSharing
         AccessTools.FieldRefAccess<AnimationKeyFrame, IDictionary<ShapeElement, AnimationKeyFrameElement>?>("ElementsByShapeElement");
     static readonly AccessTools.FieldRef<AnimationKeyFrameElement, int> frameOf = AccessTools.FieldRefAccess<AnimationKeyFrameElement, int>("Frame");
 
-    readonly record struct Pose(int Frame, Vec Offset, Vec Stretch, Vec Rotation, Vec Origin, bool ShortestX, bool ShortestY, bool ShortestZ);
+    readonly record struct Pose(int Frame, Vec Offset, Vec Stretch, Vec Rotation, Vec Origin, bool ShortestX, bool ShortestY, bool ShortestZ, Curves Curves);
+    /// <summary>How a part moves from here to the next keyframe.</summary>
+    readonly record struct Curves(EnumKeyFrameInterpolation Position, EnumKeyFrameInterpolation Rotation, EnumKeyFrameInterpolation Scale,
+        Vec OffsetIn, Vec OffsetOut, Vec RotationIn, Vec RotationOut, Vec StretchIn, Vec StretchOut);
     /// <summary>The exact bits, because 0 equals -0.</summary>
-    readonly record struct Vec(long? X, long? Y, long? Z)
+    readonly record struct Vec(int? X, int? Y, int? Z)
     {
-        public Vec(double? x, double? y, double? z) : this(Bits(x), Bits(y), Bits(z)) { }
-        static long? Bits(double? value) => value is { } v ? BitConverter.DoubleToInt64Bits(v) : null;
+        public Vec(float? x, float? y, float? z) : this(Bits(x), Bits(y), Bits(z)) { }
+        static int? Bits(float? value) => value is { } v ? BitConverter.SingleToInt32Bits(v) : null;
     }
 
     public sealed class Pool
@@ -189,11 +198,34 @@ internal static class KeyframeSharing
             }
             // The same objects again, listed by the part they move. This is what the game animates with.
             if (byShapeElement(keyframe) is not { } resolved) return;
-            // The game may be filling it right now, for a creature that has just come into view. It has room for all from the start and entries are only
-            // added at the end, so going through them one by one is safe. Asking for all keys at once is not: that fails if one is added meanwhile.
+            // The game may be filling it right now, for a creature that has just come into view.
+            if (resolved is Dictionary<ShapeElement, AnimationKeyFrameElement> many)
+            {
+                ShareWhileFilled(keyframe.Frame, many);
+                return;
+            }
+            // The one for a few parts has room for all from the start and entries are only added at the end, so going through them one by one is safe.
+            // Asking for all keys at once is not: that fails if one is added meanwhile.
             foreach (var (part, element) in resolved)
             {
                 if (part != null && First(keyframe.Frame, element) is { } first) resolved[part] = first;
+            }
+        }
+
+        /// <summary>If one is added meanwhile, this starts again. What is missed in the end only stays a copy of its own.</summary>
+        void ShareWhileFilled(int frame, Dictionary<ShapeElement, AnimationKeyFrameElement> all)
+        {
+            for (int attempt = 0; attempt < 100; attempt++)
+            {
+                try
+                {
+                    foreach (var (part, element) in all)
+                    {
+                        if (part != null && First(frame, element) is { } first) Replace(all, part, first);
+                    }
+                    return;
+                }
+                catch (InvalidOperationException) { Thread.Yield(); }
             }
         }
 
@@ -212,7 +244,10 @@ internal static class KeyframeSharing
             if (e == null || e.GetType() != typeof(AnimationKeyFrameElement)) return null;
             var pose = new Pose(frame, new(e.OffsetX, e.OffsetY, e.OffsetZ), new(e.StretchX, e.StretchY, e.StretchZ),
                 new(e.RotationX, e.RotationY, e.RotationZ), new(e.OriginX, e.OriginY, e.OriginZ),
-                e.RotShortestDistanceX, e.RotShortestDistanceY, e.RotShortestDistanceZ);
+                e.RotShortestDistanceX, e.RotShortestDistanceY, e.RotShortestDistanceZ, new(e.PositionInterp, e.RotationInterp, e.ScaleInterp,
+                new(e.OffsetTangentInX, e.OffsetTangentInY, e.OffsetTangentInZ), new(e.OffsetTangentOutX, e.OffsetTangentOutY, e.OffsetTangentOutZ),
+                new(e.RotationTangentInX, e.RotationTangentInY, e.RotationTangentInZ), new(e.RotationTangentOutX, e.RotationTangentOutY, e.RotationTangentOutZ),
+                new(e.StretchTangentInX, e.StretchTangentInY, e.StretchTangentInZ), new(e.StretchTangentOutX, e.StretchTangentOutY, e.StretchTangentOutZ)));
             if (poses.TryAdd(pose, e))
             {
                 // The game only fills this in once a shape is first animated; another shape may already be.

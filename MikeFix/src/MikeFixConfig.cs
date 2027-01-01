@@ -74,13 +74,6 @@ public class MikeFixConfig
     [Group(Group.SavesMemoryCostsCpu)]
     public bool ReleaseUnusedSounds = true;
 
-    /// <summary>
-    /// Keep the packet the server sends to joining players compressed, and unpack it only during a join.
-    /// In singleplayer this also replaces the copy kept in case someone joins over LAN.
-    /// </summary>
-    [Group(Group.SavesMemoryCostsCpu)]
-    public bool CompressJoinPacket = true;
-
     /// <summary>Compress what only placing a structure needs once a structure of world generation has not been used for a minute, and bring it back when it is. The game keeps every one it has ever considered. The structures stay the same. Needs ScopeGlobalUnpatchAll.</summary>
     [Group(Group.SavesMemoryCostsCpu)]
     public bool PackUnusedStructures = true;
@@ -377,13 +370,6 @@ public class MikeFixConfig
     [Ignorable("Pages of the handbook could show mistakes or crash the game.")]
     public bool LoadHandbookLazily = true;
 
-    /// <summary>
-    /// Opening the handbook or switching tabs is a search for nothing, for which the game counts a match at every
-    /// character of every page. Work that count out instead.
-    /// </summary>
-    [Group(Group.LessWork)]
-    public bool SpeedUpHandbookSearch = true;
-
     /// <summary>Let the client do several short loading steps per drawn frame instead of one.</summary>
     [Group(Group.LessWork)]
     public bool SpeedUpLaunchTasks = true;
@@ -408,17 +394,9 @@ public class MikeFixConfig
     [Group(Group.LessWork)]
     public bool RememberStructureBlocks = true;
 
-    /// <summary>Convert the contents of chests, signs and chiselled blocks in structures from and to text without creating an object for every few characters. The result stays the same.</summary>
-    [Group(Group.LessWork)]
-    public bool FasterStructureTexts = true;
-
     /// <summary>Turn chiselled blocks by a quarter without a matrix for each of their boxes. They look the same.</summary>
     [Group(Group.LessWork)]
     public bool FasterChiselledTurning = true;
-
-    /// <summary>Copy only the used part of the buffers a chunk mesh is built in, instead of up to a megabyte for each piece.</summary>
-    [Group(Group.LessWork)]
-    public bool TrimChunkMeshCopies = true;
 
     /// <summary>Let all handbook pages use one hidden inventory instead of one each.</summary>
     [Group(Group.LessWork)]
@@ -427,10 +405,6 @@ public class MikeFixConfig
     /// <summary>Don't keep every text that was ever made of a piece of JSON until the game is closed.</summary>
     [Group(Group.LessWork)]
     public bool ForgetJsonTexts = true;
-
-    /// <summary>Make a creature's animation tables as deep as its body, instead of as many as it has parts.</summary>
-    [Group(Group.LessWork)]
-    public bool SmallerAnimators = true;
 
     /// <summary>When something is put into the crafting grid, don't compare each recipe that uses it with all others found so far.</summary>
     [Group(Group.LessWork)]
@@ -522,10 +496,6 @@ public class MikeFixConfig
     [Group(Group.Fixes)]
     public bool FreeSentChunks = true;
 
-    /// <summary>Free the old grid of slots when an inventory window is built anew. The one of the creative inventory takes 33 MB each time.</summary>
-    [Group(Group.Fixes)]
-    public bool FixInventoryGridLeak = true;
-
     /// <summary>
     /// Shortly after a session closes, unsubscribe its mod systems from loggers that outlive it
     /// (vanilla ErrorReporter listens to the logger), so a lingering logger can't keep the whole
@@ -558,14 +528,6 @@ public class MikeFixConfig
     /// </summary>
     [Group(Group.Fixes)]
     public string[] LeaveAloneModIds = [];
-
-    /// <summary>
-    /// Biodiversity: Trees 1.0.5 asks for planks in a way the game never finds, in its recipes for the large sail and
-    /// the large gear section. None of them can be crafted, and without PreventBrokenPageCrash their handbook pages crash the game. Lets
-    /// these recipes take any plank. Changes only what is in memory, not the mod's file. Fixed in the mod's source since June 2026, but not in a release.
-    /// </summary>
-    [Group(Group.ModRepairs)]
-    public bool RepairBiodiversityTreesRecipes = true;
 
     /// <summary>
     /// Two recipes for blasting powder of Expanded Matter 3.8.3 need plant debris, which Wildcraft: Fruits and Nuts switches off. They can't be crafted then, and

@@ -67,7 +67,7 @@ public abstract class SmallWorldExchange : IDisposable
             // As the game leaves it when it is killed.
             using var game = WorldCheck.Open(World, SqliteOpenMode.ReadWriteCreate);
             foreach (var sql in new[] { "PRAGMA journal_mode=WAL", "PRAGMA synchronous=Normal", "CREATE TABLE chunk (position integer PRIMARY KEY, data BLOB)", "CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)",
-                "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)", "insert into gamedata values(1, randomblob(900))", "PRAGMA wal_checkpoint(truncate)",
+                "CREATE TABLE playerdata (playeruid TEXT PRIMARY KEY, data BLOB)", "insert into gamedata values(1, randomblob(900))", "PRAGMA wal_checkpoint(truncate)",
                 "insert into chunk with recursive n(i) as (select 1 union all select i+1 from n where i<40) select i, randomblob(5000) from n" }) SmallWorldFiles.Run(game, sql);
             return World;
         }
@@ -222,7 +222,7 @@ public abstract class SmallWorldExchange : IDisposable
                     if (Content(World) is { } text && !text.Contains(WorldLayout.Lock))
                     {
                         using var game = played == null ? WorldCheck.Open(World, SqliteOpenMode.ReadWrite) : SmallWorldFiles.Connect(World);
-                        SmallWorldFiles.Run(game, $"insert into playerdata(playeruid, data) values('played', x'{Convert.ToHexString(progress)}')");
+                        SmallWorldFiles.Run(game, $"insert or replace into playerdata(playeruid, data) values('played', x'{Convert.ToHexString(progress)}')");
                     }
                     else if (WorldCheck.Check(World).Verdict == Verdict.Sound)
                     {

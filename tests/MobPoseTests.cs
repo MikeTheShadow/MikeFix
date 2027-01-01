@@ -13,8 +13,8 @@ using Xunit.Abstractions;
 namespace MikeFix.Tests;
 
 /// <summary>
-/// The models of the installed game, animated by the game's own code, once as they are and once with ShareIdenticalKeyframes and
-/// SmallerAnimators. MIKEFIX_TEST_MODS=folder also takes the models of all mods in there.
+/// The models of the installed game, animated by the game's own code, once as they are and once with
+/// ShareIdenticalKeyframes. MIKEFIX_TEST_MODS=folder also takes the models of all mods in there.
 /// </summary>
 [Collection("config")]
 public class MobPoseTests(ITestOutputHelper output)
@@ -45,7 +45,7 @@ public class MobPoseTests(ITestOutputHelper output)
 
     static IEnumerable<(string Name, string Text)> Files()
     {
-        string game = Path.Combine(Environment.GetEnvironmentVariable("VINTAGE_STORY") ?? "/opt/vintagestory", "assets");
+        string game = Path.Combine(GameFolder.Path, "assets");
         foreach (var file in Directory.EnumerateFiles(game, "*.json", SearchOption.AllDirectories).Where(f => f.Contains("/shapes/entity/")).Order(StringComparer.Ordinal))
             yield return (Path.GetRelativePath(game, file), File.ReadAllText(file));
         if (Environment.GetEnvironmentVariable("MIKEFIX_TEST_MODS") is not { Length: > 0 } mods) yield break;
@@ -118,61 +118,46 @@ public class MobPoseTests(ITestOutputHelper output)
             }
         }
         output.WriteLine($"same animation: {pairs:N0} pairs of mobs, {different:N0} of them look different");
-        Assert.Empty(wrong.Distinct());
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong.Distinct().Take(20)));
         Assert.True(different > 300, $"only {different} pairs look different at all");
     }
 
     [Fact]
     public void Two_mobs_that_share_their_animations_each_move_their_own_way()
     {
-        var before = MF.Config.SmallerAnimators;
-        var harmony = new Harmony("mikefix-tests-mobs");
-        AnimatorDepthPatch.Apply(harmony);
-        try
+        int animations = 0, pairs = 0, different = 0;
+        var wrong = new List<string>();
+        var models = Load();
+        var shared = models.SelectMany(m => m.Shared.Animations).SelectMany(a => a.KeyFrames ?? []).SelectMany(k => k.Elements?.Values ?? Enumerable.Empty<AnimationKeyFrameElement>()).Distinct().ToDictionary(e => e, Numbers);
+        foreach (var model in models)
         {
-            // Under a name of another mod the feature would keep out of the way, and this would compare the game with itself.
-            Assert.Empty(GameCode.OtherOwners([AccessTools.Method(typeof(ClientAnimator), "getMaxDepth")]));
-            int animations = 0, pairs = 0, different = 0;
-            var wrong = new List<string>();
-            var models = Load();
-            var shared = models.SelectMany(m => m.Shared.Animations).SelectMany(a => a.KeyFrames ?? []).SelectMany(k => k.Elements?.Values ?? Enumerable.Empty<AnimationKeyFrameElement>()).Distinct().ToDictionary(e => e, Numbers);
-            foreach (var model in models)
+            var codes = model.Alone.Animations.Where(a => a?.Code != null && a.KeyFrames is { Length: > 0 } && a.KeyFrames.All(k => k.Frame < a.QuantityFrames)) // the game refuses others
+                .Select(a => a.Code.ToLowerInvariant()).Distinct().ToArray();
+            for (int i = 0; i < codes.Length; i++)
             {
-                var codes = model.Alone.Animations.Where(a => a?.Code != null && a.KeyFrames is { Length: > 0 } && a.KeyFrames.All(k => k.Frame < a.QuantityFrames)) // the game refuses others
-                    .Select(a => a.Code.ToLowerInvariant()).Distinct().ToArray();
-                for (int i = 0; i < codes.Length; i++)
+                string first = codes[i], second = codes[(i + 1) % codes.Length];
+                Mob one = new(model.Alone, first), two = new(model.Alone, second);
+                Mob sharedOne = new(model.Shared, first), sharedTwo = new(model.Shared, second);
+                animations++;
+                bool differ = false;
+                foreach (float seconds in new[] { 0.01f, 0.13f, 0.4f, 0.71f })
                 {
-                    string first = codes[i], second = codes[(i + 1) % codes.Length];
-                    MF.Config.SmallerAnimators = false;
-                    Mob one = new(model.Alone, first), two = new(model.Alone, second);
-                    MF.Config.SmallerAnimators = true;
-                    Mob sharedOne = new(model.Shared, first), sharedTwo = new(model.Shared, second);
-                    animations++;
-                    bool differ = false;
-                    foreach (float seconds in new[] { 0.01f, 0.13f, 0.4f, 0.71f })
-                    {
-                        // Turn by turn, as when both stand next to each other.
-                        int[] a = one.After(seconds), b = two.After(seconds), c = sharedOne.After(seconds), d = sharedTwo.After(seconds);
-                        if (!a.AsSpan().SequenceEqual(c)) wrong.Add($"{model.Name}: {first}");
-                        if (!b.AsSpan().SequenceEqual(d)) wrong.Add($"{model.Name}: {second}");
-                        if (a.AsSpan().SequenceEqual(b)) continue;
-                        differ = true;
-                        if (c.AsSpan().SequenceEqual(d)) wrong.Add($"{model.Name}: {first} looks like {second}");
-                    }
-                    if (codes.Length < 2) continue;
-                    pairs++;
-                    if (differ) different++;
+                    // Turn by turn, as when both stand next to each other.
+                    int[] a = one.After(seconds), b = two.After(seconds), c = sharedOne.After(seconds), d = sharedTwo.After(seconds);
+                    if (!a.AsSpan().SequenceEqual(c)) wrong.Add($"{model.Name}: {first}");
+                    if (!b.AsSpan().SequenceEqual(d)) wrong.Add($"{model.Name}: {second}");
+                    if (a.AsSpan().SequenceEqual(b)) continue;
+                    differ = true;
+                    if (c.AsSpan().SequenceEqual(d)) wrong.Add($"{model.Name}: {first} looks like {second}");
                 }
+                if (codes.Length < 2) continue;
+                pairs++;
+                if (differ) different++;
             }
-            output.WriteLine($"{animations:N0} animations, {pairs:N0} pairs of mobs, {different:N0} of them look different");
-            Assert.Empty(wrong.Distinct());
-            Assert.All(shared, e => Assert.Equal(e.Value, Numbers(e.Key))); // moving changes nothing that others use too
-            Assert.True(different > 300, $"only {different} pairs look different at all");
         }
-        finally
-        {
-            harmony.UnpatchAll(harmony.Id);
-            MF.Config.SmallerAnimators = before;
-        }
+        output.WriteLine($"{animations:N0} animations, {pairs:N0} pairs of mobs, {different:N0} of them look different");
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong.Distinct().Take(20)));
+        Assert.All(shared, e => Assert.Equal(e.Value, Numbers(e.Key))); // moving changes nothing that others use too
+        Assert.True(different > 300, $"only {different} pairs look different at all");
     }
 }

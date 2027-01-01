@@ -48,8 +48,9 @@ internal sealed class ChunkSnapshot
         int x = index / 9 - 1, y = index / 3 % 3 - 1, z = index % 3 - 1;
         var air = blocks[0];
 
-        ReadBlocks(data.blocksLayer, id => (id < blockCount ? blocks[id] : air) ?? air, air, Blocks, x, y, z);
-        ReadBlocks(data.fluidsLayer, id => blocks[id], air, Fluids, x, y, z);
+        Block Find(int id) => (id < blockCount ? blocks[id] : air) ?? air;
+        ReadBlocks(data.blocksLayer, Find, air, Blocks, x, y, z);
+        ReadBlocks(data.fluidsLayer, Find, air, Fluids, x, y, z);
         ReadLight(data, light, x, y, z);
     }
 

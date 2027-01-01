@@ -31,16 +31,18 @@ internal static class TerrainGenPatch
     static readonly AccessTools.FieldRef<GenTerra, ICoreServerAPI?> apiOf = AccessTools.FieldRefAccess<GenTerra, ICoreServerAPI?>("api");
 
     static readonly MethodBase generate = Named(typeof(GenTerra), "generate").Single();
-    /// <summary>The part of it that works out one column of blocks.</summary>
-    static readonly MethodBase generateColumn = typeof(GenTerra).GetNestedTypes(BindingFlags.NonPublic).SelectMany(AccessTools.GetDeclaredMethods)
-        .SingleOrDefault(m => m.Name.Contains("<generate>b__") && m.GetParameters() is [var only] && only.ParameterType == typeof(int)) ?? throw new MissingMethodException(nameof(GenTerra), "<generate>b__0");
+    /// <summary>Its parts that run on several threads: the one that works out a column of blocks, and what comes before and after it on each thread.</summary>
+    static readonly MethodBase[] generateParts = typeof(GenTerra).GetNestedTypes(BindingFlags.NonPublic).Append(typeof(GenTerra)).SelectMany(AccessTools.GetDeclaredMethods)
+        .Where(m => m.Name.Contains("<generate>b__")).ToArray<MethodBase>();
+    static readonly MethodBase generateColumn = generateParts.SingleOrDefault(m => m.GetParameters() is [var first, ..] && first.ParameterType == typeof(int))
+        ?? throw new MissingMethodException(nameof(GenTerra), "<generate>b__1");
 
     /// <summary>What isn't called any more, with the smaller methods it leads to: a change in one of those doesn't show in the others.</summary>
     static readonly GameCode code = new("The shape of new land is worked out", () =>
     [
         generate,
-        generateColumn,
-        .. Named(typeof(GenTerra), "GetOrLoadLerpedLandformMap", "GetInterpolatedOctaves", "StartSampleDisplacedYThreshold", "ContinueSampleDisplacedYThreshold",
+        .. generateParts,
+        .. Named(typeof(GenTerra), "GetTerrainDistortion", nameof(GenTerra.GetWaterBlockId), "GetOrLoadLerpedLandformMap", "GetInterpolatedOctaves", "StartSampleDisplacedYThreshold", "ContinueSampleDisplacedYThreshold",
             "ComputeOceanAndUpheavalDistY", "ComputeGeoUpheavalTaper", "NewDistortionNoise", "ApplyIsotropicDistortionThreshold"),
         .. NoiseAndWeights,
         .. Named(typeof(ChunkData), nameof(ChunkData.SetBlockBulk), nameof(ChunkData.SetFluid), "set_Item"),
@@ -51,10 +53,13 @@ internal static class TerrainGenPatch
     internal static MethodBase[] NoiseAndWeights =>
     [
         .. Named(typeof(LerpedWeightedIndex2DMap), nameof(LerpedWeightedIndex2DMap.WeightsAt), "HalfBiLerp"),
-        AccessTools.Constructor(typeof(NewNormalizedSimplexFractalNoise.ColumnNoise), [typeof(NewNormalizedSimplexFractalNoise), typeof(double), typeof(double[]), typeof(double[]), typeof(double), typeof(double)])
+        AccessTools.Constructor(typeof(NewNormalizedSimplexFractalNoise.ColumnNoise), [typeof(NewNormalizedSimplexFractalNoise.ColumnNoiseSampler), typeof(double), typeof(double[]), typeof(double[]), typeof(double), typeof(double)])
             ?? throw new MissingMethodException(nameof(NewNormalizedSimplexFractalNoise.ColumnNoise), ".ctor"),
         .. Named(typeof(NewNormalizedSimplexFractalNoise.ColumnNoise), nameof(NewNormalizedSimplexFractalNoise.ColumnNoise.NoiseSign)),
-        .. Named(typeof(NewNormalizedSimplexFractalNoise), nameof(NewNormalizedSimplexFractalNoise.ForColumn), "ApplyThresholding"),
+        .. Named(typeof(NewNormalizedSimplexFractalNoise), "ApplyThresholding"),
+        .. Named(typeof(NewNormalizedSimplexFractalNoise.ColumnNoiseSampler), nameof(NewNormalizedSimplexFractalNoise.ColumnNoiseSampler.ForColumn)),
+        AccessTools.Constructor(typeof(NewNormalizedSimplexFractalNoise.ColumnNoiseSampler), [typeof(NewNormalizedSimplexFractalNoise)])
+            ?? throw new MissingMethodException(nameof(NewNormalizedSimplexFractalNoise.ColumnNoiseSampler), ".ctor"),
         .. Named(typeof(NewSimplexNoiseLayer), nameof(NewSimplexNoiseLayer.Evaluate_ImprovedXZ), "Noise3_UnrotatedBase", "HashPrimes", "Grad"),
     ];
 

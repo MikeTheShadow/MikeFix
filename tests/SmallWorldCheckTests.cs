@@ -61,8 +61,7 @@ public sealed class SmallWorldCheckTests : IDisposable
     [InlineData("mf_chunk", "update mf_chunk set data=null where position=(select max(position) from mf_chunk)")]
     [InlineData("mf_mapchunk", "update mf_mapchunk set data=x'00' where position=(select max(position) from mf_mapchunk)")]
     [InlineData("mf_mapregion 2", "update mf_mapregion set sum=sum+1 where position=2")]
-    [InlineData("player2", "update playerdata set data=x'00' where playerid=2")]
-    [InlineData("player9", "update playerdata set playeruid='player9' where playerid=2")]
+    [InlineData("player2", "update playerdata set data=x'00' where playeruid='player2'")]
     [InlineData("gamedata", "update gamedata set data=x'00'")]
     [InlineData("mf_list", "update mf_list set sum=sum+1 where key=(select max(key) from mf_list)")]
     [InlineData("total", "update mf_state set total=total+1")]
@@ -79,8 +78,10 @@ public sealed class SmallWorldCheckTests : IDisposable
     [Theory]
     [InlineData("mf_chunk", "delete from mf_chunk where position=(select max(position) from mf_chunk)")]
     [InlineData("mf_mapregion 1", "delete from mf_mapregion where position=1")]
-    [InlineData("player number 2", "delete from playerdata where playerid=2")]
-    [InlineData("player3", "delete from mf_player where playerid=3")]
+    [InlineData("player2", "delete from playerdata where playeruid='player2'")]
+    [InlineData("player2", "update playerdata set playeruid='player9' where playeruid='player2'")]
+    [InlineData("player9", "update playerdata set playeruid='player9' where playeruid='player2'")]
+    [InlineData("player3", "delete from mf_player where playeruid='player3'")]
     [InlineData("gamedata", "delete from gamedata")]
     [InlineData("mf_list", "delete from mf_list where key=(select max(key) from mf_list)")]
     public void Everything_lost_is_found_and_named(string name, string sql)
@@ -97,7 +98,7 @@ public sealed class SmallWorldCheckTests : IDisposable
     public void A_player_lost_everywhere_is_found()
     {
         string world = files.Make("world");
-        Change(world, "update mf_state set writer=1", "delete from playerdata where playerid=2", "delete from mf_player where playerid=2", "update mf_state set writer=0");
+        Change(world, "update mf_state set writer=1", "delete from playerdata where playeruid='player2'", "delete from mf_player where playeruid='player2'", "update mf_state set writer=0");
         Assert.Contains("total", Assert.Single(WorldCheck.Check(world).Problems));
     }
 
@@ -115,12 +116,10 @@ public sealed class SmallWorldCheckTests : IDisposable
     public void A_player_missing_only_in_the_index_is_found()
     {
         string world = files.Make("world");
-        // The index is made to leave out one player, and then gets its normal text back.
-        Change(world, "drop index index_playeruid", "create index index_playeruid on playerdata(playeruid) where playerid<>2", "pragma writable_schema=on",
-            "update sqlite_master set sql='CREATE INDEX index_playeruid on playerdata(playeruid)' where name='index_playeruid'");
+        SmallWorldFiles.BreakIndexOfPlayers(world);
         var result = WorldCheck.Check(world);
         Assert.Equal(Verdict.Damaged, result.Verdict);
-        Assert.Contains(result.Problems, problem => problem.Contains("index_playeruid"));
+        Assert.Contains(result.Problems, problem => problem.Contains("autoindex_playerdata"));
     }
 
     [Fact]
@@ -137,7 +136,7 @@ public sealed class SmallWorldCheckTests : IDisposable
     [InlineData("mf_chunk", "insert into mf_chunk values(1, x'00', 'text')")]
     [InlineData("mf_chunk", "insert into mf_chunk values(1, 'text', 5)")]
     [InlineData("mf_list", "insert into mf_list(key) values(99)")]
-    [InlineData("mf_player", "insert into mf_player(playerid) values(99)")]
+    [InlineData("mf_player", "insert into mf_player(playeruid) values('x')")]
     [InlineData("mf_state", "update mf_state set total=null")]
     [InlineData("mf_state", "update mf_state set total=1.5e18")]
     [InlineData("mf_state", "update mf_state set writer=''")]
@@ -187,12 +186,28 @@ public sealed class SmallWorldCheckTests : IDisposable
         File.Delete(world + "-shm");
     }
 
+    /// <summary>It was only in test versions, for a version of the game with other tables.</summary>
+    [Fact]
+    public void The_first_format_is_refused_with_a_way_out()
+    {
+        string world = files.Make("world");
+        Change(world, "update mf_state set format=1");
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.UnknownFormat, result.Verdict);
+        Assert.Contains("1.22", Assert.Single(result.Problems));
+        string told = SmallWorldStart.Explain("world", result);
+        Assert.Contains("from before", told); // the game has changed the players by the time this is shown, and then that version can't open it either
+        Assert.DoesNotContain("Update MikeFix", told);
+    }
+
     [Fact]
     public void A_newer_format_is_refused()
     {
         string world = files.Make("world");
-        Change(world, "update mf_state set format=2");
-        Assert.Equal(Verdict.UnknownFormat, WorldCheck.Check(world).Verdict);
+        Change(world, "update mf_state set format=3");
+        var result = WorldCheck.Check(world);
+        Assert.Equal(Verdict.UnknownFormat, result.Verdict);
+        Assert.Contains("Update MikeFix", SmallWorldStart.Explain("world", result));
     }
 
     [Fact]
@@ -252,14 +267,6 @@ public sealed class SmallWorldCheckTests : IDisposable
         var e = new SqliteException("", code, extended);
         Assert.Equal(unavailable, WorldCheck.IsUnavailable(e));
         Assert.Equal(!unavailable, WorldCheck.IsDamage(e));
-    }
-
-    [Fact]
-    public void Numbers_for_new_players_that_ran_out_are_found()
-    {
-        string world = files.Make("world");
-        Change(world, "update sqlite_sequence set seq=9223372036854775807");
-        Assert.Contains("number", Assert.Single(WorldCheck.Check(world).Problems));
     }
 
     [Fact]

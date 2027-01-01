@@ -52,19 +52,6 @@ public class PageScanTests
     }
 
     [Fact]
-    public void A_late_entry_goes_to_its_place_and_none_is_ignored()
-    {
-        var list = new PageIndex.ByItem();
-        list.Always(2);
-        list.Always(8);
-        list.AddLate(5);
-        list.AddLate(5);
-        list.AddLate(-1);
-
-        Assert.Equal([2, 5, 8], For(list, Apple));
-    }
-
-    [Fact]
     public void A_block_and_an_item_with_the_same_id_are_different()
     {
         var list = new PageIndex.ByItem();
@@ -218,7 +205,7 @@ public class PageScanTests
         return AddCall(code, list => list.FindIndex(i => i.opcode == System.Reflection.Emit.OpCodes.Ret), nameof(Event), EventArguments(original));
     }
     static IEnumerable<CodeInstruction> AddsCallInLoop(IEnumerable<CodeInstruction> code, System.Reflection.MethodBase original) =>
-        AddCall(code, list => CallOf(list, "get_ItemAttributes") + 1, nameof(Event), EventArguments(original));
+        AddCall(code, list => CallOf(list, "GetDropsForHandbook") + 1, nameof(Event), EventArguments(original));
     static IEnumerable<CodeInstruction> AddsCallThatMayChangeTheItem(IEnumerable<CodeInstruction> code) =>
         AddCall(code, list => CallOf(list, "addGeneralInfo") + 1, nameof(SlotEvent), new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarga_S, (byte)1));
     static IEnumerable<CodeInstruction> AddsCallWithTheShortList(IEnumerable<CodeInstruction> code, System.Reflection.MethodBase original) =>
@@ -271,5 +258,39 @@ public class PageScanTests
         ingredients.RemoveAt(0);
         ingredients.Add(new CraftingRecipeIngredient { Code = "game:pear" }, []);
         Assert.False(index.UpToDate);
+    }
+
+    /// <summary>A mod's own class that looks at the item it is asked with, which is the one of the page.</summary>
+    class Picky(CollectibleObject collectible) : CollectibleBehaviorSqueezable(collectible)
+    {
+        public override JsonItemStack[]? GetReturnStacks(ItemSlot slot) => slot.Itemstack?.Id == Apple.Id ? ReturnStacks : null;
+    }
+
+    [Theory]
+    [InlineData(false, new[] { 0 }, new int[0])]
+    [InlineData(true, new[] { 0 }, new[] { 0 })]
+    public void Squeezed_items_are_found_from_what_they_give(bool picky, int[] apple, int[] pear)
+    {
+        var capi = System.Reflection.DispatchProxy.Create<Vintagestory.API.Client.ICoreClientAPI, World>();
+        var world = System.Reflection.DispatchProxy.Create<Vintagestory.API.Client.IClientWorldAccessor, World>();
+        ((World)(object)capi).Answers["get_World"] = world;
+        var loader = System.Reflection.DispatchProxy.Create<IModLoader, World>();
+        ((World)(object)loader).Answers["GetModSystem"] = new RecipeRegistrySystem();
+        ((World)(object)capi).Answers["get_ModLoader"] = loader;
+        var answers = ((World)(object)world).Answers;
+        answers["get_GridRecipes"] = new List<GridRecipe>();
+        answers["get_EntityTypes"] = new List<Vintagestory.API.Common.Entities.EntityProperties>();
+        answers["get_FastSearchRecipesByIngredient"] = new System.Collections.Generic.OrderedDictionary<IRecipeIngredientBase, List<IRecipeBase>>();
+        var comb = new Item { Code = "game:comb", ItemId = 3 };
+        var squeezable = picky ? new Picky(comb) : new CollectibleBehaviorSqueezable(comb);
+        squeezable.ReturnStacks = [new JsonItemStack { Code = "game:apple", ResolvedItemstack = new ItemStack(Apple) }];
+        comb.CollectibleBehaviors = [squeezable];
+
+        ItemStack[] stacks = [new(comb)];
+        var index = new PageIndex(capi, stacks);
+        while (!index.Step()) { }
+        int[] MadeFrom(Item item) => [.. index.CreatedBy(new ItemStack(item)).Select(s => Array.IndexOf(stacks, s))];
+        Assert.Equal(apple, MadeFrom(Apple));
+        Assert.Equal(pear, MadeFrom(Pear));
     }
 }

@@ -24,7 +24,7 @@ public sealed class SmallWorldOutsideTests : IDisposable
         game = Directory.CreateDirectory(files.At("a game (with spaces)")).FullName;
         string own = Path.GetDirectoryName(typeof(WorldCheck).Assembly.Location)!, lib = Directory.CreateDirectory(Path.Combine(game, "Lib")).FullName;
         foreach (var name in new[] { "MikeFix.dll", "MikeFix.runtimeconfig.json" }) File.Copy(Path.Combine(own, name), Path.Combine(program, name));
-        string theirs = Path.Combine(Environment.GetEnvironmentVariable("VINTAGE_STORY") ?? "/opt/vintagestory", "Lib");
+        string theirs = Path.Combine(GameFolder.Path, "Lib");
         foreach (var file in Directory.GetFiles(theirs).Where(file => file.Contains("sqlite", StringComparison.OrdinalIgnoreCase) || file.Contains("zstd", StringComparison.OrdinalIgnoreCase))) File.Copy(file, Path.Combine(lib, Path.GetFileName(file)));
     }
 
@@ -117,7 +117,7 @@ public sealed class SmallWorldOutsideTests : IDisposable
         if (name == "newer.vcdbs")
         {
             using var newer = SmallWorldFiles.Connect(files.Make(name));
-            SmallWorldFiles.Run(newer, "update mf_state set format=2");
+            SmallWorldFiles.Run(newer, "update mf_state set format=3");
         }
         var (code, text) = Run(null, "check", files.At(name));
         Assert.True(code == 2, text);

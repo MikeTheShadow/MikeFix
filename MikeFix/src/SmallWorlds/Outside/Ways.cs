@@ -137,19 +137,21 @@ internal static partial class Ways
         "CREATE TABLE chunk (position integer PRIMARY KEY, data BLOB)",
         "CREATE TABLE mapchunk (position integer PRIMARY KEY, data BLOB)",
         "CREATE TABLE mapregion (position integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE stagechunk (position integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE stagemapchunk (position integer PRIMARY KEY, data BLOB)",
+        "CREATE TABLE stagemapregion (position integer PRIMARY KEY, data BLOB)",
         "CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)",
-        "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)",
-        "CREATE INDEX index_playeruid on playerdata(playeruid)"
+        "CREATE TABLE playerdata (playeruid TEXT PRIMARY KEY, data BLOB)"
     ];
 
     /// <summary>What has to be the same in both, besides the land.</summary>
     static readonly (string select, string insert)[] sameRows =
     [
         ("select savegameid, data from gamedata order by 1", "insert into gamedata values($1,$2)"),
-        ("select playerid, playeruid, data from playerdata order by 1", "insert into playerdata values($1,$2,$3)")
+        ("select playeruid, data from playerdata order by 1", "insert into playerdata values($1,$2)")
     ];
 
-    /// <summary>A file as the game makes it, without anything of MikeFix. Works with every version of the game.</summary>
+    /// <summary>A file as the game makes it, without anything of MikeFix.</summary>
     /// <returns>How many records are in it. All have been compared</returns>
     /// <param name="freeOn">What is free on the disk of a folder, if not what the system says</param>
     /// <param name="note">Told how far it is</param>
@@ -214,9 +216,6 @@ internal static partial class Ways
                         write.ExecuteNonQuery();
                     }
                 }
-                // The number for the next player, also if the last one was deleted.
-                Run(normal, step, "delete from sqlite_sequence");
-                foreach (var row in Rows(small, state, "select name, seq from sqlite_sequence")) Run(normal, step, "insert into sqlite_sequence values($1,$2)", row);
                 step.Commit();
             }
             SafeFiles.Flush(unfinished);
@@ -282,10 +281,10 @@ internal static partial class Ways
                 var found = Rows(from, null, $"select samples, data from {WorldLayout.Tables} where id=$1", row[0]).FirstOrDefault();
                 if (Note($"{WorldLayout.Tables} {row[0]}", found != null && TablesSum(row[0], found[0], found[1]) == (long)row[1])) Run(to, step, $"update {WorldLayout.Tables} set samples=$2, data=$3 where id=$1", row[0], found![0], found[1]);
             }
-            foreach (var row in Rows(to, step, "select m.playerid, m.sum, p.playeruid, p.data from mf_player m left join playerdata p not indexed on p.playerid=m.playerid").Where(row => PlayerSum(row[0], row[2], row[3]) != (long)row[1]).ToList())
+            foreach (var row in Rows(to, step, "select m.playeruid, m.sum, p.data from mf_player m left join playerdata p on p.playeruid=m.playeruid").Where(row => PlayerSum(row[0], row[2]) != (long)row[1]).ToList())
             {
-                var found = Rows(from, null, "select playeruid, data from playerdata not indexed where playerid=$1", row[0]).FirstOrDefault();
-                if (Note($"player number {row[0]}", found != null && PlayerSum(row[0], found[0], found[1]) == (long)row[1])) Run(to, step, "insert or replace into playerdata values($1,$2,$3)", row[0], found![0], found[1]);
+                var found = Rows(from, null, "select data from playerdata where playeruid=$1", row[0]).FirstOrDefault();
+                if (Note($"player {row[0]}", found != null && PlayerSum(row[0], found[0]) == (long)row[1])) Run(to, step, "insert or replace into playerdata values($1,$2)", row[0], found![0]);
             }
             if (Rows(to, step, "select data from gamedata where savegameid=1").FirstOrDefault() is var game && (long)state[1] != 0 && (game == null || WorldLayout.Sum("gamedata", 1, game[0] as byte[]) != (long)state[1]))
             {
@@ -307,7 +306,7 @@ internal static partial class Ways
             return found;
         }
         static long TablesSum(object number, object samples, object data) => WorldLayout.Sum(WorldLayout.NameOfTables((long)samples), (long)number, data as byte[]);
-        static long PlayerSum(object number, object uid, object data) => WorldLayout.PlayerSum((long)number, uid as string, data as byte[]);
+        static long PlayerSum(object uid, object data) => WorldLayout.PlayerSum((string)uid, data as byte[]);
     });
 
     // ---- for all of them

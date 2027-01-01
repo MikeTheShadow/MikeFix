@@ -17,6 +17,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <AssemblyMetadata Include="VINTAGE_STORY" Value="$(VINTAGE_STORY)" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="../MikeFix/MikeFix.csproj" />
         <!-- The mod leaves these to the game; the tests have to bring their own copies. -->
         <Reference Include="$(VINTAGE_STORY)/VintagestoryAPI.dll" />

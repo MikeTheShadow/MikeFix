@@ -62,7 +62,7 @@ public class JsonSharingTests
     {
         Item WithStack() => new()
         {
-            CreativeInventoryStacks = [new CreativeTabAndStackList { Tabs = ["general"], Stacks = [new JsonItemStack { Attributes = Json("{m:'oak'}") }] }],
+            CreativeInventoryStacks = [new CreativeTabAndStackList { Tabs = ["general"], Stacks = [new JsonItemStack { Code = null!, Attributes = Json("{m:'oak'}") }] }],
         };
         Item a = WithStack(), b = WithStack();
 

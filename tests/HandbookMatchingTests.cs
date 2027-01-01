@@ -115,69 +115,52 @@ public class HandbookMatchingTests
         };
     }
 
-    [Fact]
-    public void Two_mods_using_the_same_recipe_code_each_get_an_example_meal()
+    static CookingRecipe Recipe(params CookingRecipeIngredient[] ingredients) => new() { Code = "compote", Ingredients = ingredients };
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void The_stacks_for_each_ingredient_are_the_same_as_the_games(int least)
     {
         var api = DispatchProxy.Create<ICoreClientAPI, FakeApi>();
-        api.ObjectCache["handbookallstacks"] = All;
-        CookingRecipe Compote(string fruit)
-        {
-            var ingredient = Ingredient(Valid(fruit));
-            ingredient.MinQuantity = ingredient.MaxQuantity = 1;
-            return new CookingRecipe { Code = "compote", Ingredients = [ingredient] };
-        }
-        CookingRecipe first = Compote("game:fruit-*"), second = Compote("other:fruit-*");
-        HandbookPatch.TryCache(api, first, out _);
-        HandbookPatch.TryCache(api, second, out _);
-
-        // What a handbook row does when it is drawn.
-        string Example(CookingRecipe recipe)
-        {
-            var cached = ObjectCacheUtil.TryGet<Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>>(api, "valstacksbying-" + recipe.Code);
-            var meal = Task.Factory.StartNew(() => recipe.GenerateRandomMeal(api, ref cached, All, 1), TaskCreationOptions.LongRunning);
-            Assert.True(meal.Wait(3000), "picking an example meal never ends");
-            return meal.Result[0]!.Collectible.Code.Domain;
-        }
-
-        Assert.Equal("game", Example(first));
-        Assert.Equal("other", Example(second));
-        Assert.Equal("game", Example(first));
-    }
-
-    [Fact]
-    public void An_item_that_never_fits_the_example_meal_gives_a_meal_without_it_instead_of_a_freeze()
-    {
-        var api = DispatchProxy.Create<ICoreClientAPI, FakeApi>();
-        api.ObjectCache["handbookallstacks"] = All;
-        // The apple fits both ingredients, so it is counted as the first one, and the second never gets its own.
         var fruit = Ingredient(Valid("game:fruit-*"));
-        fruit.Code = "fruit";
-        fruit.MinQuantity = fruit.MaxQuantity = 1;
-        var sour = Ingredient(Valid("fruit-apple", Stack(Apple, "sour")));
-        sour.Code = "sour";
-        sour.MinQuantity = sour.MaxQuantity = 1;
-        var recipe = new CookingRecipe { Code = "endless", Ingredients = [sour, fruit] };
-        var cached = new Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>> { [fruit] = [Stack(Pear)], [sour] = [Stack(Apple), Stack(Apple, "sour")] };
+        fruit.MinQuantity = least;
+        fruit.MaxQuantity = 2;
+        var recipe = Recipe(fruit, Ingredient(Valid("fruit-apple", Stack(Apple, "sour"))));
+        foreach (var valid in recipe.Ingredients!.SelectMany(i => i.ValidStacks)) valid.StackSize = 3;
 
-        var meal = Task.Factory.StartNew(() => recipe.GenerateRandomMeal(api, ref cached, All, 2, Stack(Apple, "sour")), TaskCreationOptions.LongRunning);
+        IngredientWithMatchingStacks[] Resolve(bool ours)
+        {
+            bool before = MF.Config.SpeedUpHandbookRecipes;
+            MF.Config.SpeedUpHandbookRecipes = ours;
+            try { return IngredientWithMatchingStacks.Resolve(api, recipe, All, "test"); }
+            finally { MF.Config.SpeedUpHandbookRecipes = before; }
+        }
+        string[] Describe(IngredientWithMatchingStacks found) =>
+            [found.Ingredint.Code + found.Ingredint.MinQuantity, .. found.Stacks.Select(s => s == null ? "nothing" : $"{s.StackSize} {s.Collectible.Code} {s.Attributes.GetString("flavour")}")];
 
-        Assert.True(meal.Wait(5000), "picking an example meal never ends");
-        Assert.True(recipe.Matches(meal.Result));
+        var game = Resolve(false);
+        long asked = HandbookPatch.Resolved;
+        var mine = Resolve(true);
+
+        Assert.Equal(asked + 1, HandbookPatch.Resolved);
+        Assert.Equal(least == 0 ? 5 : 4, game[0].Stacks.Length);
+        Assert.Equal(game.Select(Describe), mine.Select(Describe));
+        Assert.NotSame(recipe.Ingredients[0], mine[0].Ingredint);
+        Assert.DoesNotContain(mine[0].Stacks, s => All.Contains(s, ReferenceEqualityComparer.Instance));
     }
 
     [Fact]
-    public void A_recipe_no_meal_can_satisfy_gives_an_empty_example_instead_of_a_freeze()
+    public void An_item_the_game_did_not_find_for_its_ingredient_gives_a_meal_without_it_instead_of_a_crash()
     {
         var api = DispatchProxy.Create<ICoreClientAPI, FakeApi>();
         var fruit = Ingredient(Valid("game:fruit-*"));
         fruit.MinQuantity = fruit.MaxQuantity = 1;
-        var recipe = new CookingRecipe { Code = "impossible", Ingredients = [fruit] };
-        var cached = new Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>> { [fruit] = [Stack(Stick)] };
+        IngredientWithMatchingStacks[] found = [new() { Ingredint = fruit.Clone(), Stacks = [Stack(Pear)] }];
 
-        var meal = Task.Factory.StartNew(() => recipe.GenerateRandomMeal(api, ref cached, All, 2), TaskCreationOptions.LongRunning);
+        var meal = Recipe(fruit).GenerateRandomMeal(api, found, null, 1, Stack(Apple));
 
-        Assert.True(meal.Wait(5000), "picking an example meal never ends");
-        Assert.Equal(new ItemStack?[2], meal.Result);
+        Assert.Equal(Pear.Code, Assert.Single(meal)!.Collectible.Code);
     }
 
     /// <summary>A mod item with its own idea of equality.</summary>

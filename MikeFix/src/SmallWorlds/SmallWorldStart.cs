@@ -25,7 +25,7 @@ internal static class SmallWorldStart
     /// Another version may expect something else from the world file. So on any other version a small world stays closed, untouched, until MikeFix has
     /// been tested with it.
     /// </summary>
-    public static readonly string[] TestedVersions = ["1.22.8"];
+    public static readonly string[] TestedVersions = ["1.23.0-rc.1"];
 
     public static void Begin(ICoreServerAPI api, ILogger log)
     {
@@ -218,7 +218,7 @@ internal static class SmallWorldStart
         System.Func<string, string?>? wayIn = null, bool pastUs = false, bool untestedMac = false, bool corruptionProtection = true, bool repairMode = false, Action<string>? say = null)
     {
         small = null;
-        var place = AccessTools.Field(typeof(GameDatabase), "conn");
+        var place = AccessTools.Field(typeof(GameDatabase), "connection");
         if (place?.GetValue(database) is not SQLiteDbConnectionv2 theirs) return null;
         if (AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(theirs) is not SqliteConnection connection) return null;
         string path = SafeFiles.Real(database.DatabaseFilename), name = Path.GetFileName(path);
@@ -256,6 +256,10 @@ internal static class SmallWorldStart
             else if (!corruptionProtection)
             {
                 reason = $"{name} was made smaller by MikeFix, and CorruptionProtection is switched off in serverconfig.json. Without it, the game turns off the log before MikeFix loads, which can lose saves after a crash. Set \"CorruptionProtection\" to true in serverconfig.json, and start again.";
+            }
+            else if (database.ReadOnly)
+            {
+                reason = $"{name} was made smaller by MikeFix, which can't open it for reading only. Start the server without --readonly, best with a copy.";
             }
             else if (repairMode)
             {
@@ -300,12 +304,12 @@ internal static class SmallWorldStart
         catch (Exception e) when (e is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException) { return false; }
     }
 
-    static string Explain(string name, Result result)
+    internal static string Explain(string name, Result result)
     {
         string first = result.Verdict is Verdict.UnknownFormat or Verdict.Unavailable ? result.Problems.FirstOrDefault() ?? "" : InWords(result.Problems);
         return result.Verdict switch
         {
-            Verdict.UnknownFormat => $"{first}. Update MikeFix to open {name}.",
+            Verdict.UnknownFormat => $"{first}.",
             Verdict.Unavailable => $"{name} can't be used right now: {first}. Close other programs that use it, and look at the disk and at who may write to the file.",
             Verdict.BadLog => $"{name} is sound by itself, but {name}-wal beside it doesn't fit ({first}). Make a copy of both files before you try anything. If you put an older copy of the world back, "
                 + $"{name}-wal is from the newer one: move it somewhere else and keep it. If you didn't, it holds what was saved last and is damaged.",

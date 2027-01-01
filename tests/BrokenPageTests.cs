@@ -128,7 +128,7 @@ public class BrokenPageTests
         var opened = new List<string>();
         try
         {
-            BrokenPagePatch.OpenFolder = opened.Add;
+            BrokenPagePatch.OpenFolder = (_, folder) => opened.Add(folder);
             var link = Assert.Single(Open(Page("game:blastingpowder", Fail)).OfType<LinkTextComponent>());
             Assert.Contains("logs folder", link.DisplayText);
             Assert.Empty(opened);
@@ -147,7 +147,7 @@ public class BrokenPageTests
         var api = Make<ICoreClientAPI>((name, args) => { if (name == "ShowChatMessage") told.Add((string)args![0]!); return name == "get_Logger" ? capi.Logger : null; });
         try
         {
-            BrokenPagePatch.OpenFolder = _ => throw new System.ComponentModel.Win32Exception("no xdg-open");
+            BrokenPagePatch.OpenFolder = (_, _) => throw new System.ComponentModel.Win32Exception("no xdg-open");
             GetPageText(Page("game:blastingpowder", Fail), api, [], _ => true).OfType<LinkTextComponent>().Single().Trigger();
             Assert.Contains(GamePaths.Logs, Assert.Single(told));
             Assert.Contains("no xdg-open", logged.Last());

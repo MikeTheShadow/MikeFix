@@ -115,16 +115,17 @@ public sealed class SmallWorldStoreTests : IDisposable
 
     /// <summary>A player who is not found would have to make a new character, and that one would be saved.</summary>
     [Theory]
-    [InlineData("drop index index_playeruid; create index index_playeruid on playerdata(playeruid) where playerid<>2; pragma writable_schema=on; update sqlite_master set sql='CREATE INDEX index_playeruid on playerdata(playeruid)' where name='index_playeruid'; pragma writable_schema=reset")]
-    [InlineData("update mf_state set writer=1; delete from playerdata where playerid=2; update mf_state set writer=0")]
-    [InlineData("update mf_state set writer=1; update playerdata set data=null where playerid=2; update mf_state set writer=0")]
-    [InlineData("delete from mf_player where playerid=2")]
-    public void A_player_who_got_lost_is_an_error(string sql)
+    [InlineData(null)]
+    [InlineData("update mf_state set writer=1; delete from playerdata where playeruid='player2'; update mf_state set writer=0")]
+    [InlineData("update mf_state set writer=1; update playerdata set data=null where playeruid='player2'; update mf_state set writer=0")]
+    [InlineData("delete from mf_player where playeruid='player2'")]
+    public void A_player_who_got_lost_is_an_error(string? sql)
     {
         string world = files.Make("world");
         using var store = WorldStore.Open(world);
         Assert.NotNull(store.Player("player2"));
-        using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, sql);
+        if (sql == null) SmallWorldFiles.BreakIndexOfPlayers(world);
+        else using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, sql);
         Assert.Throws<WorldDamagedException>(() => store.Player("player2"));
         Assert.Null(store.Player("someone new"));
     }
@@ -144,7 +145,7 @@ public sealed class SmallWorldStoreTests : IDisposable
         string world = files.Make("world");
         using var store = WorldStore.Open(world);
         SmallWorldFiles.WriteImpossible(world, "mf_chunk", "insert into mf_chunk(position, data) values(1, x'00')");
-        SmallWorldFiles.WriteImpossible(world, "mf_player", "update mf_player set sum=null where playerid=2");
+        SmallWorldFiles.WriteImpossible(world, "mf_player", "update mf_player set sum=null where playeruid='player2'");
         Assert.Throws<WorldDamagedException>(() => store.Read(RecordKind.Chunk, 1));
         Assert.Throws<WorldDamagedException>(() => store.Player("player2"));
     }
@@ -323,38 +324,6 @@ public sealed class SmallWorldStoreTests : IDisposable
         Assert.Equal(Verdict.Unavailable, Assert.Throws<WorldRefusedException>(() => WorldStore.Open(world)).Result.Verdict);
     }
 
-    /// <summary>Old worlds can hold a player with the number zero, or the same player twice.</summary>
-    [Fact]
-    public void Odd_player_rows_are_changed_not_added()
-    {
-        string world = files.At("world");
-        using (var connection = SmallWorldFiles.Connect(world))
-        {
-            WorldLayout.Create(connection);
-            long total = (long)SmallWorldFiles.Run(connection, "select total from mf_state")!;
-            SmallWorldFiles.Run(connection, "update mf_state set writer=1");
-            foreach (var (number, uid) in new[] { (0, "zero"), (4, "twice"), (7, "twice") })
-            {
-                long sum = WorldLayout.PlayerSum(number, uid, Bytes(number));
-                SmallWorldFiles.Run(connection, "insert into playerdata values($1,$2,$3)", number, uid, Bytes(number));
-                SmallWorldFiles.Run(connection, "insert into mf_player values($1,$2)", number, sum);
-                total = unchecked(total + sum);
-            }
-            SmallWorldFiles.Run(connection, "update mf_state set writer=0, total=$1", total);
-        }
-        using (var store = WorldStore.Open(world))
-        {
-            Assert.Equal(Bytes(4), store.Player("twice"));
-            store.SavePlayer("zero", Bytes(50));
-            store.SavePlayer("twice", Bytes(51));
-            Assert.Equal(Bytes(50), store.Player("zero"));
-            Assert.Equal(Bytes(51), store.Player("twice"));
-        }
-        Assert.Equal(Verdict.Sound, WorldCheck.Check(world).Verdict);
-        using var after = SmallWorldFiles.Connect(world);
-        Assert.Equal(3L, SmallWorldFiles.Run(after, "select count(*) from playerdata"));
-    }
-
     [Fact]
     public void Ten_threads_saving_and_reading_leave_a_sound_world()
     {
@@ -410,10 +379,10 @@ public sealed class SmallWorldStoreTests : IDisposable
         using var store = WorldStore.Open(world);
         using (var other = SmallWorldFiles.Connect(world))
         {
-            uid = (string)SmallWorldFiles.Run(other, "select playeruid from playerdata order by playerid limit 1")!;
+            uid = (string)SmallWorldFiles.Run(other, "select playeruid from playerdata order by rowid limit 1")!;
             SmallWorldFiles.Run(other, "update mf_state set writer=1");
             SmallWorldFiles.Run(other, "update playerdata set playeruid='someone else' where playeruid=$1", uid);
-            SmallWorldFiles.Run(other, "update playerdata set playeruid=$1 where playerid=(select max(playerid) from playerdata)", uid);
+            SmallWorldFiles.Run(other, "update playerdata set playeruid=$1 where rowid=(select max(rowid) from playerdata)", uid);
             SmallWorldFiles.Run(other, "update mf_state set writer=0");
         }
         Assert.Throws<WorldDamagedException>(() => store.SavePlayer(uid, Bytes(1)));

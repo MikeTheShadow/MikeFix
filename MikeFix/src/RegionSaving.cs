@@ -37,9 +37,16 @@ internal static class RegionSavingPatch
         var dirty = regionsOf(server).Where(r => r.Value.DirtyForSaving).ToArray();
         // If one can't be packed, the game packs them itself, and does with the error what it does with errors.
         if (Pack([.. dirty.Select(r => r.Value)]) is not { } packed) return true;
-        databaseOf(threadOf(__instance)).SetMapRegions(dirty.Select((r, i) => new DbChunk { Position = server.WorldMap.MapRegionPosFromIndex2D(r.Key), Data = packed[i] }).ToList());
+        Write(databaseOf(threadOf(__instance)), dirty.Select((r, i) => new DbChunk { Position = server.WorldMap.MapRegionPosFromIndex2D(r.Key), Data = packed[i] }).ToList());
         __result = dirty.Length;
         return false;
+    }
+
+    /// <summary>The game keeps what it has unloaded since the last save apart. That is older than what is loaded.</summary>
+    internal static void Write(GameDatabase database, List<DbChunk> regions)
+    {
+        database.MoveStageMapRegions();
+        database.SetMapRegions(regions);
     }
 
     /// <summary>In the order they came in. Null if one couldn't be packed; all are marked as changed again then.</summary>

@@ -52,9 +52,14 @@ internal static class LazyInventoryMeshesPatch
     /// <summary>Not if a mod could remove the patches meanwhile: then nothing would make the pictures that are still missing.</summary>
     static bool Later => MF.Config.LazyInventoryMeshes && ScopedUnpatchAll.IsOn;
 
-    static bool TesselateItemsPrefix(int maxCount, ref int __result)
+    /// <summary>For each item with several shapes, the game makes the list of its moving models along with the pictures. It is used whenever a player holds the item.</summary>
+    static bool TesselateItemsPrefix(IList<Item> itemtypes, int offset, int maxCount, MultiTextureMeshRef[][] ___altItemAnimationModelRefsInventory, ref int __result)
     {
         if (!Later) return true;
+        for (int i = offset; i < maxCount; i++)
+        {
+            if (itemtypes[i] is { Shape.BakedAlternates: { } shapes } item) ___altItemAnimationModelRefsInventory[item.ItemId] = new MultiTextureMeshRef[shapes.Length];
+        }
         __result = maxCount;
         return false;
     }

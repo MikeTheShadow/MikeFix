@@ -15,10 +15,8 @@ using Vintagestory.Common;
 namespace MikeFix;
 
 /// <summary>
-/// Whenever the crafting grid changes, the game lists every recipe that uses one of the items in it, and to avoid listing one twice compares it with all
-/// that are already there. With a hundred thousand recipes and a common ingredient that took seconds, for each item crafted.
-/// <see cref="RecipeLookup"/> finds the recipe without that list. Where it can't tell for sure the game's own search runs, with a set to look up what is
-/// already listed. The list stays the same, in the same order: the first recipe that matches is the one that is made.
+/// Whenever the crafting grid changes, the game asks each of the thousands of ingredients whether it fits an item in the grid, lists every recipe that uses one of them, and asks all those.
+/// <see cref="RecipeLookup"/> finds the same recipe without that. Where it can't tell for sure, the game's own search runs.
 /// </summary>
 internal static class CraftingSearchPatch
 {
@@ -33,7 +31,7 @@ internal static class CraftingSearchPatch
         RuntimeHelpers.RunClassConstructor(typeof(RecipeLookup).TypeHandle); // so that a missing field or method shows now and not while crafting
         try { RuntimeHelpers.RunClassConstructor(typeof(RecipeIndex).TypeHandle); indexFits = true; }
         catch (TypeInitializationException) { } // another .NET: then without it
-        harmony.Patch(find, prefix: new HarmonyMethod(typeof(CraftingSearchPatch), nameof(Prefix)), transpiler: new HarmonyMethod(typeof(CraftingSearchPatch), nameof(Transpiler)));
+        harmony.Patch(find, prefix: new HarmonyMethod(typeof(CraftingSearchPatch), nameof(Prefix)));
     }
 
     /// <summary>
@@ -65,10 +63,15 @@ internal static class CraftingSearchPatch
     static bool indexFits;
     static bool UsesIndex => indexFits && MF.Config.SpeedUpCrafting && MF.Config.SearchByRarestItem && MF.Config.IndexCraftingRecipes;
 
-    static bool Prefix(InventoryCraftingGrid __instance, ItemSlot[] ___slots, ItemSlotCraftingOutput ___outputSlot, HashSet<int> ___dirtySlots, string ___playerUID, int ___GridSize, int ___GridSizeSq)
+    static bool Prefix(InventoryCraftingGrid __instance, ItemSlot[] ___slots, ItemSlotCraftingOutput ___outputSlot, HashSet<int> ___dirtySlots, string ___playerUID, int ___GridSize, int ___GridSizeSq,
+        int ___multiUpdateDepth, ref bool ___recipeCheckPending)
     {
         if (!MF.Config.SpeedUpCrafting || !MF.Config.SearchByRarestItem || !search.IsUnchanged || !RecipeLookup.RulesAreUnchanged) return true;
+        // More changes are coming. The game notes that it has to search after the last one.
+        if (___multiUpdateDepth > 0) return true;
+        ___recipeCheckPending = false;
         __instance.MatchingRecipe = null;
+        ___outputSlot.hasLeftOvers = false;
         ___outputSlot.Itemstack = null;
         var world = __instance.Api.World;
         GridRecipe? found;
@@ -82,27 +85,6 @@ internal static class CraftingSearchPatch
         if (found != null) use(__instance, found);
         else ___dirtySlots.Add(___GridSizeSq);
         return false;
-    }
-
-    static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-    {
-        int replaced = 0;
-        foreach (var ins in instructions)
-        {
-            if (ins.operand is MethodInfo { Name: nameof(ListExtensions.AddIfNotPresent) } m && m.DeclaringType == typeof(ListExtensions))
-            {
-                replaced++;
-                yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(CraftingSearchPatch), nameof(AddIfNotPresent))).WithLabels(ins.labels).WithBlocks(ins.blocks);
-            }
-            else yield return ins;
-        }
-        if (replaced != 1) throw new InvalidOperationException($"expected 1 AddIfNotPresent call, found {replaced}");
-    }
-
-    public static void AddIfNotPresent(List<GridRecipe> found, GridRecipe recipe)
-    {
-        if (MF.Config.SpeedUpCrafting) KnownItems<GridRecipe>.AddIfNotPresent(found, recipe);
-        else found.AddIfNotPresent(recipe);
     }
 }
 

@@ -18,7 +18,7 @@ namespace MikeFix.Tests;
 /// <summary>From the format of the game to a small world and back. Both ways nothing may be missing, and the old world has to stay.</summary>
 public sealed class SmallWorldConvertingTests : IDisposable
 {
-    const string Version = "1.22.8";
+    const string Version = "1.23.0-rc.1";
 
     sealed class NoLog : LoggerBase
     {
@@ -39,12 +39,10 @@ public sealed class SmallWorldConvertingTests : IDisposable
         using (var game = new SQLiteDbConnectionv2(log))
         {
             Assert.True(game.OpenOrCreate(World, ref error, true, true, false), error);
-            game.UpgradeToWriteAccess();
             game.StoreGameData([1, 2, 3]);
             foreach (string uid in new[] { "a", "gone", "b", "last" }) game.SetPlayerData(uid, SmallWorldFiles.Bytes(uid.Length, 300));
         }
         using var plain = SmallWorldFiles.Connect(World);
-        // The numbers of players have a gap, and the last one was deleted.
         SmallWorldFiles.Run(plain, "delete from playerdata where playeruid in ('gone', 'last')");
         SmallWorldFiles.Run(plain, "begin");
         void Put(string table, long position, byte[] data) => SmallWorldFiles.Run(plain, $"insert into {table} values($1,$2)", position, data);
@@ -72,7 +70,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
         SmallWorldFiles.Run(plain, "commit");
     }
 
-    static readonly string[] tables = ["chunk", "mapchunk", "mapregion", "gamedata", "playerdata", "sqlite_sequence"];
+    static readonly string[] tables = ["chunk", "mapchunk", "mapregion", "gamedata", "playerdata"];
 
     /// <summary>Everything in a world of the game.</summary>
     static List<string> Content(string world)
@@ -104,7 +102,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
         var before = Content(World);
         byte[] bytes = SmallWorldFiles.Read(World);
         var made = Ways.ToSmall(World);
-        Assert.Equal(before.Count(line => !line.StartsWith("sqlite_sequence")), made);
+        Assert.Equal(before.Count, made);
         Assert.Equal(bytes, SmallWorldFiles.Read(World));
         string old = Exchange.Put(World, "before-mikefix");
         Assert.Equal(before, Content(old));
@@ -150,7 +148,7 @@ public sealed class SmallWorldConvertingTests : IDisposable
     [InlineData("insert into chunk values(77, 'text')", "chunk 77")]
     [InlineData("insert into chunk values(-5, x'01')", "chunk -5")]
     [InlineData("insert into mapchunk values(18014398509481985, x'01')", "mapchunk 18014398509481985")]
-    [InlineData("insert into playerdata values(9, 'x', null)", "player")]
+    [InlineData("insert into playerdata values('x', null)", "player")]
     [InlineData("drop table mapregion", "mapregion")]
     public void What_is_not_known_is_left_alone(string sql, string why)
     {
@@ -161,6 +159,46 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Contains(why, Ways.WhyNotSmall(World));
         Assert.Equal(before, SmallWorldFiles.Read(World));
         Assert.Equal(["world.vcdbs"], Beside());
+    }
+
+    /// <summary>The game makes the table of players anew in a world from before 1.23, so its text looks different from then on.</summary>
+    [Fact]
+    public void A_world_from_an_older_version_can_be_made_small_once_the_game_has_opened_it()
+    {
+        MakePlain(3);
+        using (var plain = SmallWorldFiles.Connect(World))
+        {
+            foreach (var sql in new[] { "create table old as select * from playerdata", "drop table playerdata", "drop table stagechunk", "drop table stagemapchunk", "drop table stagemapregion",
+                "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)", "CREATE INDEX index_playeruid on playerdata(playeruid)",
+                "insert into playerdata(playeruid, data) select playeruid, data from old", "drop table old" }) SmallWorldFiles.Run(plain, sql);
+        }
+        Assert.Contains("older version", Assert.Throws<NotPossibleException>(() => Ways.ToSmall(World)).Message);
+
+        string error = "";
+        using (var game = new SQLiteDbConnectionv2(log)) Assert.True(game.OpenOrCreate(World, ref error, true, true, false), error);
+        var before = Content(World);
+        Ways.ToSmall(World);
+        Exchange.Put(World, "before-mikefix");
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        Ways.ToNormal(World);
+        Exchange.Put(World, "small");
+        Assert.Equal(before, Content(World));
+        Assert.Null(Ways.WhyNotSmall(World));
+    }
+
+    /// <summary>Killed before the next save. The game forgets this land as well when it opens the world.</summary>
+    [Fact]
+    public void Land_that_was_only_unloaded_when_the_game_was_killed_is_left_out()
+    {
+        MakePlain(3);
+        var before = Content(World);
+        using (var plain = SmallWorldFiles.Connect(World)) SmallWorldFiles.Run(plain, "insert into stagechunk select position, x'01' from chunk");
+        Ways.ToSmall(World);
+        Exchange.Put(World, "before-mikefix");
+        Assert.Equal(Verdict.Sound, WorldCheck.Check(World).Verdict);
+        Ways.ToNormal(World);
+        Exchange.Put(World, "small");
+        Assert.Equal(before, Content(World));
     }
 
     [Fact]
@@ -256,11 +294,10 @@ public sealed class SmallWorldConvertingTests : IDisposable
     {
         var database = new GameDatabase(log);
         Assert.True(database.OpenConnection(World, 2, true, false));
-        database.UpgradeToWriteAccess();
         return database;
     }
 
-    static object Inside(GameDatabase database) => AccessTools.Field(typeof(GameDatabase), "conn").GetValue(database)!;
+    static object Inside(GameDatabase database) => AccessTools.Field(typeof(GameDatabase), "connection").GetValue(database)!;
 
     readonly List<string> told = [];
 
@@ -361,7 +398,6 @@ public sealed class SmallWorldConvertingTests : IDisposable
                     outcomes.Add("stub");
                     continue;
                 }
-                database.UpgradeToWriteAccess();
                 string? why = Converting.Begin(database, "id", allowed, true, log, told.Add);
                 Assert.False(File.Exists(World + Exchange.Note), at + ": still not finished");
                 if (why != null)
@@ -429,7 +465,6 @@ public sealed class SmallWorldConvertingTests : IDisposable
             try { opened = database.OpenConnection(World, 2, true, false); }
             catch (Exception) { opened = false; }
             if (!opened) continue;
-            database.UpgradeToWriteAccess();
             byte[] seen = database.GetPlayerData("a");
             if (Converting.Begin(database, "id", true, true, log, told.Add) is { } why)
             {
@@ -530,7 +565,6 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Wish.Write(link, Aim.Small, "id");
         using var database = new GameDatabase(log);
         Assert.True(database.OpenConnection(link, 2, true, false));
-        database.UpgradeToWriteAccess();
         Assert.Null(Start(database, out var small));
         Assert.NotNull(small);
         Assert.Equal(link, database.DatabaseFilename);
@@ -606,6 +640,19 @@ public sealed class SmallWorldConvertingTests : IDisposable
         Assert.Equal([7], database.GetPlayerData("a"));
         Assert.Contains("extra", Assert.Single(told));
         Assert.Null(Wish.Read(World));
+    }
+
+    [Fact]
+    public void A_server_that_may_only_read_leaves_the_wish_for_later()
+    {
+        MakePlain(3);
+        Wish.Write(World, Aim.Small, "id");
+        byte[] before = SmallWorldFiles.Read(World);
+        using var database = new GameDatabase(log);
+        Assert.True(database.OpenConnection(World, 2, out _, false, true, false));
+        Assert.Null(Converting.Begin(database, "id", true, true, log, told.Add));
+        Assert.Equal(before, SmallWorldFiles.Read(World));
+        Assert.Equal(Aim.Small, Wish.Read(World)!.Value.aim);
     }
 
     [Theory]

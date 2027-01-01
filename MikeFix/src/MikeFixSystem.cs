@@ -107,10 +107,6 @@ public class MikeFixSystem : ModSystem
         {
             if (sapi.Server.IsDedicated || !MF.Config.ShareInBackground) AfterLoad(sapi);
             else sapi.Event.PlayerNowPlaying += ShareOnce;
-            if (sapi.Server.IsDedicated && MF.Config.CompressJoinPacket)
-            {
-                JoinPacketPatch.StoreWhenBuilt(sapi, Mod.Logger, TimeSpan.FromSeconds(15));
-            }
             if (Patches.IsOn(StructurePacking.Name)) packing = StructurePacking.Start(sapi, Mod.Logger);
             if (sapi.Server.IsDedicated) WarnOfMistakes();
             if (sapi.Server.IsDedicated) sapi.Event.RegisterGameTickListener(_ => StepAside.Write(Mod.Logger), StepAside.EveryMs); // in singleplayer, the client writes them all
@@ -121,19 +117,11 @@ public class MikeFixSystem : ModSystem
                 HeapCompactor.Compact("server ready", Mod.Logger);
             }
         });
-        if (!sapi.Server.IsDedicated && MF.Config.CompressJoinPacket) sapi.Event.PlayerNowPlaying += StoreJoinPacketOnce;
 
         void ShareOnce(IServerPlayer player)
         {
             sapi.Event.PlayerNowPlaying -= ShareOnce;
             AfterLoadInBackground(sapi);
-        }
-
-        // The local client reads the packet object while it loads, so wait until it is in the world.
-        void StoreJoinPacketOnce(IServerPlayer player)
-        {
-            sapi.Event.PlayerNowPlaying -= StoreJoinPacketOnce;
-            Task.Run(() => JoinPacketPatch.StoreWhenBuilt(sapi, Mod.Logger, TimeSpan.FromSeconds(15)));
         }
     }
 

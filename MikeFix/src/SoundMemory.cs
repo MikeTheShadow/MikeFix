@@ -42,7 +42,7 @@ internal static class SoundMemoryPatch
         harmony.Patch(AccessTools.Method(typeof(AudioMetaData), nameof(AudioMetaData.Load)), prefix: Mine(nameof(DecodeAgain)));
         harmony.Patch(AccessTools.Method(typeof(AudioMetaData), nameof(AudioMetaData.Load_Async)), prefix: Mine(nameof(DecodeAgain)));
         harmony.Patch(AccessTools.Method(typeof(LoadedSoundNative), "createSoundSource"), prefix: Mine(nameof(UploadPrefix)), postfix: Mine(nameof(UploadPostfix)));
-        harmony.Patch(AccessTools.Method(typeof(ScreenManager), nameof(ScreenManager.LoadSoundsSlow)), prefix: Mine(nameof(LoadSoundsSlowPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(ScreenManager), nameof(ScreenManager.LoadSoundsSlowAsync)), prefix: Mine(nameof(LoadSoundsSlowPrefix)));
         harmony.Patch(AccessTools.Method(typeof(ClientMain), nameof(ClientMain.LoadSound), [typeof(Vintagestory.API.Client.SoundParams)]), postfix: Mine(nameof(LoadSoundPostfix)));
     }
 

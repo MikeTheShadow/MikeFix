@@ -161,6 +161,23 @@ public class HardeningTests
     static int Unlisted() => 3;
     static IEnumerable<CodeInstruction> Rewriting(IEnumerable<CodeInstruction> code) => code;
 
+    static class MissesAField
+    {
+        static readonly AccessTools.FieldRef<List<int>, string> gone = AccessTools.FieldRefAccess<List<int>, string>("_size");
+        public static void Postfix() => gone(null!);
+        public static void Nothing() { }
+    }
+
+    /// <summary>Otherwise it would only be noticed in the middle of the game, by the thread that comes across it first.</summary>
+    [Fact]
+    public void A_feature_that_misses_a_field_of_the_game_is_off_from_the_start()
+    {
+        var log = DispatchProxy.Create<ILogger, MemorySaversTests.Answers>();
+        var target = AccessTools.Method(typeof(MissesAField), nameof(MissesAField.Nothing));
+        Assert.False(Patches.Try(new Harmony("mikefix-tests-field"), log, "field", (own, _) => own.Patch(target, postfix: new HarmonyMethod(typeof(MissesAField), nameof(MissesAField.Postfix)))));
+        Assert.Empty(Harmony.GetPatchInfo(target)?.Owners ?? new List<string>().AsReadOnly());
+    }
+
     [Fact]
     public void A_feature_that_fails_half_way_leaves_nothing_behind()
     {
@@ -233,7 +250,7 @@ public class HardeningTests
             for (int round = 0; round < 5; round++)
             {
                 var target = Path.Combine(folder, "unpack" + round);
-                Threads.For(files.Length, i => new ModContainer(new FileInfo(files[i]), log, false).Unpack(target));
+                Threads.For(files.Length, i => ModContainer.CreateIfSourceTypeIsUnderstood(new FileInfo(files[i]), log, false)!.Unpack(target));
                 var expected = files.Select(f => Path.GetFileName(f) + "_" + Convert.ToHexString(SHA1.HashData(File.ReadAllBytes(f)))[..12].ToLowerInvariant());
                 Assert.Equal(expected.Order(), Directory.GetDirectories(target).Select(Path.GetFileName).Order());
                 cached.Clear();

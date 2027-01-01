@@ -193,6 +193,7 @@ internal static class ShapeLoadingPatch
     static readonly AccessTools.FieldRef<BlockBehaviorDisplay, int> maxZDivisionsOf =
         AccessTools.FieldRefAccess<BlockBehaviorDisplay, int>("maxZDivisions");
     static readonly MethodInfo onGetTransform = AccessTools.Method(typeof(BlockBehaviorDisplay), "OnGetTransform");
+    static readonly MethodInfo onMouseUp = AccessTools.Method(typeof(BlockBehaviorDisplay), "Event_MouseUp") ?? throw new MissingMethodException("BlockBehaviorDisplay.Event_MouseUp");
 
     /// <summary>
     /// Caches SelectionBoxes and PlacementSurfaces templates per (shape, maxXDivisions, maxZDivisions) so
@@ -212,6 +213,7 @@ internal static class ShapeLoadingPatch
         {
             var handler = (EventBusListenerDelegate)Delegate.CreateDelegate(typeof(EventBusListenerDelegate), __instance, onGetTransform);
             capi.Event.RegisterEventBusListener(handler, 0.5, "ongettransform");
+            capi.Event.MouseUp += onMouseUp.CreateDelegate<MouseEventDelegate>(__instance);
         }
 
         int maxX = maxXDivisionsOf(__instance);
@@ -252,7 +254,7 @@ internal static class ShapeLoadingPatch
                         double z2 = voxelPos.Z + (k + 1) * zStep;
                         var box = new CuboidfWithId(x1 / 16.0, voxelPos.Y / 16.0, z1 / 16.0, x2 / 16.0, voxelPos.Y / 16.0, z2 / 16.0)
                         {
-                            Id = surfaceIdx + "-" + (j * xStep) + "-" + (k * zStep)
+                            Id = new SlotLocation((float)(j * xStep), 0f, (float)(k * zStep)) { PlacementSurfaceIndex = surfaceIdx }.EncodedLocation
                         };
                         boxes.Add(box);
                     }

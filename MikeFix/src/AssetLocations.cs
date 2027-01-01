@@ -48,7 +48,7 @@ internal static class AssetLocationPatch
             transpiler: new HarmonyMethod(typeof(AssetLocationPatch), nameof(SmallInternTranspiler)));
         harmony.Patch(AccessTools.Method(typeof(ResolvedVariant), nameof(ResolvedVariant.AddCodePart)),
             transpiler: new HarmonyMethod(typeof(AssetLocationPatch), nameof(SmallInternTranspiler)));
-        harmony.Patch(AccessTools.Method(typeof(TreeAttribute), nameof(TreeAttribute.FromBytes), [typeof(System.IO.BinaryReader)]),
+        harmony.Patch(AccessTools.Method(typeof(TreeAttribute), nameof(TreeAttribute.FromBytes), [typeof(BinarySpanReader).MakeByRefType()]),
             transpiler: new HarmonyMethod(typeof(AssetLocationPatch), nameof(SmallInternTranspiler)));
         harmony.Patch(AccessTools.Method(typeof(TreeAttribute), nameof(TreeAttribute.GetString), [typeof(string), typeof(string)]),
             transpiler: new HarmonyMethod(typeof(AssetLocationPatch), nameof(PathDedupTranspiler)));

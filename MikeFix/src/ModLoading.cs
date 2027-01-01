@@ -43,7 +43,7 @@ internal static class ModLoadingPatch
             prefix: Mine(nameof(LoadModInfosPrefix)));
         harmony.Patch(loadModInfo,
             transpiler: Mine(nameof(SkipIconTranspiler)));
-        harmony.Patch(AccessTools.Method(typeof(ModLoader), nameof(ModLoader.LoadMods), [typeof(List<ModContainer>), typeof(IEnumerable<string>)]),
+        harmony.Patch(AccessTools.Method(typeof(ModLoader), nameof(ModLoader.LoadMods), [typeof(EnumAppSide), typeof(List<ModContainer>), typeof(IEnumerable<string>)]),
             prefix: Mine(nameof(LoadModsPrefix)));
         harmony.Patch(unpack,
             prefix: Mine(nameof(UnpackPrefix)), finalizer: Mine(nameof(OneAtATimeFinalizer)));
@@ -107,14 +107,14 @@ internal static class ModLoadingPatch
     static readonly System.Func<ModLoader, List<ModContainer>> collectMods =
         AccessTools.MethodDelegate<System.Func<ModLoader, List<ModContainer>>>(AccessTools.Method(typeof(ModLoader), "CollectMods"));
 
-    static bool LoadModInfosPrefix(ModLoader __instance, ICoreAPI? ___api, ModCompilationContext ___compilationContext, ref List<ModContainer> __result)
+    static bool LoadModInfosPrefix(ModLoader __instance, ICoreAPI? ___api, ref List<ModContainer> __result)
     {
         if (!MF.Config.SpeedUpModLoading) return true;
         var list = collectMods(__instance);
         bool inWorld = ___api != null;
         using var loader = new ModAssemblyLoader(__instance.ModSearchPaths, list);
 
-        // ZIP/Folder mods only read their own files and never touch the compilation context or assembly loader.
+        // ZIP/Folder mods only read their own files and never touch the assembly loader.
         var parallel = new List<ModContainer>(list.Count);
         var serial = new List<ModContainer>();
         foreach (var mod in list)
@@ -127,13 +127,13 @@ internal static class ModLoadingPatch
         {
             bool prev = skipIcons;
             skipIcons = inWorld;
-            try { parallel[i].LoadModInfo(___compilationContext, loader); }
+            try { parallel[i].LoadModInfo(loader); }
             finally { skipIcons = prev; }
         }, () =>
         {
             bool prev = skipIcons;
             skipIcons = inWorld;
-            try { foreach (var mod in serial) mod.LoadModInfo(___compilationContext, loader); }
+            try { foreach (var mod in serial) mod.LoadModInfo(loader); }
             finally { skipIcons = prev; }
         });
 
@@ -163,11 +163,11 @@ internal static class ModLoadingPatch
         skipIcons ? null : new BitmapExternal(path, logger);
 
     /// <summary>Pre-compute ZIP unpack folders in parallel before ModLoader.LoadMods runs Unpack sequentially.</summary>
-    static void LoadModsPrefix(ModLoader __instance, ICoreAPI? ___api, List<ModContainer> mods)
+    static void LoadModsPrefix(ModLoader __instance, ICoreAPI? ___api, EnumAppSide side, List<ModContainer> mods)
     {
         if (___api != null) SessionRelease.Started(); // before any mod's own code runs for the new world
         if (!MF.Config.SpeedUpModLoading || mods == null) return;
-        var zips = mods.Where(m => m.Enabled && m.SourceType == EnumModSourceType.ZIP && m.SourceFiles.Count == 0 && m.AssemblyFiles.Count == 0).ToArray();
+        var zips = mods.Where(m => m.Enabled && m.Info?.Side.HasFlag(side) != false && m.SourceType == EnumModSourceType.ZIP && m.SourceFiles.Count == 0 && m.AssemblyFiles.Count == 0).ToArray();
         if (zips.Length <= 1) return;
         string unpackPath = __instance.UnpackPath;
         Threads.For(zips.Length, i => ResolveZipFolder(zips[i], unpackPath));

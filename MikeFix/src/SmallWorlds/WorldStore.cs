@@ -704,10 +704,10 @@ internal sealed partial class WorldStore : IDisposable
         }
         return Reading(() =>
         {
-            using var row = Command("select playerid, data, (select sum from mf_player m where m.playerid=p.playerid) from playerdata p where playeruid=$1 order by playerid limit 1", uid).ExecuteReader();
+            using var row = Command("select data, (select sum from mf_player m where m.playeruid=p.playeruid) from playerdata p where playeruid=$1", uid).ExecuteReader();
             if (!row.Read()) return players.Contains(uid) ? throw new WorldDamagedException($"player {uid} is lost") : null;
-            var data = Blob(row, 1);
-            if (row.IsDBNull(2) || WorldLayout.PlayerSum(row.GetInt64(0), uid, data) != row.GetInt64(2)) throw new WorldDamagedException($"player {uid} is damaged");
+            var data = Blob(row, 0);
+            if (row.IsDBNull(1) || WorldLayout.PlayerSum(uid, data) != row.GetInt64(1)) throw new WorldDamagedException($"player {uid} is damaged");
             return data;
         });
     });
@@ -868,6 +868,9 @@ internal sealed partial class WorldStore : IDisposable
         return madeRoom;
     }
 
+    /// <summary>Something else of this world found the disk full.</summary>
+    public void NoteFull(string why) => Locked(() => WasFull(why));
+
     bool madeRoom;
 
     /// <summary>
@@ -973,44 +976,39 @@ internal sealed partial class WorldStore : IDisposable
     void Write(PlayerCall player, ref long total)
     {
         Change("update mf_state set writer=1");
-        var rows = new List<(long number, long sum)>();
-        using (var row = Command("select playerid, (select sum from mf_player m where m.playerid=p.playerid), data from playerdata p where playeruid=$1", player.Uid).ExecuteReader())
+        long? old = null;
+        using (var row = Command("select (select sum from mf_player m where m.playeruid=p.playeruid), data from playerdata p where playeruid=$1", player.Uid).ExecuteReader())
         {
-            while (row.Read())
+            if (row.Read())
             {
-                if (row.IsDBNull(1)) throw new WorldDamagedException($"player {player.Uid} has no checksum");
+                if (row.IsDBNull(0)) throw new WorldDamagedException($"player {player.Uid} has no checksum");
                 // If the index is broken, this is the row of someone else.
-                if (WorldLayout.PlayerSum(row.GetInt64(0), player.Uid, Blob(row, 2)) != row.GetInt64(1)) throw new WorldDamagedException($"player {player.Uid} is damaged");
-                rows.Add((row.GetInt64(0), row.GetInt64(1)));
+                if (WorldLayout.PlayerSum(player.Uid, Blob(row, 1)) != row.GetInt64(0)) throw new WorldDamagedException($"player {player.Uid} is damaged");
+                old = row.GetInt64(0);
             }
         }
-        if (rows.Count == 0)
+        long sum = WorldLayout.PlayerSum(player.Uid, player.Data);
+        if (old == null)
         {
             // Also if the step was in the file already, although its end had failed.
             if (player.Data == null) return;
-            // Another number for someone who is here already would hide what is wrong.
+            // A new row for someone who is here already would hide what is wrong.
             if (players.Contains(player.Uid)) throw new WorldDamagedException($"player {player.Uid} is lost");
             Change("insert into playerdata(playeruid, data) values($1,$2)", player.Uid, player.Data);
-            long number = Convert.ToInt64(Command("select last_insert_rowid()").ExecuteScalar());
-            long sum = WorldLayout.PlayerSum(number, player.Uid, player.Data);
-            Change("insert into mf_player(playerid, sum) values($1,$2)", number, sum);
+            Change("insert into mf_player(playeruid, sum) values($1,$2)", player.Uid, sum);
             total = unchecked(total + sum);
             return;
         }
-        foreach (var (number, old) in rows)
+        total = unchecked(total - old.Value);
+        if (player.Data == null)
         {
-            total = unchecked(total - old);
-            if (player.Data == null)
-            {
-                Change("delete from playerdata where playerid=$1", number);
-                Change("delete from mf_player where playerid=$1", number);
-                continue;
-            }
-            long sum = WorldLayout.PlayerSum(number, player.Uid, player.Data);
-            Change("update playerdata set data=$2 where playerid=$1", number, player.Data);
-            Change("update mf_player set sum=$2 where playerid=$1", number, sum);
-            total = unchecked(total + sum);
+            Change("delete from playerdata where playeruid=$1", player.Uid);
+            Change("delete from mf_player where playeruid=$1", player.Uid);
+            return;
         }
+        Change("update playerdata set data=$2 where playeruid=$1", player.Uid, player.Data);
+        Change("update mf_player set sum=$2 where playeruid=$1", player.Uid, sum);
+        total = unchecked(total + sum);
     }
 
     void Write(GameCall game, ref long total)

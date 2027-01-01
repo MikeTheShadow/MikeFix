@@ -466,8 +466,7 @@ public sealed class SmallWorldMenuTests : IDisposable
                 "CREATE TABLE mapchunk (position integer PRIMARY KEY, data BLOB)",
                 "CREATE TABLE mapregion (position integer PRIMARY KEY, data BLOB)",
                 "CREATE TABLE gamedata (savegameid integer PRIMARY KEY, data BLOB)",
-                "CREATE TABLE playerdata (playerid integer PRIMARY KEY AUTOINCREMENT, playeruid TEXT, data BLOB)",
-                "CREATE INDEX index_playeruid on playerdata(playeruid)",
+                "CREATE TABLE playerdata (playeruid TEXT PRIMARY KEY, data BLOB)",
                 "insert into gamedata values(1, x'010203')",
                 "insert into playerdata(playeruid, data) values('p1', x'0a0b')"
             }) SmallWorldFiles.Run(normal, sql);

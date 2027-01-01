@@ -82,7 +82,7 @@ public class LazyInventoryMeshesTests : IDisposable
 
     static void RunMainThreadTasks(ClientMain game)
     {
-        while (game.MainThreadTasks.TryDequeue(out var task)) task.Action();
+        while (ClientTasks.Of(game).TryDequeue(out var task)) task.Action();
     }
 
     static T Empty<T>() => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
@@ -101,8 +101,7 @@ public class LazyInventoryMeshesTests : IDisposable
         game.TesselatorManager = meshes;
         game.api = Empty<ClientCoreAPI>();
         AccessTools.Field(typeof(ClientCoreAPI), "renderapi").SetValue(game.api, Empty<RenderAPIGame>());
-        game.MainThreadTasksLock = new object();
-        game.MainThreadTasks = new Queue<ClientTask>();
+        ClientTasks.Prepare(game);
         game.BlockAtlasManager = Empty<BlockTextureAtlasManager>();
         game.ItemAtlasManager = Empty<ItemTextureAtlasManager>();
         game.BlockAtlasManager.Size = game.ItemAtlasManager.Size = new Size2i(16, 16);
@@ -228,7 +227,7 @@ public class LazyInventoryMeshesTests : IDisposable
             Volatile.Write(ref stop, true);
             chunks.Join();
             Assert.Equal(meshes.itemModelRefsInventory[2] == null, meshes.altItemModelRefsInventory[2] == null);
-            game.MainThreadTasks.Clear();
+            ClientTasks.Of(game).Clear();
         }
     }
 

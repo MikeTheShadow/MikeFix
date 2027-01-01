@@ -1,3 +1,4 @@
+using Vintagestory.API.Server;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -85,13 +86,42 @@ public class ChunkLoadingTests
         Assert.Equal(Rings(500, 600, 0, 2).Distinct(), asker.Asked);
     }
 
+    /// <summary>What was unloaded since the last save is not where the saved land is, and newer than it.</summary>
+    [Fact]
+    public void Land_that_is_not_saved_yet_counts_as_it_is_now()
+    {
+        using var files = new SmallWorldFiles();
+        using var database = new Vintagestory.Common.GameDatabase(new SmallWorldLayoutTests.NoLog());
+        Assert.True(database.OpenConnection(files.At("plain"), 2, true, false));
+        static byte[] Column(EnumWorldGenPass pass)
+        {
+            var column = Vintagestory.Server.ServerMapChunk.CreateNew(null);
+            column.CurrentIncompletePass = pass;
+            return column.ToBytes();
+        }
+        static Vintagestory.Common.Database.DbChunk At(int x, byte[] data) => new(new Vintagestory.Common.Database.ChunkPos(x, 0, 7, 0), data);
+
+        Assert.Null(SavedLandPatch.PassOf(database, 1, 7));
+        database.SetMapChunks([At(1, Column(EnumWorldGenPass.Terrain)), At(2, Column(EnumWorldGenPass.Done))]);
+        Assert.Equal(EnumWorldGenPass.Terrain, SavedLandPatch.PassOf(database, 1, 7));
+        database.SetStageMapChunks([At(1, Column(EnumWorldGenPass.Done)), At(3, Column(EnumWorldGenPass.Done))]);
+        foreach (int x in new[] { 1, 2, 3 }) Assert.Equal(EnumWorldGenPass.Done, SavedLandPatch.PassOf(database, x, 7));
+
+        database.SetChunks([At(1, [1])]);
+        database.SetStageChunks([At(2, [1])]);
+        Assert.Equal([true, true, false], new[] { 1, 2, 3 }.Select(x => SavedLandPatch.ChunkExists(database, x, 7)));
+        database.SetMapRegions([At(1, [1])]);
+        database.SetStageMapRegions([At(2, [1])]);
+        Assert.Equal([true, true, false], new[] { 1, 2, 3 }.Select(x => SavedLandPatch.RegionExists(database, x, 7)));
+    }
+
     [Fact]
     public void Queued_columns_for_unpack_ahead_keep_order_skip_loaded_and_respect_limit()
     {
-        var requests = new Vintagestory.API.Datastructures.UniqueQueue<long>();
+        var requests = new Vintagestory.API.Datastructures.UniqueQueue<Vintagestory.Server.ClientChunkRequest>();
         var gate = new object();
         Assert.Empty(SavedLandPatch.SelectQueued(requests, gate, _ => false, i => (ulong)i, 4));
-        foreach (long id in new long[] { 10, 20, 30, 40, 50, 60 }) requests.Enqueue(id);
+        foreach (long id in new long[] { 10, 20, 30, 40, 50, 60 }) requests.Enqueue(new() { Index2d = id, ClientId = 1 });
         var picked = SavedLandPatch.SelectQueued(requests, gate, id => id is 20 or 50, id => id == 40 ? null : (ulong)(id * 10), 3);
         // 10 -> 100, 20 skipped (loaded), 30 -> 300, 40 queued then filtered (invalid coord) -> 3 queued total before cap.
         Assert.Equal([100UL, 300UL], picked);

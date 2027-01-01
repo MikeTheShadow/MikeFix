@@ -67,7 +67,7 @@ public class ChunkSnapshotTests(ITestOutputHelper output)
             Set(Tesselator, "currentChunkBlocksExt", new Block[ChunkSnapshot.Cells]);
             Set(Tesselator, "currentChunkFluidBlocksExt", new Block[ChunkSnapshot.Cells]);
             Set(Tesselator, "chunksNearby", new ClientChunk[27]);
-            Set(Tesselator, "chunkdatasNearby", Array.CreateInstance(AccessTools.TypeByName("Vintagestory.Client.NoObf.ClientChunkData"), 27));
+            Set(Tesselator, "extendedReadBuffers", Activator.CreateInstance(AccessTools.Inner(AccessTools.TypeByName("Vintagestory.Client.NoObf.ClientChunkData"), "ExtendedReadBuffers"), true)!);
             Set(Tesselator, "currentChunkDraw32", new byte[ChunkSnapshot.Inner]);
             Set(Tesselator, "currentChunkDrawFluids", new byte[ChunkSnapshot.Inner]);
         }
@@ -87,7 +87,7 @@ public class ChunkSnapshotTests(ITestOutputHelper output)
         }
 
         public void Build() =>
-            build.Invoke(Tesselator, [chunks[MapUtil.Index3dL(Middle, Middle, Middle, 64, 64)], Middle, Middle, Middle, false, false]);
+            build.Invoke(Tesselator, [chunks[MapUtil.Index3dL(Middle, Middle, Middle, 64, 64)], Middle, Middle, Middle, false]);
 
         public (bool Fluids, bool Blocks) FindFaces() =>
             (Tesselator.CalculateVisibleFaces_Fluids(false, 160, 160, 160), Tesselator.CalculateVisibleFaces(false, 160, 160, 160));
@@ -184,10 +184,12 @@ public class ChunkSnapshotTests(ITestOutputHelper output)
     {
         var world = MakeWorld(8, 5);
         ((ChunkData)world.Around()[13].Data)[7] = 5000;
+        ((ChunkData)world.Around()[13].Data).SetFluid(9, 5000);
         var snapshot = new ChunkSnapshot();
         world.Read(snapshot, world.Around());
         world.Build();
         Assert.True(snapshot.Blocks.AsSpan().SequenceEqual(world.Get<Block[]>("currentChunkBlocksExt")));
+        Assert.True(snapshot.Fluids.AsSpan().SequenceEqual(world.Get<Block[]>("currentChunkFluidBlocksExt")));
     }
 
     class LooksAround : Block { public override bool SideIsSolid(BlockPos pos, int side) => pos.X > 0; }

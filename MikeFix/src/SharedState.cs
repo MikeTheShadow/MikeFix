@@ -90,7 +90,7 @@ internal sealed class SharedState(System.Func<MethodBase, bool> addsCode)
         data.Clear();
     }
 
-    /// <summary>The game's own classes don't touch anything shared here (checked by hand for 1.22.8).</summary>
+    /// <summary>The game's own classes don't touch anything shared here (checked by hand for 1.22.8 and 1.23.0-rc.1).</summary>
     static bool OfGame(MethodBase method) =>
         (method.IsConstructor && !method.IsStatic || method.Name == nameof(CollectibleBehavior.Initialize)) && SafeToCreate.Game.Contains(method.DeclaringType!.Assembly)
         && (typeof(RegistryObject).IsAssignableFrom(method.DeclaringType) || typeof(CollectibleBehavior).IsAssignableFrom(method.DeclaringType));

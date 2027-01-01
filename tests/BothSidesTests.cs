@@ -168,7 +168,7 @@ public class BothSidesTests
 
     static ShapeElement Part(string name) => new() { Name = name, From = [0, 0, 0], To = [1, 1, 1] };
 
-    static AnimationKeyFrameElement Pose(double x) => new() { RotationX = x, RotationY = 0, RotationZ = 0 };
+    static AnimationKeyFrameElement Pose(double x) => new() { RotationX = (float)x, RotationY = 0, RotationZ = 0 };
 
     static void Resolve(Shape shape)
     {
@@ -277,7 +277,7 @@ public class BothSidesTests
             foreach (var frame in frames)
             {
                 Assert.Equal(parts.Count, resolved(frame).Count);
-                Assert.All(parts, p => Assert.Equal((double)(p.Key.Length + p.Key[^1]), resolved(frame)[p.Value].RotationX));
+                Assert.All(parts, p => Assert.Equal((float)(p.Key.Length + p.Key[^1]), resolved(frame)[p.Value].RotationX));
             }
         }
     }

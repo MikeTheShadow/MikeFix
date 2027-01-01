@@ -60,44 +60,6 @@ internal static class SentChunksPatch
     }
 }
 
-/// <summary>
-/// Each time the creative inventory is built anew, the old grid of 38,000 slots stays, because it still listens to the inventory.
-/// The game also calls Dispose() on a grid that it goes on using, to free the old textures while it draws the slots again.
-/// </summary>
-internal static class SlotGridPatch
-{
-    static readonly MethodInfo? notified = AccessTools.Method(typeof(GuiElementItemSlotGridBase), "OnSlotNotified");
-    static readonly AccessTools.FieldRef<GuiElementItemSlotGridBase, IInventory> inventoryOf = AccessTools.FieldRefAccess<GuiElementItemSlotGridBase, IInventory>("inventory");
-    static readonly ConditionalWeakTable<GuiElementItemSlotGridBase, object> silent = new();
-
-    public static void Apply(Harmony harmony)
-    {
-        if (notified == null) throw new MissingMethodException("GuiElementItemSlotGridBase.OnSlotNotified");
-        var compose = AccessTools.Method(typeof(GuiElementItemSlotGridBase), "ComposeInteractiveElements") ?? throw new MissingMethodException("GuiElementItemSlotGridBase.ComposeInteractiveElements");
-        harmony.Patch(compose, prefix: new HarmonyMethod(typeof(SlotGridPatch), nameof(Composing)), finalizer: new HarmonyMethod(typeof(SlotGridPatch), nameof(Composed)));
-        harmony.Patch(AccessTools.Method(typeof(GuiElementItemSlotGridBase), nameof(GuiElementItemSlotGridBase.Dispose)), postfix: new HarmonyMethod(typeof(SlotGridPatch), nameof(Disposed)));
-    }
-
-    static Action<int> Listener(GuiElementItemSlotGridBase grid) => notified!.CreateDelegate<Action<int>>(grid);
-
-    internal static void Disposed(GuiElementItemSlotGridBase __instance)
-    {
-        if (!MF.Config.FixInventoryGridLeak || ReferenceEquals(composing, __instance) || inventoryOf(__instance) is not { } inventory || !silent.TryAdd(__instance, inventory)) return;
-        inventory.SlotNotified -= Listener(__instance);
-    }
-
-    [ThreadStatic] static GuiElementItemSlotGridBase? composing;
-
-    /// <summary>Should a grid be used again after it was disposed of, it listens again.</summary>
-    internal static void Composing(GuiElementItemSlotGridBase __instance, out GuiElementItemSlotGridBase? __state)
-    {
-        (__state, composing) = (composing, __instance);
-        if (silent.Remove(__instance)) inventoryOf(__instance).SlotNotified += Listener(__instance);
-    }
-
-    internal static void Composed(GuiElementItemSlotGridBase? __state) => composing = __state;
-}
-
 /// <summary>Every page of the handbook has an inventory of its own, only so that nothing in it spoils. One is enough for all.</summary>
 internal static class HandbookPageInventoryPatch
 {
@@ -150,47 +112,5 @@ internal static class JsonTextPatch
         __result = ___token?.ToString();
         if (__result is { Length: <= Short }) __result = string.Intern(__result);
         return false;
-    }
-}
-
-/// <summary>
-/// For each creature, the game makes tables for every level of its body, one inside the other, and for up to 16 animations at once.
-/// But it counts the parts with others inside them instead of the levels.
-/// </summary>
-internal static class AnimatorDepthPatch
-{
-    /// <summary>In case a mod adds parts to a body later.</summary>
-    const int Spare = 4;
-
-    static readonly GameMethod code = new(nameof(MikeFixConfig.SmallerAnimators), Target);
-
-    static MethodInfo Target => AccessTools.Method(typeof(ClientAnimator), "getMaxDepth") ?? throw new MissingMethodException("ClientAnimator.getMaxDepth");
-
-    public static void Apply(Harmony harmony) => harmony.Patch(Target, prefix: new HarmonyMethod(typeof(AnimatorDepthPatch), nameof(Prefix)));
-
-    static bool Prefix(List<ElementPose> poses, int depth, ref int __result)
-    {
-        if (depth != 1 || !MF.Config.SmallerAnimators || !code.IsUnchanged) return true;
-        __result = Depth(poses);
-        return false;
-    }
-
-    /// <summary>Never more than the game's own answer.</summary>
-    internal static int Depth(List<ElementPose> poses)
-    {
-        int lists = 0;
-        int levels = Levels(poses);
-        return Math.Min(1 + lists, levels + Spare);
-
-        int Levels(List<ElementPose> poses)
-        {
-            lists++;
-            int below = 0;
-            foreach (var pose in poses)
-            {
-                if (pose.ChildElementPoses != null) below = Math.Max(below, Levels(pose.ChildElementPoses));
-            }
-            return 1 + below;
-        }
     }
 }

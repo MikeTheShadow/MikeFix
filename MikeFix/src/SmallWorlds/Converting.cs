@@ -41,10 +41,11 @@ internal static class Converting
             RemoveAlone(path, seen, log);
             return null;
         }
+        if (database.ReadOnly) return cutOff || begun ? $"{name} is not finished, and this server was started with --readonly. Start it once without that" : null;
         // It waits until small worlds are switched on again, or somebody takes it back.
         if (!cutOff && !begun && wish!.Value.aim == Aim.Small && !allowed) return null;
         string aim = wish?.aim == Aim.Normal ? "a normal one again" : "smaller";
-        var place = AccessTools.Field(typeof(GameDatabase), "conn");
+        var place = AccessTools.Field(typeof(GameDatabase), "connection");
         string? not = SafeFiles.WhyNotThisLink(file);
         if (place?.GetValue(database) is not SQLiteDbConnectionv2 theirs || AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(theirs) is not SqliteConnection connection)
         {
@@ -140,7 +141,6 @@ internal static class Converting
             if (place.GetValue(database) is SQLiteDbConnectionv2 its && AccessTools.Field(typeof(SQLiteDbConnectionv2), "sqliteConn")?.GetValue(its) is SqliteConnection { State: System.Data.ConnectionState.Open } anew
                 && IsSmallOrUnknown(anew)) WorldCheck.NoFoldingOnClose(anew);
             if (!opened) return $"{name} could not be opened again: {error}";
-            database.UpgradeToWriteAccess();
             return null;
         }
         catch (Exception e)

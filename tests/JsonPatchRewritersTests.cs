@@ -74,4 +74,22 @@ public class JsonPatchRewritersTests
         }
         finally { harmony.UnpatchAll(harmony.Id); }
     }
+
+    /// <summary>The game skips mods without a modinfo.json, so they must not stop the patches of all others.</summary>
+    [Fact]
+    public void A_mod_without_information_does_not_stop_the_patches()
+    {
+        List<IAsset> files = [new Vintagestory.Common.Asset("[{file:'test:a.json',op:'add',path:'/x',value:1}]"u8.ToArray(), new AssetLocation("test", "patches/a.json"), null)];
+        var mods = new List<Mod> { (Mod)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Vintagestory.Common.ModContainer)) };
+        var target = new Vintagestory.Common.Asset("{}"u8.ToArray(), new AssetLocation("test", "a.json"), null);
+        var api = VariantTypesTests.Proxy<Vintagestory.API.Server.ICoreServerAPI>(("get_Side", EnumAppSide.Server),
+            ("get_Assets", VariantTypesTests.Proxy<IAssetManager>(("GetMany", files), ("TryGet", target))), ("get_ModLoader", VariantTypesTests.Proxy<IModLoader>(("get_Mods", mods))));
+        var targets = AccessTools.Field(typeof(JsonPatchPatch), "targets");
+        try
+        {
+            AccessTools.Method(typeof(JsonPatchPatch), "Prefix").Invoke(null, [api]);
+            Assert.Single((System.Collections.IDictionary)targets.GetValue(null)!);
+        }
+        finally { AccessTools.Method(typeof(JsonPatchPatch), "Finalizer").Invoke(null, null); }
+    }
 }

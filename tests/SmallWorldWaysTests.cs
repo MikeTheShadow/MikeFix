@@ -206,9 +206,7 @@ public sealed class SmallWorldWaysTests : IDisposable
         using (var game = new SQLiteDbConnectionv2(new NoLog())) game.OpenOrCreate(files.At("game.vcdbs"), ref error, true, true, false);
         Assert.Equal(Look(files.At("game.vcdbs")), Look(World + Exchange.New));
         using var normal = SmallWorldFiles.Connect(World + Exchange.New);
-        // The next player gets a number nobody has had.
-        Assert.Equal(3L, SmallWorldFiles.Run(normal, "select seq from sqlite_sequence where name='playerdata'"));
-        Assert.Equal(3L, SmallWorldFiles.Run(normal, "select playerid from playerdata where playeruid='player3'"));
+        Assert.Equal(3L, SmallWorldFiles.Run(normal, "select count(*) from playerdata"));
     }
 
     [Fact]
@@ -233,7 +231,7 @@ public sealed class SmallWorldWaysTests : IDisposable
             SmallWorldFiles.Run(other, "update mf_chunk set data=x'00' where position in (0, $1)", SmallWorldFiles.Chunk(3, 0));
             SmallWorldFiles.Run(other, "update mf_mapregion set data=null where position=1");
             SmallWorldFiles.Run(other, "update mf_state set writer=1");
-            SmallWorldFiles.Run(other, "update playerdata set data=x'01' where playerid=2");
+            SmallWorldFiles.Run(other, "update playerdata set data=x'01' where playeruid='player2'");
             SmallWorldFiles.Run(other, "update gamedata set data=x'01'");
             SmallWorldFiles.Run(other, "update mf_state set writer=0");
             SmallWorldFiles.Run(other, "update mf_list set bits=zeroblob(128) where key=(select min(key) from mf_list)");
@@ -454,7 +452,6 @@ public sealed class SmallWorldWaysTests : IDisposable
         using (var game = new SQLiteDbConnectionv2(new NoLog()))
         {
             Assert.True(game.OpenOrCreate(before, ref error, true, true, false), error);
-            game.UpgradeToWriteAccess();
             game.StoreGameData([1, 2, 3]);
             game.SetPlayerData("hero", [9, 8, 7]);
         }
@@ -500,7 +497,6 @@ public sealed class SmallWorldWaysTests : IDisposable
             using (var game = new SQLiteDbConnectionv2(new NoLog()))
             {
                 Assert.True(game.OpenOrCreate(backup, ref error, true, true, false), error);
-                game.UpgradeToWriteAccess();
                 game.StoreGameData([1, 2, 3]);
                 for (int i = 0; i < 6; i++) game.SetPlayerData("p" + i, SmallWorldFiles.Bytes(i, 9000));
             }

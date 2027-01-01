@@ -91,14 +91,36 @@ public sealed class SmallWorldFiles : IDisposable
         for (int i = 0; i < 3; i++) Put(world, RecordKind.MapRegion, i, Bytes(300 + i, 6000));
         for (int i = 1; i <= 3; i++)
         {
-            Run(world, "insert into playerdata values($1,$2,$3)", i, "player" + i, Bytes(400 + i, 700));
-            Add(world, "mf_player(playerid,sum)", WorldLayout.PlayerSum(i, "player" + i, Bytes(400 + i, 700)), i);
+            Run(world, "insert into playerdata values($1,$2)", "player" + i, Bytes(400 + i, 700));
+            Add(world, "mf_player(playeruid,sum)", WorldLayout.PlayerSum("player" + i, Bytes(400 + i, 700)), "player" + i);
         }
         long game = WorldLayout.Sum("gamedata", 1, Bytes(500, 2000));
         Run(world, "insert into gamedata values(1,$1)", Bytes(500, 2000));
         Run(world, "update mf_state set writer=0, game=$1", game);
         AddToTotal(world, game);
         Run(world, "commit");
+    }
+
+    /// <summary>The index the game finds players through leads nowhere for player2, as after a page that never reached the disk.</summary>
+    public static void BreakIndexOfPlayers(string world)
+    {
+        const string index = "sqlite_autoindex_playerdata_1";
+        object rules, root;
+        using (var connection = Connect(world))
+        {
+            rules = Run(connection, "select sql from sqlite_master where name='playerdata'")!;
+            root = Run(connection, "select rootpage from sqlite_master where name=$1", index)!;
+            Run(connection, "pragma writable_schema=on");
+            Run(connection, "update sqlite_master set sql='CREATE TABLE playerdata (playeruid TEXT, data BLOB)' where name='playerdata'");
+            Run(connection, "delete from sqlite_master where name=$1", index);
+        }
+        using (var connection = Connect(world))
+        {
+            Run(connection, "begin; update mf_state set writer=1; update playerdata set rowid=50 where playeruid='player2'; update mf_state set writer=0; commit");
+            Run(connection, "pragma writable_schema=on");
+            Run(connection, "update sqlite_master set sql=$1 where name='playerdata'", rules);
+            Run(connection, "insert into sqlite_master(type, name, tbl_name, rootpage, sql) values('index', $1, 'playerdata', $2, null)", index, root);
+        }
     }
 
     /// <summary>Writes past the rules of a table, as a broken disk can.</summary>
@@ -135,7 +157,7 @@ public sealed class SmallWorldFiles : IDisposable
         AddToTotal(world, WorldLayout.Sum("mf_list", key, bits));
     }
 
-    static void Add(SqliteConnection world, string table, long sum, long id)
+    static void Add(SqliteConnection world, string table, long sum, object id)
     {
         Run(world, $"insert into {table} values($1,$2)", id, sum);
         AddToTotal(world, sum);

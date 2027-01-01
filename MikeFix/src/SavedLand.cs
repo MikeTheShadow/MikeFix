@@ -30,7 +30,7 @@ internal static class SavedLandPatch
     static readonly AccessTools.FieldRef<object, ServerMain> serverOfSupply = AccessTools.FieldRefAccess<ServerMain>(ChunkThreadRestPatch.System, "server");
     static readonly AccessTools.FieldRef<object, ChunkServerThread> threadOf = AccessTools.FieldRefAccess<ChunkServerThread>(ChunkThreadRestPatch.System, "chunkthread");
     static readonly AccessTools.FieldRef<ChunkServerThread, GameDatabase> databaseOf = AccessTools.FieldRefAccess<ChunkServerThread, GameDatabase>("gameDatabase");
-    static readonly AccessTools.FieldRef<ServerMain, UniqueQueue<long>> requestsOf = AccessTools.FieldRefAccess<ServerMain, UniqueQueue<long>>("requestedChunkColumns");
+    static readonly AccessTools.FieldRef<ServerMain, UniqueQueue<ClientChunkRequest>> requestsOf = AccessTools.FieldRefAccess<ServerMain, UniqueQueue<ClientChunkRequest>>("requestedChunkColumns");
     static readonly AccessTools.FieldRef<ServerMain, object> requestsLockOf = AccessTools.FieldRefAccess<ServerMain, object>("requestedChunkColumnsLock");
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentDictionary<long, int>> requestedOf = AccessTools.FieldRefAccess<ServerMain, ConcurrentDictionary<long, int>>("ChunkColumnRequested");
 
@@ -38,11 +38,11 @@ internal static class SavedLandPatch
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentDictionary<long, ServerMapChunk>> columnsOf = AccessTools.FieldRefAccess<ServerMain, ConcurrentDictionary<long, ServerMapChunk>>("loadedMapChunks");
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentDictionary<long, ServerMapRegion>> regionsOf = AccessTools.FieldRefAccess<ServerMain, ConcurrentDictionary<long, ServerMapRegion>>("loadedMapRegions");
 
-    static readonly AccessTools.FieldRef<GameDatabase, IGameDbConnection> connectionOf = AccessTools.FieldRefAccess<GameDatabase, IGameDbConnection>("conn");
+    static readonly AccessTools.FieldRef<GameDatabase, IGameDbConnection> connectionOf = AccessTools.FieldRefAccess<GameDatabase, IGameDbConnection>("connection");
 
     static readonly ConditionalWeakTable<ServerMain, State> states = new();
 
-    sealed record Wish(int X, int Z, int FromRing, int ToRing);
+    sealed record Wish(int Client, int X, int Z, int FromRing, int ToRing);
 
     sealed class State
     {
@@ -69,7 +69,7 @@ internal static class SavedLandPatch
         int last = Math.Min(server.Config.MaxChunkRadius, (int)Math.Ceiling((float)client.WorldData.Viewdistance / MagicNum.ServerChunkSize));
         // The game stops asking once it has reached this ring.
         if (client.CurrentChunkSentRadius >= last) return;
-        var wish = new Wish((int)client.Position.X / MagicNum.ServerChunkSize, (int)client.Position.Z / MagicNum.ServerChunkSize, client.CurrentChunkSentRadius, last);
+        var wish = new Wish(client.Id, (int)client.Position.X / MagicNum.ServerChunkSize, (int)client.Position.Z / MagicNum.ServerChunkSize, client.CurrentChunkSentRadius, last);
         Volatile.Write(ref states.GetOrCreateValue(server).Wish, wish);
     }
 
@@ -117,14 +117,15 @@ internal static class SavedLandPatch
         if (positions.Count > 0) small.Expect(positions);
     }
 
-    internal static List<ulong> SelectQueued(UniqueQueue<long> requests, object requestsLock, Func<long, bool> isLoaded, Func<long, ulong?> toPosition, int most)
+    internal static List<ulong> SelectQueued(UniqueQueue<ClientChunkRequest> requests, object requestsLock, Func<long, bool> isLoaded, Func<long, ulong?> toPosition, int most)
     {
         List<long>? queued = null;
         lock (requestsLock)
         {
             if (requests.Count == 0) return [];
-            foreach (long index in requests)
+            foreach (var request in requests)
             {
+                long index = request.Index2d;
                 if (isLoaded(index)) continue;
                 (queued ??= new(Math.Min(requests.Count, most))).Add(index);
                 if (queued.Count >= most) break;
@@ -148,7 +149,6 @@ internal static class SavedLandPatch
         }
         var map = server.WorldMap;
         var requested = requestedOf(server);
-        // In a small world, a whole column would have to be unpacked for its map chunk.
         var small = connectionOf(database) as SmallWorlds.SmallWorldConnection;
         var asked = new List<ulong>();
 
@@ -157,13 +157,8 @@ internal static class SavedLandPatch
             if (!map.IsValidChunkPos(x, 0, z)) return false;
             long index = map.MapChunkIndex2D(x, z);
             if (state.Finished.TryGetValue(index, out bool known)) return known;
-            if (!columnsOf(server).TryGetValue(index, out var column))
-            {
-                if (small != null) return state.Finished[index] = small.PassOf(ChunkPos.ToChunkIndex(x, 0, z)) == (int)EnumWorldGenPass.Done;
-                var saved = database.GetMapChunk(x, z);
-                column = saved == null ? null : ServerMapChunk.FromBytes(saved);
-            }
-            return state.Finished[index] = column?.CurrentIncompletePass == EnumWorldGenPass.Done;
+            var pass = columnsOf(server).TryGetValue(index, out var column) ? column.CurrentIncompletePass : PassOf(database, x, z);
+            return state.Finished[index] = pass == EnumWorldGenPass.Done;
         }
 
         bool Ready(int x, int z)
@@ -172,7 +167,7 @@ internal static class SavedLandPatch
                 for (int dz = -1; dz <= 1; dz++)
                     if (!Finished(x + dx, z + dz)) return false;
             if (requested.ContainsKey(map.MapChunkIndex2D(x, z))) return true;
-            return database.ChunkExists(x, 0, z) && RegionsExist(server, database, x, z);
+            return ChunkExists(database, x, z) && RegionsExist(server, database, x, z);
         }
 
         bool Request(int x, int z)
@@ -180,13 +175,25 @@ internal static class SavedLandPatch
             long index = map.MapChunkIndex2D(x, z);
             if (!requested.TryAdd(index, 1)) return false;
             asked.Add(ChunkPos.ToChunkIndex(x, 0, z));
-            lock (requestsLockOf(server)) requestsOf(server).Enqueue(index);
+            lock (requestsLockOf(server)) requestsOf(server).Enqueue(new ClientChunkRequest { Index2d = index, ClientId = wish.Client });
             return true;
         }
 
         state.Ahead.Next(wish.X, wish.Z, wish.FromRing, wish.ToRing, MostPerTick, Ready, Request);
         if (small != null && asked.Count > 0 && MF.Config.SmallWorldUnpackAhead) small.Expect(asked);
     }
+
+    /// <summary>How far a column is that isn't loaded. Like the game, this looks first at what was unloaded since the last save.</summary>
+    internal static EnumWorldGenPass? PassOf(GameDatabase database, int x, int z)
+    {
+        // In a small world, a whole column would have to be unpacked for its map chunk.
+        if (connectionOf(database) is SmallWorlds.SmallWorldConnection small) return (EnumWorldGenPass?)small.PassOf(ChunkPos.ToChunkIndex(x, 0, z));
+        var saved = database.GetStageMapChunk(x, z) ?? database.GetMapChunk(x, z);
+        return saved == null ? null : ServerMapChunk.FromBytes(saved).CurrentIncompletePass;
+    }
+
+    internal static bool ChunkExists(GameDatabase database, int x, int z) => database.ChunkExists(x, 0, z) || database.GetStageChunk(x, 0, z, 0) != null;
+    internal static bool RegionExists(GameDatabase database, int x, int z) => database.MapRegionExists(x, z) || database.GetStageMapRegion(x, z) != null;
 
     /// <summary>Loading a column loads the regions around its own and generates those that are missing.</summary>
     static bool RegionsExist(ServerMain server, GameDatabase database, int x, int z)
@@ -199,7 +206,7 @@ internal static class SavedLandPatch
             {
                 int regionX = x / size + dx, regionZ = z / size + dz;
                 if (regionX < 0 || regionZ < 0 || regionX >= countX || regionZ >= countZ) continue;
-                if (!regionsOf(server).ContainsKey(server.WorldMap.MapRegionIndex2D(regionX, regionZ)) && !database.MapRegionExists(regionX, regionZ)) return false;
+                if (!regionsOf(server).ContainsKey(server.WorldMap.MapRegionIndex2D(regionX, regionZ)) && !RegionExists(database, regionX, regionZ)) return false;
             }
         }
         return true;

@@ -18,10 +18,7 @@ public class LaunchTasksTests
     {
         ScreenManager.FrameProfiler ??= new FrameProfilerUtil(_ => { });
         var game = (ClientMain)RuntimeHelpers.GetUninitializedObject(typeof(ClientMain));
-        game.GameLaunchTasks = new Queue<ClientTask>();
-        game.MainThreadTasks = new Queue<ClientTask>();
-        game.MainThreadTasksLock = new object();
-        AccessTools.Field(typeof(ClientMain), "reversedQueue").SetValue(game, new Queue<ClientTask>());
+        ClientTasks.Prepare(game);
         return game;
     }
 
@@ -130,7 +127,7 @@ public class LaunchTasksTests
             int after = 0;
             game.EnqueueGameLaunchTask(() => game.disposed = true, "closes");
             if (stepsLeft) game.EnqueueGameLaunchTask(() => after++, "step");
-            game.MainThreadTasks.Enqueue(new ClientTask { Action = () => after++, Code = "packet" });
+            ClientTasks.Of(game).Enqueue(new ClientTask { Action = () => after++, Code = "packet" });
             game.ExecuteMainThreadTasks(0);
             Assert.True(game.disposed);
             Assert.Equal(0, after);

@@ -22,7 +22,6 @@ internal static class Patches
         ("JSON line info", (harmony, log) => JsonLineInfoPatch.Apply(harmony)),
         ("handbook dummy inventory", (harmony, log) => HandbookInventoryPatch.Apply(harmony)),
         ("scoped Harmony UnpatchAll()", (harmony, log) => ScopedUnpatchAll.Apply(harmony)),
-        (JoinPacketPatch.Name, (harmony, log) => JoinPacketPatch.Apply(harmony)),
         ("translations", (harmony, log) => TranslationPatch.Apply(harmony)),
         ("type loading", (harmony, log) => TypeLoadingPatch.Apply(harmony)),
         ("asset locations", (harmony, log) => AssetLocationPatch.Apply(harmony)),
@@ -52,7 +51,6 @@ internal static class Patches
         ("broken handbook pages", (harmony, log) => BrokenPagePatch.Apply(harmony)),
         ("saving before closing", (harmony, log) => SaveOnClosePatch.Apply(harmony)),
         (HandbookPatch.Name, (harmony, log) => HandbookPatch.Apply(harmony)),
-        ("handbook search", (harmony, log) => HandbookSearch.Apply(harmony)),
         ("handbook list", (harmony, log) => LazyDescriptions.Apply(harmony)),
         (PageScans.Name, (harmony, log) => PageScans.Apply(harmony)),
         ("handbook page lists", (harmony, log) => PageLists.Apply(harmony)),
@@ -65,7 +63,6 @@ internal static class Patches
         ("caves", (harmony, log) => CaveReachPatch.Apply(harmony)),
         ("cave digging", (harmony, log) => CaveDiggingPatch.Apply(harmony)),
         ("turning structures", (harmony, log) => StructureTurningPatch.Apply(harmony)),
-        ("structure texts", (harmony, log) => StructureTextsPatch.Apply(harmony)),
         ("turning chiselled blocks", (harmony, log) => ChiselledTurningPatch.Apply(harmony)),
         ("light of new land", (harmony, log) => NewLandLightPatch.Apply(harmony)),
         ("terrain generation", (harmony, log) => TerrainGenPatch.Apply(harmony)),
@@ -75,15 +72,12 @@ internal static class Patches
         ("block layers", (harmony, log) => BlockLayersPatch.Apply(harmony)),
         (StructurePacking.Name, (harmony, log) => StructurePacking.Apply(harmony)),
         ("sent chunks", (harmony, log) => SentChunksPatch.Apply(harmony)),
-        ("inventory grids", (harmony, log) => SlotGridPatch.Apply(harmony)),
         ("inventories of handbook pages", (harmony, log) => HandbookPageInventoryPatch.Apply(harmony)),
         ("JSON texts", (harmony, log) => JsonTextPatch.Apply(harmony)),
-        ("animator depth", (harmony, log) => AnimatorDepthPatch.Apply(harmony)),
         (CraftingSearchPatch.Name, (harmony, log) => CraftingSearchPatch.Apply(harmony)),
         ("building help", (harmony, log) => BuildingHelpPatch.Apply(harmony)),
         ("saving map regions", (harmony, log) => RegionSavingPatch.Apply(harmony)),
         ("pause before saving", (harmony, log) => PauseSoonerPatch.Apply(harmony)),
-        ("copies of chunk meshes", (harmony, log) => ChunkMeshCopiesPatch.Apply(harmony)),
     ];
 
     /// <summary>Features that are only safe while another one is on, too.</summary>
@@ -155,6 +149,8 @@ internal static class Patches
             apply(own, log);
             var changed = ReplacedBy(own.Id).Where(m => !KnownCode.Knows(m)).Select(KnownCode.Name).ToList();
             if (changed.Count > 0) throw new NotSupportedException($"this version of the game has other code than it was made for in {string.Join(", ", changed)}");
+            // They look up fields of the game. Without this, one that is missing would only be noticed in the middle of the game.
+            foreach (var type in ClassesOf(own.Id)) RuntimeHelpers.RunClassConstructor(type.TypeHandle);
             applied[name] = (own.Id, [.. own.GetPatchedMethods()]);
             log.Notification("Patched: {0}", name);
             return true;
@@ -166,6 +162,10 @@ internal static class Patches
             return false;
         }
     }
+
+    static List<Type> ClassesOf(string id) => [.. Harmony.GetAllPatchedMethods().ToList().Select(Harmony.GetPatchInfo).OfType<HarmonyLib.Patches>()
+        .SelectMany(info => info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)).Where(p => p.owner == id)
+        .Select(p => p.PatchMethod.DeclaringType).OfType<Type>().Where(t => !t.ContainsGenericParameters).Distinct()];
 
     /// <summary>
     /// The methods that a feature may run its own code instead of, prepares something for, or whose code it rewrites. Those that rewrite also check that they find

@@ -212,7 +212,7 @@ internal static class ClientRecipesPatch
         {
             var packet = assets.Recipes[i];
             if (!which(packet.Code)) continue;
-            var registry = game.GetRecipeRegistry(packet.Code);
+            var registry = game.GetCustomRegistry(packet.Code);
             bool isGrid = registry is RecipeRegistryGeneric<GridRecipe>;
             if (registry is RecipeRegistryGeneric<GridRecipe> grid) grid.Recipes.EnsureCapacity(grid.Recipes.Count + packet.Quantity);
             bool prev = RecipeIndexPatch.SequentialUniqueRecipes;

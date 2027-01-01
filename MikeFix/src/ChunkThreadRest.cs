@@ -20,7 +20,7 @@ internal static class ChunkThreadRestPatch
     const long AwakeMs = 20;
 
     static readonly AccessTools.FieldRef<object, ServerMain> serverOf = AccessTools.FieldRefAccess<ServerMain>(System, "server");
-    static readonly AccessTools.FieldRef<ServerMain, UniqueQueue<long>> requestsOf = AccessTools.FieldRefAccess<ServerMain, UniqueQueue<long>>("requestedChunkColumns");
+    static readonly AccessTools.FieldRef<ServerMain, UniqueQueue<ClientChunkRequest>> requestsOf = AccessTools.FieldRefAccess<ServerMain, UniqueQueue<ClientChunkRequest>>("requestedChunkColumns");
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentQueue<KeyValuePair<HorRectanglei, ChunkLoadOptions>>> fastRequestsOf =
         AccessTools.FieldRefAccess<ServerMain, ConcurrentQueue<KeyValuePair<HorRectanglei, ChunkLoadOptions>>>("fastChunkQueue");
     static readonly ConditionalWeakTable<object, StrongBox<long>> lastProgress = new();

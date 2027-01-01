@@ -23,7 +23,7 @@ public class MemoryAndShadowTests
 {
     static MemoryAndShadowTests()
     {
-        string game = Environment.GetEnvironmentVariable("VINTAGE_STORY") ?? "/opt/vintagestory";
+        string game = GameFolder.Path;
         NativeLibrary.SetDllImportResolver(typeof(SKBitmap).Assembly, (name, _, _) =>
             NativeLibrary.TryLoad(Path.Combine(game, "Lib", name + ".so"), out var handle) ? handle : IntPtr.Zero);
     }
@@ -76,7 +76,7 @@ public class MemoryAndShadowTests
         {
             ShapeUnloadingPatch.Apply(harmony);
             var file = new AssetLocation("shapes/block/x.json");
-            var assets = new AssetManager("", EnumAppSide.Client) { Assets = new() { [file] = new Asset(System.Text.Encoding.UTF8.GetBytes(json), file, null) }, allAssetsLoaded = true };
+            var assets = new AssetManager("", EnumAppSide.Client, false) { Assets = new() { [file] = new Asset(System.Text.Encoding.UTF8.GetBytes(json), file, null) }, allAssetsLoaded = true };
             var platform = Empty<ClientPlatformWindows>();
             AccessTools.Field(typeof(ClientPlatformWindows), "assetManager").SetValue(platform, assets);
             AccessTools.Field(typeof(ClientPlatformWindows), "logger").SetValue(platform, new NullLogger());

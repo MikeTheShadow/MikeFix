@@ -12,7 +12,7 @@
   "requiredOnClient": false,
   "requiredOnServer": false,
   "dependencies": {
-    "game": "1.22.0",
-    "survival": "1.22.0"
+    "game": "1.23.0-rc.1",
+    "survival": "1.23.0-rc.1"
   }
 }

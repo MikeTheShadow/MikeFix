@@ -29,7 +29,7 @@ internal static class AssetsPacketPatch
     static readonly MethodInfo writeRecipes = AccessTools.Method(typeof(RecipeRegistryGeneric<GridRecipe>), nameof(RecipeRegistryGeneric<GridRecipe>.ToBytes), [typeof(IWorldAccessor), typeof(byte[]).MakeByRefType(), typeof(int).MakeByRefType(), typeof(FastMemoryStream)]);
     static readonly MethodInfo recipesPacket = AccessTools.Method(typeof(ServerMain), "RecipesToPacket");
     static readonly RecipesToPacket makeRecipes = AccessTools.MethodDelegate<RecipesToPacket>(recipesPacket);
-    delegate Packet_Recipes RecipesToPacket(RecipeRegistryBase recipes, string code, ServerMain world, FastMemoryStream stream);
+    delegate Packet_Recipes RecipesToPacket(CustomRegistryBase recipes, string code, ServerMain world, FastMemoryStream stream);
 
     /// <summary>Only set on the thread that builds the packet, while it does.</summary>
     [ThreadStatic] static Dictionary<object, object>? ready;
@@ -48,7 +48,7 @@ internal static class AssetsPacketPatch
         var packets = new object?[things.Length];
         int thingTasks = (things.Length + PerTask - 1) / PerTask;
 
-        var grid = __instance.recipeRegistries.FirstOrDefault(r => r.Value is RecipeRegistryGeneric<GridRecipe>);
+        var grid = __instance.customRegistries.FirstOrDefault(r => r.Value is RecipeRegistryGeneric<GridRecipe>);
         StepAside.NotePatched(nameof(MikeFixConfig.SpeedUpAssetsPacket), writeRecipes);
         var recipes = grid.Value is RecipeRegistryGeneric<GridRecipe> registered && Harmony.GetPatchInfo(writeRecipes) == null ? registered.Recipes : [];
         var parts = new byte[]?[(recipes.Count + RecipesPerTask - 1) / RecipesPerTask];
@@ -128,7 +128,7 @@ internal static class AssetsPacketPatch
     static Packet_ItemType ItemPacket(Item item, IClassRegistryAPI registry, FastMemoryStream stream) =>
         ready?.GetValueOrDefault(item) is Packet_ItemType packet ? packet : ItemTypeNet.GetItemTypePacket(item, registry, stream);
 
-    static Packet_Recipes RecipesPacket(RecipeRegistryBase recipes, string code, ServerMain world, FastMemoryStream stream) =>
+    static Packet_Recipes RecipesPacket(CustomRegistryBase recipes, string code, ServerMain world, FastMemoryStream stream) =>
         ready?.GetValueOrDefault(recipes) is Packet_Recipes packet ? packet : makeRecipes(recipes, code, world, stream);
 
     static void Pause(int milliseconds)

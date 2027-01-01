@@ -114,10 +114,10 @@ public sealed class TerrainGenTests : IDisposable
             (Height, Landforms, Region) = (height, landforms, region);
             TerraGenConfig.seaLevel = (int)(0.4313725490196078 * (double)height);
             var ids = new GlobalConfig { mantleBlockId = Mantle, defaultRockId = Rock, waterBlockId = Water, saltWaterBlockId = SaltWater, lakeIceBlockId = Ice };
-            var manager = Make<IWorldManagerAPI>(("get_MapSizeX", 512000), ("get_MapSizeY", height), ("get_RegionSize", RegionChunks * 32), ("get_Seed", seed));
+            var manager = Make<IWorldManagerAPI>(("get_MapSizeX", 512000), ("get_MapSizeY", height), ("get_RegionSize", RegionChunks * 32), ("get_Seed", seed), ("get_SeedWorldgen", seed));
             var log = DispatchProxy.Create<ILogger, Log>();
             Log = (Log)(object)log;
-            Api = Make<ICoreServerAPI>(("get_WorldManager", manager), ("get_World", Make<IServerWorldAccessor>(("get_Seed", seed))),
+            Api = Make<ICoreServerAPI>(("get_WorldManager", manager), ("get_World", Make<IServerWorldAccessor>(("get_Seed", seed), ("get_SeedWorldgen", seed))),
                 ("get_Server", Make<IServerAPI>(("get_Config", Make<IServerConfig>()))), ("get_ModLoader", Make<IModLoader>()), ("get_Event", Make<IServerEventAPI>()),
                 ("get_Logger", log), ("get_ObjectCache", new Dictionary<string, object> { [GlobalConfig.cacheKey] = ids }));
 

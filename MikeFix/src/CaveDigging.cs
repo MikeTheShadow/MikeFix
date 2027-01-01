@@ -91,7 +91,7 @@ internal static class CaveDiggingPatch
                         double more = up > 0.0 ? distort * distort : 0.0;
                         double partY = up * up / (vertSquared + more);
                         if (partX + partY + partZ > 1.0) continue;
-                        if (blocks[chunks[y / 32].Data.GetFluid((y % 32 * 32 + z) * 32 + x)].LiquidCode != null) return false;
+                        if (StopsCaves(blocks[chunks[y / 32].Data.GetFluid((y % 32 * 32 + z) * 32 + x)])) return false;
                     }
                 }
             }
@@ -123,8 +123,12 @@ internal static class CaveDiggingPatch
             for (int z = fromZ; z <= toZ; z++)
             {
                 double partZ = ((double)z - centerZ) * ((double)z - centerZ) / horSquared;
-                if (partX + partZ > 1.0) continue;
                 int column = z * 32 + x;
+                if (partX + partZ > 1.0)
+                {
+                    LowerSurface(chunks, column, terrainheightmap, rainheightmap);
+                    continue;
+                }
                 double distort = (double)(mapChunk.CaveHeightDistort[column] - 127) * distortBy;
                 int surface = terrainheightmap[column];
                 var (from, to) = Heights(partX + partZ, centerY, vertSquared, distort * distort, fromY, highest);
@@ -136,30 +140,36 @@ internal static class CaveDiggingPatch
                     double more = up > 0.0 ? distort * distort * Math.Min(1.0, (double)Math.Abs(y - surface) / 10.0) : 0.0;
                     double partY = up * up / (vertSquared + more);
                     if (partX + partY + partZ > 1.0) continue;
-                    if (terrainheightmap[column] == y)
-                    {
-                        terrainheightmap[column] = (ushort)(y - 1);
-                        rainheightmap[column]--;
-                    }
                     if (dataY != y >> 5) data = chunks[dataY = y >> 5].Data;
                     int index = (y % 32 * 32 + z) * 32 + x;
                     if (y > 11) data!.SetBlockAir(index);
-                    else DigDeep(caves, data!, index, chunkX * 32 + x, y, chunkZ * 32 + z, column, lavaHeight, terrainheightmap, rainheightmap);
+                    else DigDeep(caves, data!, index, chunkX * 32 + x, y, chunkZ * 32 + z, lavaHeight);
                 }
+                LowerSurface(chunks, column, terrainheightmap, rainheightmap);
             }
         }
         return true;
     }
 
+    /// <summary>If the ground itself is gone, the next block below is the surface. The game also looks at the corners of the box around a ball.</summary>
+    static void LowerSurface(IServerChunk[] chunks, int column, ushort[] terrainheightmap, ushort[] rainheightmap)
+    {
+        int surface = terrainheightmap[column], rain = rainheightmap[column];
+        while (surface > 0 && chunks[surface / 32].Data[surface % 32 * 1024 + column] == 0)
+        {
+            surface--;
+            if (rain > TerraGenConfig.seaLevel) rain--;
+        }
+        (terrainheightmap[column], rainheightmap[column]) = ((ushort)surface, (ushort)rain);
+    }
+
     /// <summary>Down here, there is lava or basalt on the ground.</summary>
-    static void DigDeep(GenCaves caves, IChunkBlocks data, int index, int x, int y, int z, int column, int lavaHeight, ushort[] terrainheightmap, ushort[] rainheightmap)
+    static void DigDeep(GenCaves caves, IChunkBlocks data, int index, int x, int y, int z, int lavaHeight)
     {
         var config = caves.gcfg;
         if (y == 11 && basaltOf(caves).Noise(x, z) > 0.65)
         {
             data[index] = config.basaltBlockId;
-            terrainheightmap[column] = Math.Max(terrainheightmap[column], (ushort)11);
-            rainheightmap[column] = Math.Max(rainheightmap[column], (ushort)11);
             return;
         }
         data[index] = 0;
@@ -171,7 +181,10 @@ internal static class CaveDiggingPatch
         }
     }
 
-    /// <summary>One bit for each of these chunks that may have liquid in it.</summary>
+    /// <summary>Caves run through lava, but not through other liquids.</summary>
+    static bool StopsCaves(Block block) => block.LiquidCode != null && block.LiquidCode != "lava";
+
+    /// <summary>One bit for each of these chunks that may have a liquid in it that stops caves.</summary>
     static ulong Liquid(IServerChunk[] chunks, IList<Block> blocks, int from, int to)
     {
         ulong found = 0;
@@ -182,7 +195,7 @@ internal static class CaveDiggingPatch
             if (data.fluidsLayer is { palette: { } palette } layer)
             {
                 int count = Math.Min(layer.paletteCount, palette.Length);
-                for (int i = 0; i < count && !any; i++) any = blocks[palette[i]].LiquidCode != null;
+                for (int i = 0; i < count && !any; i++) any = StopsCaves(blocks[palette[i]]);
             }
             if (any) found |= 1UL << y;
         }

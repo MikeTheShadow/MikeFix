@@ -52,7 +52,7 @@ internal static class ModIcons
         var smaller = new List<(BitmapExternal Icon, SKBitmap Old, SKBitmap New)>();
         foreach (var icon in icons)
         {
-            if (icon.bmp is { } old && Smaller(old) is { } bitmap) smaller.Add((icon, old, bitmap));
+            if (bitmapOf(icon) is { } old && Smaller(old) is { } bitmap) smaller.Add((icon, old, bitmap));
         }
         long freed = smaller.Sum(s => (long)s.Old.ByteCount - s.New.ByteCount);
         long ms = sw.ElapsedMilliseconds;
@@ -60,12 +60,14 @@ internal static class ModIcons
         {
             foreach (var (icon, old, bitmap) in smaller)
             {
-                if (!ReferenceEquals(icon.bmp, old)) { bitmap.Dispose(); continue; }
-                icon.bmp = bitmap; // the old one is freed once nobody uses it: another thread may be reading it for the next world
+                if (!ReferenceEquals(bitmapOf(icon), old)) { bitmap.Dispose(); continue; }
+                bitmapOf(icon) = bitmap; // the old one is freed once nobody uses it: another thread may be reading it for the next world
             }
             log.Notification("Made {0:N0} of {1:N0} mod icons smaller, {2} freed, in {3} ms", smaller.Count, icons.Count, HeapCompactor.Mb(freed), ms);
         });
     }
+
+    static readonly AccessTools.FieldRef<BitmapExternal, SKBitmap?> bitmapOf = AccessTools.FieldRefAccess<BitmapExternal, SKBitmap?>("bitmap");
 
     /// <summary>Null if it is small enough already, or can't be made smaller.</summary>
     public static SKBitmap? Smaller(SKBitmap bitmap)

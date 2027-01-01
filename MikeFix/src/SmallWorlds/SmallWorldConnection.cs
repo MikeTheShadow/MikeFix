@@ -23,6 +23,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     readonly Action<string, int> tell;
     readonly Backups? backups;
     readonly DiskRoom? room;
+    readonly Stage stage;
     Timer? upkeep;
     WorldPacker? packer;
     int busy;
@@ -46,6 +47,11 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         this.backups = backups?.Invoke(this);
         this.room = room;
         if (room != null) store.MakeRoom = room.GiveUp;
+        stage = new(store.Path, why => log.Error("{0}", why), e =>
+        {
+            log.Warning("From now on, land that was unloaded since the last save is only kept in memory: {0}", e.Message);
+            if (WorldStore.IsFull(e, () => Free(Path.GetDirectoryName(store.Path)!))) store.NoteFull(e.Message);
+        });
     }
 
     public bool IsReadOnly => false;
@@ -124,6 +130,8 @@ internal sealed class SmallWorldConnection : IGameDbConnection
         backups?.Stop();
         // Room for the last saves.
         room?.Dispose();
+        // What is still there was never to be saved: the game saves before it closes the world.
+        stage.Dispose();
         bool whole = store.Close();
         string keep = whole || store.LogSize == 0 ? "" : $" Keep {Path.GetFileName(store.Path)}-wal beside it: it holds the newest part.";
         if (store.Unsaved > 0) log.Fatal("{0} of the last saves could not be written to the world. The world is as it was before them.{1}", store.Unsaved, keep);
@@ -145,7 +153,7 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     /// <summary>How far a column is generated, without opening its maps. Null if it was never saved.</summary>
     public int? PassOf(ulong position)
     {
-        if (store.Outline(Place(position)) is not { } record) return null;
+        if ((stage.Get(RecordKind.MapChunk, Place(position)) ?? store.Outline(Place(position))) is not { } record) return null;
         try { return PassIn(record); }
         // Something this short way doesn't know. The game knows how to read it.
         catch (Packed.PackedDataException) { return (int)Vintagestory.Server.ServerMapChunk.FromBytes(record).CurrentIncompletePass; }
@@ -189,7 +197,12 @@ internal sealed class SmallWorldConnection : IGameDbConnection
 
     void Save(RecordKind kind, IEnumerable<DbChunk> records)
     {
-        var rows = new List<(long, byte[]?)>();
+        store.Save(kind, [.. Rows(kind, records).Select(row => (row.position, (byte[]?)row.data))]);
+    }
+
+    static List<(long position, byte[] data)> Rows(RecordKind kind, IEnumerable<DbChunk> records)
+    {
+        var rows = new List<(long, byte[])>();
         foreach (var record in records)
         {
             // As the game does it.
@@ -197,10 +210,26 @@ internal sealed class SmallWorldConnection : IGameDbConnection
             if (record.Data == null) throw new ArgumentException($"A {kind} at {record.Position} has no content", nameof(records));
             rows.Add((Place(record.Position.ToChunkIndex()), record.Data));
         }
-        store.Save(kind, rows);
+        return rows;
     }
 
-    /// <summary>There are no map chunks and regions with a height. The game's own connection finds nothing to delete there.</summary>
+    // ---- what was unloaded since the last save
+
+    public byte[]? GetStageChunk(ulong position) => stage.Get(RecordKind.Chunk, Place(position));
+    public byte[]? GetStageMapChunk(ulong position) => stage.Get(RecordKind.MapChunk, Place(position));
+    public byte[]? GetStageMapRegion(ulong position) => stage.Get(RecordKind.MapRegion, Place(position));
+
+    public void SetStageChunks(IEnumerable<DbChunk> chunks) => stage.Set(RecordKind.Chunk, Rows(RecordKind.Chunk, chunks));
+    public void SetStageMapChunks(IEnumerable<DbChunk> mapchunks) => stage.Set(RecordKind.MapChunk, Rows(RecordKind.MapChunk, mapchunks));
+    public void SetStageMapRegions(IEnumerable<DbChunk> mapregions) => stage.Set(RecordKind.MapRegion, Rows(RecordKind.MapRegion, mapregions));
+
+    public void MoveStageChunks() => stage.MoveTo(RecordKind.Chunk, rows => store.Save(RecordKind.Chunk, rows));
+    public void MoveStageMapChunks() => stage.MoveTo(RecordKind.MapChunk, rows => store.Save(RecordKind.MapChunk, rows));
+    public void MoveStageMapRegions() => stage.MoveTo(RecordKind.MapRegion, rows => store.Save(RecordKind.MapRegion, rows));
+
+    public void ClearStageData() => stage.Clear();
+
+    /// <summary>There are no map chunks and regions with a height. The game's own connection finds nothing to delete there. Like that one, this leaves what was unloaded since the last save.</summary>
     void Delete(RecordKind kind, IEnumerable<ChunkPos> positions) =>
         store.Save(kind, positions.Where(position => kind == RecordKind.Chunk || position.Y == 0).Select(position => (Place(position.ToChunkIndex()), (byte[]?)null)).ToList());
 
@@ -226,16 +255,13 @@ internal sealed class SmallWorldConnection : IGameDbConnection
     // ---- players and game data
 
     public byte[] GetPlayerData(string playeruid) => store.Player(playeruid)!;
-    public void SetPlayerData(string playeruid, byte[] data) => store.SavePlayer(playeruid, data);
+    public void SetPlayerData(string playeruid, byte[]? data) => store.SavePlayer(playeruid, data);
     public byte[] GetGameData() => store.GameData()!;
     public void StoreGameData(byte[] data) => store.SaveGameData(data);
 
     // ---- the file
 
     public bool QuickCorrectSaveGameVersionTest() => true;
-
-    /// <summary>For the game's own file this makes missing tables.</summary>
-    public void UpgradeToWriteAccess() { }
 
     public bool OpenOrCreate(string filename, ref string errorMessage, bool requireWriteAccess, bool corruptionProtection, bool doIntegrityCheck) =>
         throw new NotSupportedException("A small world is opened by MikeFix");
@@ -355,7 +381,7 @@ internal sealed class RefusedConnection(string why) : IGameDbConnection
     public IEnumerable<DbChunk> GetAllMapRegions() => throw Refused;
     public void ForAllChunks(Action<DbChunk> action) => throw Refused;
     public byte[] GetPlayerData(string playeruid) => throw Refused;
-    public void SetPlayerData(string playeruid, byte[] data) => throw Refused;
+    public void SetPlayerData(string playeruid, byte[]? data) => throw Refused;
     public bool ChunkExists(ulong position) => throw Refused;
     public bool MapChunkExists(ulong position) => throw Refused;
     public bool MapRegionExists(ulong position) => throw Refused;
@@ -371,7 +397,16 @@ internal sealed class RefusedConnection(string why) : IGameDbConnection
     public byte[] GetGameData() => throw Refused;
     public void StoreGameData(byte[] data) => throw Refused;
     public bool QuickCorrectSaveGameVersionTest() => throw Refused;
-    public void UpgradeToWriteAccess() => throw Refused;
+    public byte[] GetStageChunk(ulong coord) => throw Refused;
+    public byte[] GetStageMapChunk(ulong coord) => throw Refused;
+    public byte[] GetStageMapRegion(ulong coord) => throw Refused;
+    public void SetStageChunks(IEnumerable<DbChunk> chunks) => throw Refused;
+    public void SetStageMapChunks(IEnumerable<DbChunk> mapchunks) => throw Refused;
+    public void SetStageMapRegions(IEnumerable<DbChunk> mapregions) => throw Refused;
+    public void MoveStageChunks() => throw Refused;
+    public void MoveStageMapChunks() => throw Refused;
+    public void MoveStageMapRegions() => throw Refused;
+    public void ClearStageData() => throw Refused;
     public bool IntegrityCheck() => throw Refused;
     public void BackupPartial(string backupFileName, Vec2i start, Vec2i end, int mapSizeYinChunks) => throw Refused;
 }

@@ -18,6 +18,8 @@ namespace MikeFix.Tests;
 [Collection("config")]
 public sealed class SmallWorldConnectionTests : IDisposable
 {
+    const string Version = "1.23.0-rc.1";
+
     sealed class Lines : LoggerBase
     {
         public readonly List<string> All = [];
@@ -59,7 +61,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
             var places = Enumerable.Range(0, random.Next(1, 5)).Select(_ => Place()).ToList();
             var contents = places.Select((_, n) => Bytes(i * 10 + n, random.Next(4) == 0 ? 0 : random.Next(300))).ToList();
             string player = "player" + random.Next(4);
-            int what = random.Next(9);
+            int what = random.Next(14);
             foreach (var one in both)
             {
                 var rows = places.Zip(contents, (place, data) => new DbChunk(place, data)).ToList();
@@ -74,6 +76,16 @@ public sealed class SmallWorldConnectionTests : IDisposable
                     case 6: one.DeleteMapRegions(places.Select(Flat)); break;
                     case 7: one.SetPlayerData(player, i % 5 == 0 ? null! : contents[0]); break;
                     case 8: one.StoreGameData(contents[0]); break;
+                    case 9 or 10: one.SetStageChunks(rows); break;
+                    case 11: one.SetStageMapChunks(rows); break;
+                    case 12: one.SetStageMapRegions(rows); break;
+                    case 13 when i % 4 == 0: one.ClearStageData(); break;
+                    // In the order of the game.
+                    case 13:
+                        one.MoveStageMapRegions();
+                        one.MoveStageMapChunks();
+                        one.MoveStageChunks();
+                        break;
                 }
             }
             foreach (var place in places)
@@ -82,6 +94,9 @@ public sealed class SmallWorldConnectionTests : IDisposable
                 Same(x => x.GetChunk(at));
                 Same(x => x.GetMapChunk(flat));
                 Same(x => x.GetMapRegion(flat));
+                Same(x => x.GetStageChunk(at));
+                Same(x => x.GetStageMapChunk(flat));
+                Same(x => x.GetStageMapRegion(flat));
                 Assert.Equal(plain.ChunkExists(at), small.ChunkExists(at));
                 Assert.Equal(plain.MapChunkExists(flat), small.MapChunkExists(flat));
                 Assert.Equal(plain.MapRegionExists(flat), small.MapRegionExists(flat));
@@ -101,10 +116,9 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.True(small.QuickCorrectSaveGameVersionTest());
         Assert.True(small.IntegrityCheck());
         Assert.False(small.IsReadOnly);
-        small.UpgradeToWriteAccess();
         small.Vacuum();
 
-        void Same(System.Func<IGameDbConnection, byte[]> question) => Assert.Equal(question(plain), question(small));
+        void Same(System.Func<IGameDbConnection, byte[]?> question) => Assert.Equal(question(plain), question(small));
         void SameList(System.Func<IGameDbConnection, IEnumerable<DbChunk>> question)
         {
             // In another order: the game doesn't ask for one, and column by column nothing has to be unpacked twice.
@@ -217,11 +231,10 @@ public sealed class SmallWorldConnectionTests : IDisposable
     {
         var database = new GameDatabase(log);
         Assert.True(database.OpenConnection(files.At(name), 2, true, false));
-        database.UpgradeToWriteAccess();
         return database;
     }
 
-    static IGameDbConnection Inside(GameDatabase database) => (IGameDbConnection)AccessTools.Field(typeof(GameDatabase), "conn").GetValue(database)!;
+    static IGameDbConnection Inside(GameDatabase database) => (IGameDbConnection)AccessTools.Field(typeof(GameDatabase), "connection").GetValue(database)!;
 
     [Fact]
     public void A_small_world_is_taken_over()
@@ -229,7 +242,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         files.Make("world");
         using (var database = Opened("world"))
         {
-            Assert.Null(SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small));
+            Assert.Null(SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var small));
             Assert.Same(small, Inside(database));
             Assert.Equal(Bytes(402, 700), database.GetPlayerData("player2"));
             database.SetPlayerData("player2", Bytes(1));
@@ -251,10 +264,25 @@ public sealed class SmallWorldConnectionTests : IDisposable
         Assert.Equal(Bytes(2), database.GetPlayerData("a"));
     }
 
+    /// <summary>The game keeps its own writes back then, but not those of a small world: packing, upkeep and backups.</summary>
+    [Fact]
+    public void A_server_that_may_only_read_does_not_open_a_small_world()
+    {
+        string world = files.Make("world");
+        byte[] before = SmallWorldFiles.Read(world);
+        using var database = new GameDatabase(log);
+        Assert.True(database.OpenConnection(world, 2, out _, false, true, false));
+        string? reason = SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var small);
+        Assert.Null(small);
+        Assert.Contains("--readonly", reason);
+        Assert.IsType<RefusedConnection>(Inside(database));
+        Assert.Equal(before, SmallWorldFiles.Read(world));
+    }
+
     [Theory]
-    [InlineData("9.99.9", "1.22.8", null)]
-    [InlineData("1.22.8", "gamedata is damaged", "update mf_state set writer=1; update gamedata set data=x'00'; update mf_state set writer=0")]
-    [InlineData("1.22.8", "format 7", "update mf_state set format=7")]
+    [InlineData("9.99.9", Version, null)]
+    [InlineData(Version, "gamedata is damaged", "update mf_state set writer=1; update gamedata set data=x'00'; update mf_state set writer=0")]
+    [InlineData(Version, "format 7", "update mf_state set format=7")]
     public void A_world_that_is_refused_is_not_touched_and_says_why(string version, string why, string? damage)
     {
         string world = files.Make("world");
@@ -294,7 +322,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         byte[] main = SmallWorldFiles.Read(world), wal = SmallWorldFiles.Read(world + "-wal");
         using (var database = Opened("world"))
         {
-            Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _));
+            Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out _));
         }
         Assert.Equal(main, SmallWorldFiles.Read(world));
         Assert.Equal(wal, SmallWorldFiles.Read(world + "-wal"));
@@ -316,7 +344,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         byte[] main = SmallWorldFiles.Read(world), wal = SmallWorldFiles.Read(world + "-wal");
         using (var database = Opened("world"))
         {
-            Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small));
+            Assert.Contains("world-wal", SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var small));
             Assert.Null(small);
         }
         Assert.Equal(main, SmallWorldFiles.Read(world));
@@ -388,6 +416,14 @@ public sealed class SmallWorldConnectionTests : IDisposable
         // As the game never writes it, but reads it: a number in a longer form than it needs, in a field nobody knows.
         store.Save(RecordKind.MapChunk, [(111, small.GetMapChunk(111).Concat(new byte[] { 0xF8, 0x07, 0x81, 0x00 }).ToArray())]);
         Same();
+
+        // Unloaded since the last save: that is what the game would load.
+        int before = small.PassOf(105)!.Value;
+        var unloaded = Vintagestory.Server.ServerMapChunk.FromBytes(small.GetMapChunk(105));
+        unloaded.CurrentIncompletePass = before == 5 ? Vintagestory.API.Server.EnumWorldGenPass.Terrain : Vintagestory.API.Server.EnumWorldGenPass.Done;
+        small.SetStageMapChunks([new DbChunk(ChunkPos.FromChunkIndex_saveGamev2(105), unloaded.ToBytes()), new DbChunk(ChunkPos.FromChunkIndex_saveGamev2(5), unloaded.ToBytes())]);
+        Assert.Equal((int)unloaded.CurrentIncompletePass, small.PassOf(105));
+        Assert.Equal((int)unloaded.CurrentIncompletePass, small.PassOf(5));
 
         void Same()
         {
@@ -487,7 +523,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         {
             SmallWorldFiles.Run(other, "begin immediate");
             small.SetPlayerData("player2", Bytes(2));
-            SmallWorldFiles.Run(other, "delete from mf_player where playerid=2");
+            SmallWorldFiles.Run(other, "delete from mf_player where playeruid='player2'");
             SmallWorldFiles.Run(other, "commit");
             small.Dispose();
         }
@@ -520,7 +556,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         }
         SmallWorldFiles.Flip(world + "-wal", 32 + 24 + 500);
         using var database = Opened("world");
-        string reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _)!;
+        string reason = SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out _)!;
         Assert.Contains("copy", reason);
         Assert.DoesNotContain("move", reason);
     }
@@ -528,7 +564,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
     /// <summary>Whoever can't open a world has to know what to do now. The program is there before anything else is tried.</summary>
     [Theory]
     [InlineData("9.99.9")]
-    [InlineData("1.22.8")]
+    [InlineData(Version)]
     public void A_refused_world_names_the_program(string version)
     {
         string world = files.Make("world");
@@ -543,7 +579,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
     {
         using (var plain = SmallWorldFiles.Connect(files.At("plain"))) SmallWorldFiles.Run(plain, "create table x(y)");
         using var database = Opened("plain");
-        Assert.Null(SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _, wayIn: _ => throw new InvalidOperationException("nobody asked for it")));
+        Assert.Null(SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out _, wayIn: _ => throw new InvalidOperationException("nobody asked for it")));
     }
 
     [Fact]
@@ -571,7 +607,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         string world = files.Make("world");
         byte[] before = SmallWorldFiles.Read(world);
         using var database = Opened("world");
-        string? reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out var small, pastUs: SmallWorldStart.ReadsPastUs(thread));
+        string? reason = SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out var small, pastUs: SmallWorldStart.ReadsPastUs(thread));
         Assert.Equal(itself, small == null);
         if (!itself)
         {
@@ -592,7 +628,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         long[] places = [SmallWorldFiles.Chunk(0, 0), SmallWorldFiles.Chunk(3, 0), SmallWorldFiles.Chunk(5, 0)];
         foreach (long place in places) Damage(world, place);
         using var database = Opened("world");
-        string reason = SmallWorldStart.TakeOver(database, "1.22.8", log, (_, _) => { }, out _)!;
+        string reason = SmallWorldStart.TakeOver(database, Version, log, (_, _) => { }, out _)!;
         Assert.Contains("3 pieces of the world are damaged", reason);
         Assert.DoesNotContain("mf_", reason);
         foreach (long place in places) Assert.Contains(log.All, line => line.Contains($"mf_chunk {place} is damaged"));
@@ -600,9 +636,9 @@ public sealed class SmallWorldConnectionTests : IDisposable
 
     [Theory]
     [InlineData("1 piece of the world is damaged", "mf_mapregion 5 is lost")]
-    [InlineData("player number 3 (abc) is damaged", "player number 3 (abc) is damaged")]
+    [InlineData("player abc is damaged", "player abc is damaged")]
     [InlineData("2 pieces of the world are damaged, and also: gamedata is damaged", "mf_chunk 5 is lost", "gamedata is damaged", "mf_list 7 is damaged")]
-    [InlineData("gamedata is damaged, and 1 more", "gamedata is damaged", "player number 3 (abc) is lost")]
+    [InlineData("gamedata is damaged, and 1 more", "gamedata is damaged", "player abc is lost")]
     [InlineData("its own notes are damaged", "mf_state has the format 0")]
     public void Every_kind_of_damage_has_words(string words, params string[] problems) => Assert.Equal(words, SmallWorldStart.InWords(problems));
 
@@ -638,7 +674,7 @@ public sealed class SmallWorldConnectionTests : IDisposable
         string world = files.Make("small");
         using (var small = new SmallWorldConnection(WorldStore.Open(world), log, (_, _) => { }))
         {
-            using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_player set sum=5 where playerid=1");
+            using (var other = SmallWorldFiles.Connect(world)) SmallWorldFiles.Run(other, "update mf_player set sum=5 where playeruid='player1'");
             Assert.ThrowsAny<Exception>(() => small.SetPlayerData("player1", [1]));
         }
         Assert.DoesNotContain(log.All, line => line.Contains("is saved"));

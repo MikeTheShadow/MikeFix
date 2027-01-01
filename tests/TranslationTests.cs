@@ -27,8 +27,7 @@ public class TranslationTests
 
     static void Add(TranslationService service, params (string Key, string Value)[] entries)
     {
-        object? Cache(string name) => AccessTools.Field(typeof(TranslationService), name).GetValue(service);
-        load.Invoke(service, [Cache("entryCache"), Cache("regexCache"), Cache("wildcardCache"), entries.ToDictionary(e => e.Key, e => e.Value), "game"]);
+        load.Invoke(service, [AccessTools.Field(typeof(TranslationService), "buckets").GetValue(service), entries.ToDictionary(e => e.Key, e => e.Value), "game"]);
     }
 
     /// <summary>What the game itself answers, next to what it answers with the index.</summary>
@@ -80,11 +79,12 @@ public class TranslationTests
     [Fact]
     public void Keys_with_regex_characters_behave_as_they_do_in_the_game()
     {
-        var service = Service(("ab?c-*-x", "optional b"), ("a.c-*-y", "any middle"), ("one|two-*-z", "either"), ("(p|q)-*-w", "group"),
-            ("n+-*-v", "many"), ("*-end", "suffix"), ("d{2}-*-u", "twice"), ("other:*-mid-*", "domain"));
+        var service = Service(("ab?c-*-x", "a question mark"), ("^ab?c-.*-x$", "optional b"), ("^a.c-.*-y$", "any middle"), ("^one|two-.*-z$", "either"), ("^(p|q)-.*-w$", "group"),
+            ("^n+-.*-v$", "many"), ("*-end", "suffix"), ("^d{2}-.*-u$", "twice"), ("other:*-mid-*", "domain"), ("^Case-.$", "exactly this case"), ("any-Case-*", "any case"), ("^item-.*x$", "of an item"));
 
         AssertSame(service, "ac-1-x", "abc-1-x", "ab?c-1-x", "abc-1-y", "axc-1-y", "one", "game:one", "two-1-z", "p-1-w", "q-1-w", "n-1-v", "nnn-1-v",
-            "front-end", "dd-1-u", "d{2}-1-u", "other:a-mid-b", "a-mid-b");
+            "front-end", "dd-1-u", "d{2}-1-u", "other:a-mid-b", "a-mid-b",
+            "Case-1", "case-1", "ANY-case-1", "any-Case-", "item-ax", "other:item-ax", "item-a");
     }
 
     [Fact]
@@ -107,13 +107,27 @@ public class TranslationTests
         AssertSame(service, "a-1", "b-1", "c-1-c");
     }
 
+    /// <summary>Another mod's file for the same language, or one of a resource pack.</summary>
+    [Fact]
+    public void An_entry_that_takes_the_place_of_another_counts_at_once()
+    {
+        var service = Service(("a-*", "old"), ("^b-.$", "old"));
+        Assert.Equal("old", service.GetMatchingIfExists("a-1"));
+        Assert.Equal("old", service.GetMatchingIfExists("b-1"));
+
+        Add(service, ("a-*", "new"), ("^b-.$", "new"));
+
+        Assert.Equal("new", service.GetMatchingIfExists("a-1"));
+        AssertSame(service, "a-1", "b-1");
+    }
+
     [Fact]
     public void Random_keys_get_the_same_answer_as_from_the_game()
     {
         var random = new Random(4);
-        string Word() => new[] { "a", "b", "ab", "ba", "aab", "-", "a-b" }[random.Next(7)];
+        string Word() => new[] { "a", "b", "ab", "ba", "aab", "-", "a-b", "B", "item-", "block-" }[random.Next(10)];
         string Key(bool stars) => string.Concat(Enumerable.Range(0, random.Next(1, 6)).Select(_ => stars && random.Next(3) == 0 ? "*" : Word()));
-        var service = Service(Enumerable.Range(0, 120).Select(_ => Key(true)).Distinct().Select((k, i) => (k, "text " + i)).ToArray());
+        var service = Service(Enumerable.Range(0, 120).Select(_ => Key(true)).Distinct().Select((k, i) => (i % 4 == 0 ? "^" + k.Replace("*", ".*") + "$" : k, "text " + i)).ToArray());
 
         AssertSame(service, Enumerable.Range(0, 1500).Select(_ => Key(false)).ToArray());
     }

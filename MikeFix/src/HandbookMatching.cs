@@ -11,6 +11,8 @@ using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 using Vintagestory.API.Util;
 using Vintagestory.GameContent;
+// The one for commands is made from the same class, but of other parts, and is left to the game.
+using HandbookDialog = Vintagestory.GameContent.GuiDialogHandbook<Vintagestory.GameContent.LoadCraftableInfoWorkSpace>;
 
 namespace MikeFix;
 
@@ -118,34 +120,29 @@ internal static class HandbookPatch
 {
     public const string Name = "handbook recipes";
     static readonly ConditionalWeakTable<ItemStack[], StackIndex> indexes = new();
-    static readonly ConditionalWeakTable<CookingRecipe, Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>> byRecipe = new();
-    static readonly ConditionalWeakTable<Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>, CookingRecipe> owners = new();
     static readonly MethodInfo getMatchingStack = AccessTools.Method(typeof(CookingRecipeIngredient), nameof(CookingRecipeIngredient.GetMatchingStack));
     static readonly Action<CookingRecipeIngredient, IWorldAccessor, string> resolve =
         AccessTools.MethodDelegate<Action<CookingRecipeIngredient, IWorldAccessor, string>>(AccessTools.Method(typeof(CookingRecipeIngredient), "Resolve"));
 
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, string?> currentSearchText =
-        AccessTools.FieldRefAccess<GuiDialogHandbook, string?>("currentSearchText");
+    static readonly AccessTools.FieldRef<HandbookDialog, string?> currentSearchText =
+        AccessTools.FieldRefAccess<HandbookDialog, string?>("currentSearchText");
 
     public static void Apply(Harmony harmony)
     {
-        var recipes = AccessTools.Method(typeof(ModSystemSurvivalHandbook), "CreateCachedMealRecipeStacks")
-            ?? throw new MissingMethodException("ModSystemSurvivalHandbook.CreateCachedMealRecipeStacks");
-        var load = AccessTools.Method(typeof(GuiDialogHandbook), "LoadPages_Async")
-            ?? throw new MissingMethodException("GuiDialogHandbook.LoadPages_Async");
+        var find = AccessTools.Method(typeof(IngredientWithMatchingStacks), nameof(IngredientWithMatchingStacks.Resolve))
+            ?? throw new MissingMethodException("IngredientWithMatchingStacks.Resolve");
+        var load = AccessTools.Method(typeof(HandbookDialog), "LoadPages_Async")
+            ?? throw new MissingMethodException("HandbookDialog.LoadPages_Async");
         var randomMeal = AccessTools.Method(typeof(CookingRecipe), nameof(CookingRecipe.GenerateRandomMeal))
             ?? throw new MissingMethodException("CookingRecipe.GenerateRandomMeal");
-        // Last, because A Culinary Artillery's prefix looks the stacks up by recipe code too.
-        harmony.Patch(randomMeal, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(RandomMealPrefix)) { priority = Priority.Last },
-            transpiler: new HarmonyMethod(typeof(HandbookPatch), nameof(RandomMealTranspiler)),
-            finalizer: new HarmonyMethod(typeof(HandbookPatch), nameof(RandomMealFinalizer)));
-        harmony.Patch(recipes, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(VanillaPrefix)));
+        harmony.Patch(randomMeal, finalizer: new HarmonyMethod(typeof(HandbookPatch), nameof(RandomMealFinalizer)));
+        harmony.Patch(find, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(FindPrefix)));
         harmony.Patch(load, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(LoadPrefix)),
             postfix: new HarmonyMethod(typeof(HandbookPatch), nameof(LoadPostfix)),
             finalizer: new HarmonyMethod(typeof(HandbookPatch), nameof(LoadFinalizer)));
     }
 
-    /// <summary>A Culinary Artillery has its own copy of the method. Safe to call every session.</summary>
+    /// <summary>For the item pages of A Culinary Artillery. Safe to call every session.</summary>
     public static void ApplyToCulinaryArtillery(Harmony harmony, ICoreAPI api, ILogger log)
     {
         if (!Patches.IsOn(Name)) return; // its pages go through the same code of the game
@@ -153,29 +150,23 @@ internal static class HandbookPatch
         {
             var assembly = api.ModLoader.GetMod("aculinaryartillery")?.Systems.FirstOrDefault()?.GetType().Assembly;
             if (assembly == null) return;
-            var target = AccessTools.Method(assembly.GetType("ACulinaryArtillery.Util.HandbookInfoExtensions"), "CreateCachedMealRecipeStacks",
-                [typeof(ICoreClientAPI), typeof(CookingRecipe)]);
-            if (target == null || target.ReturnType != typeof(Dictionary<CookingRecipeIngredient, HashSet<ItemStack>>) || !KnownCode.IsSame(target, "5A64E613274C1453"))
-            {
-                log.Notification("A Culinary Artillery's handbook code has changed, leaving it as it is");
-                return;
-            }
-            if (Harmony.GetPatchInfo(target)?.Owners.Contains(harmony.Id) == true) return;
-            harmony.Patch(target, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(CulinaryArtilleryPrefix)));
-            log.Notification("Patched: A Culinary Artillery handbook recipes");
-
-            var page = AccessTools.Method(target.DeclaringType, "ACAHandbookIngredientForComponents");
+            var page = AccessTools.Method(assembly.GetType("ACulinaryArtillery.Util.HandbookInfoExtensions"), "ACAHandbookIngredientForComponents");
+            if (page != null && Harmony.GetPatchInfo(page)?.Owners.Contains(harmony.Id) == true) return;
             var additions = assembly.GetTypes().FirstOrDefault(t => t.Name == "ApiAdditions");
             kneadingRecipes = AccessTools.Method(additions, "GetKneadingRecipes", [typeof(ICoreAPI)]);
             simmerRecipes = AccessTools.Method(additions, "GetSimmerRecipes", [typeof(ICoreAPI)]);
             if (page?.GetParameters().Any(p => p.Name == "allStacks" && p.ParameterType == typeof(ItemStack[])) != true || kneadingRecipes == null || simmerRecipes == null
                 || !KnownCode.IsSame(page, "ADC67F7928034BFB"))
+            {
                 log.Notification("A Culinary Artillery's item page code has changed, leaving it as it is");
-            else harmony.Patch(page, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(IngredientForPrefix)));
+                return;
+            }
+            harmony.Patch(page, prefix: new HarmonyMethod(typeof(HandbookPatch), nameof(IngredientForPrefix)));
+            log.Notification("Patched: A Culinary Artillery item pages");
         }
         catch (Exception e)
         {
-            log.Error("Could not patch A Culinary Artillery's handbook recipes, that part stays slow: {0}", e);
+            log.Error("Could not patch A Culinary Artillery's item pages, that part stays slow: {0}", e);
         }
     }
 
@@ -244,108 +235,20 @@ internal static class HandbookPatch
 
     public static void NoteMatchingRules() => StepAside.NotePatched(nameof(MikeFixConfig.SpeedUpHandbookRecipes), getMatchingStack, only: MatchingRulesChangedBy());
 
-    static bool VanillaPrefix(CookingRecipe recipe, ICoreClientAPI ___capi) => !TryCache(___capi, recipe, out _);
+    /// <summary>For tests.</summary>
+    internal static long Resolved;
 
-    static bool CulinaryArtilleryPrefix(ICoreClientAPI capi, CookingRecipe recipe, ref Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>? __result)
+    /// <summary>The game's IngredientWithMatchingStacks.Resolve, looping over candidates instead of all stacks.</summary>
+    static bool FindPrefix(ICoreAPI api, CookingRecipe recipe, ItemStack[] handbookallstacks, string sourceForErrorLogging, ref IngredientWithMatchingStacks[] __result)
     {
-        if (!TryCache(capi, recipe, out var stacks)) return true;
-        __result = stacks;
-        return false;
-    }
-
-    internal static bool TryCache(ICoreAPI api, CookingRecipe? recipe, out Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>? stacks)
-    {
-        stacks = null;
-        if (!MF.Config.SpeedUpHandbookRecipes || recipe?.Ingredients == null) return false;
-        var all = ObjectCacheUtil.TryGet<ItemStack[]>(api, "handbookallstacks");
-        if (all == null || all.Length == 0) return false;
-        lock (api.ObjectCache) // as A Culinary Artillery does: its recipe display calls this from the main thread
+        if (!MF.Config.SpeedUpHandbookRecipes || recipe.Ingredients == null || handbookallstacks == null) return true;
+        System.Threading.Interlocked.Increment(ref Resolved);
+        var index = indexes.GetValue(handbookallstacks, all => new StackIndex(all));
+        __result = Array.ConvertAll(recipe.Ingredients, ingredient =>
         {
-            stacks = ObjectCacheUtil.GetOrCreate(api, "valstacksbying-" + recipe.Code, () => OwnStacks(api.World, recipe, all));
-        }
-        return true;
-    }
-
-    static Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>> OwnStacks(IWorldAccessor world, CookingRecipe recipe, ItemStack[] all) =>
-        byRecipe.GetValue(recipe, r =>
-        {
-            var stacks = StacksByIngredient(world, r, all);
-            owners.Add(stacks, r);
-            return stacks;
-        });
-
-    /// <summary>
-    /// The game stores the stacks under the recipe's code, so when two mods add a recipe with the same code
-    /// (both Wildcraft Fruit and Expanded Foods have a "compote") the second is handed the first one's stacks.
-    /// It then draws random meals until one fits, which never happens, and the game freezes.
-    /// </summary>
-    static void RandomMealPrefix(CookingRecipe __instance, ICoreAPI api, ItemStack[]? allstacks,
-        ref Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>? cachedValidStacksByIngredient, ref ItemStack? ingredientStack)
-    {
-        attempts = 0;
-        if (ingredientStack != null && neverFits.TryGetValue(__instance, out var items) && items.ContainsKey(ingredientStack.Collectible.Code)) ingredientStack = null;
-        if (!MF.Config.SpeedUpHandbookRecipes || __instance.Ingredients == null || cachedValidStacksByIngredient == null || allstacks == null) return;
-        if (!owners.TryGetValue(cachedValidStacksByIngredient, out var owner) || ReferenceEquals(owner, __instance)) return;
-        cachedValidStacksByIngredient = OwnStacks(api.World, __instance, allstacks);
-    }
-
-    sealed class NoSuchMealException : Exception;
-
-    /// <summary>In the measured pack every meal that exists was found within 4 attempts.</summary>
-    const int MaxAttempts = 200;
-
-    [ThreadStatic] static int attempts;
-    static readonly ConditionalWeakTable<CookingRecipe, ConcurrentDictionary<AssetLocation, bool>> neverFits = new();
-
-    static bool FitsOrGiveUp(CookingRecipe recipe, ItemStack?[] meal)
-    {
-        if (MF.Config.SpeedUpHandbookRecipes && ++attempts > MaxAttempts) throw new NoSuchMealException();
-        return recipe.Matches(meal);
-    }
-
-    static IEnumerable<CodeInstruction> RandomMealTranspiler(IEnumerable<CodeInstruction> instructions)
-    {
-        var code = instructions.ToList();
-        var matches = AccessTools.Method(typeof(CookingRecipe), nameof(CookingRecipe.Matches), [typeof(ItemStack[])]);
-        var calls = code.Where(c => c.Calls(matches)).ToList();
-        if (calls.Count == 0) throw new InvalidOperationException("CookingRecipe.GenerateRandomMeal no longer checks its meal with Matches()");
-        foreach (var call in calls)
-        {
-            call.opcode = OpCodes.Call;
-            call.operand = AccessTools.Method(typeof(HandbookPatch), nameof(FitsOrGiveUp));
-        }
-        return code;
-    }
-
-    /// <summary>
-    /// An item's page shows example meals that contain it, drawn at random until one is valid. Some mod items
-    /// are listed for a meal they never form (egg yolks in a vegetable stew), so that went on forever.
-    /// Show a meal without the item instead, or an empty one if there is none at all.
-    /// </summary>
-    static Exception? RandomMealFinalizer(Exception? __exception, CookingRecipe __instance, ICoreAPI api, ItemStack[] allstacks, int slots,
-        ItemStack? ingredientStack, ref Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>? cachedValidStacksByIngredient, ref ItemStack?[] __result)
-    {
-        bool gaveUp = __exception is NoSuchMealException;
-        // The game also throws this if the item isn't among the stacks it found for the ingredient.
-        if (!gaveUp && !(MF.Config.SpeedUpHandbookRecipes && __exception is InvalidOperationException && ingredientStack != null)) return __exception;
-        if (ingredientStack != null)
-        {
-            neverFits.GetOrCreateValue(__instance)[ingredientStack.Collectible.Code] = true;
-            __result = __instance.GenerateRandomMeal(api, ref cachedValidStacksByIngredient, allstacks, slots);
-        }
-        else __result = new ItemStack?[slots];
-        return null;
-    }
-
-    /// <summary>The game's CreateCachedMealRecipeStacks, looping over candidates instead of all stacks.</summary>
-    public static Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>> StacksByIngredient(IWorldAccessor world, CookingRecipe recipe, ItemStack[] all)
-    {
-        var index = indexes.GetValue(all, a => new StackIndex(a));
-        var result = new Dictionary<CookingRecipeIngredient, HashSet<ItemStack?>>();
-        foreach (var ingredient in recipe.Ingredients!)
-        {
-            var fitting = new HashSet<ItemStack?>();
-            resolve(ingredient, world, "handbook meal recipes");
+            var found = new IngredientWithMatchingStacks { Ingredint = ingredient.Clone() };
+            var fitting = new List<ItemStack?>();
+            resolve(ingredient, api.World, sourceForErrorLogging);
             foreach (var stack in index.Candidates(ingredient))
             {
                 var match = ingredient.GetMatchingStack(stack);
@@ -353,13 +256,26 @@ internal static class HandbookPatch
                 var copy = stack.Clone();
                 copy.StackSize = match.StackSize;
                 var liquid = BlockLiquidContainerBase.GetContainableProps(copy);
-                if (liquid != null) copy.StackSize *= (int)(liquid.ItemsPerLitre * ingredient.PortionSizeLitres);
+                if (liquid != null) copy.StackSize = (int)Math.Ceiling(copy.StackSize * liquid.ItemsPerLitre * ingredient.PortionSizeLitres);
                 fitting.Add(copy);
             }
             if (ingredient.MinQuantity <= 0) fitting.Add(null);
-            result.Add(ingredient.Clone(), fitting);
-        }
-        return result;
+            found.Stacks = [.. fitting!];
+            return found;
+        });
+        return false;
+    }
+
+    /// <summary>
+    /// An item's page shows example meals with it. The game fails if the item isn't among those it found for the ingredient, for example because a mod leaves it
+    /// out of the handbook. Show a meal without the item then.
+    /// </summary>
+    static Exception? RandomMealFinalizer(Exception? __exception, CookingRecipe __instance, ICoreAPI api, IngredientWithMatchingStacks[]? ingredientsWithMatchinStacks, ItemStack[]? allstacks,
+        int slots, ItemStack? ingredientStack, ref ItemStack?[] __result)
+    {
+        if (!MF.Config.SpeedUpHandbookRecipes || ingredientStack == null || __exception is not (InvalidOperationException or ArgumentOutOfRangeException)) return __exception;
+        __result = __instance.GenerateRandomMeal(api, ingredientsWithMatchinStacks, allstacks, slots);
+        return null;
     }
 
     static void LoadPrefix(out (long Started, List<GuiHandbookItemStackPage>? Undescribed) __state) =>
@@ -367,21 +283,21 @@ internal static class HandbookPatch
 
     static void LoadFinalizer() => LazyDescriptions.End();
 
-    /// <summary>The game only fills the list when the handbook is opened, so one opened early stayed empty.</summary>
-    static void LoadPostfix(GuiDialogHandbook __instance, ICoreClientAPI ___capi, List<GuiHandbookPage> ___allHandbookPages,
+    static void LoadPostfix(HandbookDialog __instance, ICoreClientAPI ___capi, Dictionary<string, GuiHandbookPage> ___pageElementByPageCode,
         (long Started, List<GuiHandbookItemStackPage>? Undescribed) __state)
     {
         LazyDescriptions.End();
         if (___capi.IsShuttingDown) return;
-        ___capi.Logger.Notification("[mikefix] Handbook ready: {0:N0} pages in {1:0.0} s", ___allHandbookPages.Count, Stopwatch.GetElapsedTime(__state.Started).TotalSeconds);
-        ___capi.Event.EnqueueMainThreadTask(() =>
-        {
-            if (__instance.IsOpened()) __instance.FilterItems();
-            PageScans.Prepare(___capi);
-        }, "mikefix-handbook-ready");
+        ___capi.Logger.Notification("[mikefix] Handbook ready: {0:N0} pages in {1:0.0} s", ___pageElementByPageCode.Count, Stopwatch.GetElapsedTime(__state.Started).TotalSeconds);
+        ___capi.Event.EnqueueMainThreadTask(() => PageScans.Prepare(___capi), "mikefix-handbook-ready");
 
         if (__state.Undescribed is not { Count: > 0 } pages) return;
-        bool Outdated() => ___capi.IsShuttingDown || !___allHandbookPages.Contains(pages[^1]);
+        // The pages are made anew for another language, for example.
+        bool Outdated()
+        {
+            try { return ___capi.IsShuttingDown || !___pageElementByPageCode.TryGetValue(pages[^1].PageCode, out var page) || page != pages[^1]; }
+            catch (InvalidOperationException) { return true; } // just being filled again
+        }
         int asked = 0;
         bool outdated = false;
         LazyDescriptions.Fill(pages, ___capi, () => outdated = ___capi.IsShuttingDown || (asked++ % 1000 == 0 && Outdated()));

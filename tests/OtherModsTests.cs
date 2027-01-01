@@ -369,10 +369,10 @@ public class OtherModsTests : IDisposable
     public void Edits_made_meanwhile_stay()
     {
         Found();
-        File.WriteAllText(File_, """{ "LessWork": { "SpeedUpCrafting": true, "SmallerAnimators": false }, "Fixes": { "IgnorePatchesFrom": ["another"] } }""");
+        File.WriteAllText(File_, """{ "LessWork": { "SpeedUpCrafting": true, "ForgetJsonTexts": false }, "Fixes": { "IgnorePatchesFrom": ["another"] } }""");
         Talk().Ignore("recipemod confirm");
         var now = ConfigStore.Load(File_);
-        Assert.False(now.SmallerAnimators);
+        Assert.False(now.ForgetJsonTexts);
         Assert.Equal(["another", "recipemod"], now.IgnorePatchesFrom);
     }
 

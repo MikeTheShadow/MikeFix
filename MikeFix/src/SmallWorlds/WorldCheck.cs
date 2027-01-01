@@ -203,7 +203,8 @@ internal static class WorldCheck
             // By itself, because in another format the rest may look different.
             foreach (var state in Rows("select format from mf_state"))
             {
-                if (state.GetInt64(0) > WorldLayout.Format) return new(Verdict.UnknownFormat, [$"The world has format {state.GetInt64(0)}, and this version of MikeFix only knows {WorldLayout.Format}"]);
+                if (state.GetInt64(0) > WorldLayout.Format) return new(Verdict.UnknownFormat, [$"The world has format {state.GetInt64(0)}, and this version of MikeFix only knows {WorldLayout.Format}. Update MikeFix to open it"]);
+                if (state.GetInt64(0) == 1) return new(Verdict.UnknownFormat, ["The world was made smaller by a test version of MikeFix for Vintage Story 1.22. Make it a normal one again there first, with /smallworld disable confirm. If it has been open in 1.23 before, that only works with a copy or backup from before: the game itself changes the list of players as soon as it opens a world"]);
                 if (state.GetInt64(0) != WorldLayout.Format) Problem($"mf_state has the format {state.GetInt64(0)}");
             }
             foreach (var state in Rows("select writer is 0, total, game, lock, world from mf_state"))
@@ -267,22 +268,25 @@ internal static class WorldCheck
 
         void Players()
         {
-            var sums = new Dictionary<long, long>();
-            foreach (var row in Rows("select playerid, sum from mf_player"))
+            var sums = new Dictionary<string, long>();
+            foreach (var row in Rows("select playeruid, sum from mf_player not indexed"))
             {
-                sums[row.GetInt64(0)] = row.GetInt64(1);
+                sums[row.GetString(0)] = row.GetInt64(1);
                 AddToTotal(row.GetInt64(1));
             }
             // Not through the index: that one has been compared with the table before.
-            foreach (var row in Rows("select playerid, playeruid, data from playerdata not indexed"))
+            foreach (var row in Rows("select playeruid, data from playerdata not indexed"))
             {
-                long number = row.GetInt64(0);
-                string? uid = row.IsDBNull(1) ? null : row.GetString(1);
-                if (!sums.Remove(number, out long sum)) Problem($"player number {number} ({uid}) has no checksum");
-                else if (WorldLayout.PlayerSum(number, uid, Blob(row, 2)) != sum) Problem($"player number {number} ({uid}) is damaged");
+                if (row.IsDBNull(0)) { Problem("a player has no name"); continue; }
+                string uid = row.GetString(0);
+                if (!sums.Remove(uid, out long sum)) Problem($"player {uid} has no checksum");
+                else if (WorldLayout.PlayerSum(uid, Blob(row, 1)) != sum) Problem($"player {uid} is damaged");
             }
-            foreach (long number in sums.Keys) Problem($"player number {number} is lost");
-            foreach (var row in Rows($"select seq from sqlite_sequence where seq > {long.MaxValue / 2}")) Problem($"the number for the next player is {row.GetInt64(0)}");
+            foreach (string uid in sums.Keys) Problem($"player {uid} is lost");
+            foreach (string table in WorldLayout.Stages)
+            {
+                foreach (var _ in Rows($"select 1 from {table} limit 1")) Problem($"{table} is not empty");
+            }
         }
 
         void Records()

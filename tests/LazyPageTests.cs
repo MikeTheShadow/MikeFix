@@ -10,6 +10,7 @@ using Vintagestory.API.Common;
 using Vintagestory.GameContent;
 using Xunit;
 using static MikeFix.Tests.BrokenPageTests;
+using HandbookDialog = Vintagestory.GameContent.GuiDialogHandbook<Vintagestory.GameContent.LoadCraftableInfoWorkSpace>;
 
 namespace MikeFix.Tests;
 
@@ -17,7 +18,7 @@ namespace MikeFix.Tests;
 [Collection("config")]
 public class LazyPageTests
 {
-    sealed class Window(ICoreClientAPI capi) : GuiDialogHandbook(capi, null!, null!)
+    sealed class Window(ICoreClientAPI capi) : HandbookDialog(capi, null!, null!, null!)
     {
         public override string ToggleKeyCombinationCode => "";
         protected override GuiTab[] genTabs(out int curTab) { curTab = 0; return []; }
@@ -33,8 +34,8 @@ public class LazyPageTests
 
     static readonly ConditionalWeakTable<GuiComposer, Shown> guis = new();
     static readonly ConditionalWeakTable<GuiElementScrollbar, Shown> bars = new();
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, GuiComposer> gui = AccessTools.FieldRefAccess<GuiDialogHandbook, GuiComposer>("detailViewGui");
-    static readonly AccessTools.FieldRef<GuiDialogHandbook, Stack<BrowseHistoryElement>> history = AccessTools.FieldRefAccess<GuiDialogHandbook, Stack<BrowseHistoryElement>>("browseHistory");
+    static readonly AccessTools.FieldRef<HandbookDialog, GuiComposer> gui = AccessTools.FieldRefAccess<HandbookDialog, GuiComposer>("detailViewGui");
+    static readonly AccessTools.FieldRef<HandbookDialog, Stack<BrowseHistoryElement>> history = AccessTools.FieldRefAccess<HandbookDialog, Stack<BrowseHistoryElement>>("browseHistory");
     static bool showingFails;
 
     static T Blank<T>() => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
@@ -72,7 +73,7 @@ public class LazyPageTests
     static bool HeightsInstead() => false;
     static bool GetY(GuiElementScrollbar __instance, ref float __result) { __result = bars.GetOrCreateValue(__instance).Y; return false; }
     static bool SetY(GuiElementScrollbar __instance, float __0) { bars.GetOrCreateValue(__instance).Y = __0; return false; }
-    static bool ScrollInstead(GuiDialogHandbook __instance, float __0)
+    static bool ScrollInstead(HandbookDialog __instance, float __0)
     {
         guis.GetOrCreateValue(gui(__instance)).ScrolledTo = __0;
         history(__instance).Peek().PosY = __0;
@@ -86,13 +87,13 @@ public class LazyPageTests
     {
         var window = Blank<Window>();
         AccessTools.Field(typeof(GuiDialog), "capi").SetValue(window, game.Capi);
-        history(window) = new Stack<BrowseHistoryElement>([new BrowseHistoryElement { Page = page, PosY = scrolledTo }]);
+        history(window) = new Stack<BrowseHistoryElement>([new BrowseHistoryElement { SearchText = "" }, new BrowseHistoryElement { Page = page, PosY = scrolledTo }]); // the overview is always at the bottom
         return window;
     }
 
-    static void Open(GuiDialogHandbook window) => window.ReloadPage();
-    static RichTextComponentBase[] OnScreen(GuiDialogHandbook window) => guis.TryGetValue(gui(window), out var shown) ? shown.Text.Components : [];
-    static string Message(GuiDialogHandbook window) => BrokenPageTests.TextOf([.. OnScreen(window)]);
+    static void Open(HandbookDialog window) => window.ReloadPage();
+    static RichTextComponentBase[] OnScreen(HandbookDialog window) => guis.TryGetValue(gui(window), out var shown) ? shown.Text.Components : [];
+    static string Message(HandbookDialog window) => BrokenPageTests.TextOf([.. OnScreen(window)]);
 
     /// <summary>A page whose first part takes longer than the first slice, so that it's on the screen before the rest is built.</summary>
     sealed class Book
@@ -128,9 +129,9 @@ public class LazyPageTests
         {
             LazyPages.Apply(harmony);
             ((PagesInPieces)AccessTools.Field(typeof(LazyPages), "pieces").GetValue(null)!).Worked(); // no count left from another test
-            Replace(typeof(GuiDialogHandbook), "initDetailGui", nameof(OpenInstead));
-            Replace(typeof(GuiDialogHandbook), "OnRenderGUI", nameof(RenderInstead));
-            Replace(typeof(GuiDialogHandbook), "OnNewScrollbarvalueDetailPage", nameof(ScrollInstead));
+            Replace(typeof(HandbookDialog), "initDetailGui", nameof(OpenInstead));
+            Replace(typeof(HandbookDialog), "OnRenderGUI", nameof(RenderInstead));
+            Replace(typeof(HandbookDialog), "OnNewScrollbarvalueDetailPage", nameof(ScrollInstead));
             Replace(typeof(GuiComposer), "GetElement", nameof(ElementInstead));
             Replace(typeof(GuiElementRichtext), "SetNewText", nameof(TextInstead), [typeof(RichTextComponentBase[])]);
             Replace(typeof(GuiElementScrollbar), "SetHeights", nameof(HeightsInstead));
@@ -148,7 +149,7 @@ public class LazyPageTests
         }
     });
 
-    static void Finish(GuiDialogHandbook window)
+    static void Finish(HandbookDialog window)
     {
         for (int frame = 0; frame < 100 && LazyPages.Busy; frame++) window.OnRenderGUI(0);
         Assert.False(LazyPages.Busy);

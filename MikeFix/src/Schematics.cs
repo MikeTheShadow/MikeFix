@@ -21,11 +21,13 @@ internal static class SchematicsPatch
         __instance.BlockEntitiesUnpacked?.TrimExcess();
         __instance.DecorsUnpacked?.TrimExcess();
         __instance.EntitiesUnpacked?.TrimExcess();
+        __instance.ModDataUnpacked?.TrimExcess();
         __instance.Indices?.TrimExcess();
         __instance.BlockIds?.TrimExcess();
         __instance.DecorIndices?.TrimExcess();
         __instance.DecorIds?.TrimExcess();
         __instance.BlockEntities?.TrimExcess();
         __instance.Entities?.TrimExcess();
+        __instance.ModData?.TrimExcess();
     }
 }

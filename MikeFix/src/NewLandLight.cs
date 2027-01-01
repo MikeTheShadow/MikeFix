@@ -495,8 +495,8 @@ internal sealed class BorderLight
     public byte Flood(ChunkIlluminator illuminator, IChunkProvider provider, IWorldChunk[] chunks, IList<Block> blocks, int chunkX, int chunkY, int chunkZ)
     {
         byte touched = 0;
-        var toHere = new Stack<BlockPos>();
-        var toThere = new Stack<BlockPos>();
+        var toHere = new Stack<FastBlockPos>();
+        var toThere = new Stack<FastBlockPos>();
         var others = new IWorldChunk[chunks.Length];
         int baseX = chunkX * 32, baseZ = chunkZ * 32;
         foreach (var side in BlockFacing.HORIZONTALS)
@@ -528,7 +528,7 @@ internal sealed class BorderLight
                             int arrives = sun - 1 - chunk.GetLightAbsorptionAt(at, pos.Set(baseX + x, cy * 32 + y, baseZ + z), blocks);
                             if (arrives <= otherSun - 1) continue;
                             otherLight.SetSunlight(to, arrives);
-                            toThere.Push(new BlockPos(baseX + toX, cy * 32 + y, baseZ + toZ, 0));
+                            toThere.Push(new FastBlockPos(baseX + toX, cy * 32 + y, baseZ + toZ, 0));
                             touched |= side.Flag;
                         }
                         else
@@ -537,7 +537,7 @@ internal sealed class BorderLight
                             int arrives = otherSun - 1 - other.GetLightAbsorptionAt(to, pos.Set(otherX + toX, cy * 32 + y, otherX + toZ), blocks);
                             if (arrives <= sun - 1) continue;
                             light.SetSunlight(at, arrives);
-                            toHere.Push(new BlockPos(baseX + x, cy * 32 + y, baseZ + z, 0));
+                            toHere.Push(new FastBlockPos(baseX + x, cy * 32 + y, baseZ + z, 0));
                         }
                     }
                 }
@@ -672,7 +672,8 @@ internal sealed class LampLight
         var at = new BlockPos(0);
         try
         {
-            foreach (var item in updates)
+            // The same lamp may be noted several times, and each place only takes so many lights.
+            foreach (var item in new HashSet<Vec4i>(updates))
             {
                 at.SetAndCorrectDimension(item.X, item.Y, item.Z);
                 var hsv = placed[item.W].GetLightHsv(accessor, at);
