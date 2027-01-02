@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -89,6 +90,60 @@ internal sealed class ConfigTalk(string path, string command, bool dedicated, bo
         return text.ToString();
     }
 
+    /// <summary>What a window about the settings says before anything was changed.</summary>
+    public string Hint => $"Changes count {From}.{(multiplayer ? " This is for your game only. The server has settings of its own: /mikefix config" : "")}";
+
+    static string Heading(Group group) => group switch
+    {
+        Group.SavesMemoryCostsCpu => "Saves memory",
+        Group.SavesCpuCostsMemory => "Saves CPU",
+        Group.UsesMoreCores => "Uses more cores",
+        Group.LessWork => "Less work",
+        Group.Fixes => "Fixes",
+        Group.ModRepairs => "Mod fixes",
+        Group.Graphics => "Graphics",
+        _ => group.ToString(),
+    };
+
+    /// <summary>For the window: what the file says, as the settings in use don't change. Lists of names are left out, they can only be edited in the file.</summary>
+    /// <param name="part">Only settings with that in their name.</param>
+    /// <param name="say">Is told what came of a change.</param>
+    public List<SwitchWindow.Row> Rows(string? part, Action<string> say)
+    {
+        var saved = ConfigStore.Read(path);
+        var rows = new List<SwitchWindow.Row>();
+        foreach (var group in settings.Where(f => (f.FieldType == typeof(bool) || f.FieldType == typeof(int)) && f.Name.Contains(part ?? "", StringComparison.OrdinalIgnoreCase)).GroupBy(f => f.GetCustomAttribute<GroupAttribute>()!.Group).OrderBy(g => g.Key))
+        {
+            rows.Add(new(Heading(group.Key)));
+            foreach (var field in group)
+            {
+                if (field.FieldType == typeof(bool)) rows.Add(new(field.Name, (bool)field.GetValue(saved)!, on => Set(field, on, say), About: SettingTexts.For(field.Name)));
+                else
+                {
+                    string now = Text(field, saved);
+                    string[] choices = ["1", "2", "3", "4"];
+                    rows.Add(new(field.Name, Choices: choices.Contains(now) ? choices : [now, .. choices], Choice: now, Choose: to => now = Set(field, to, now, say), About: SettingTexts.For(field.Name)));
+                }
+            }
+        }
+        return rows;
+    }
+
+    string Set(FieldInfo field, string to, string before, Action<string> say)
+    {
+        say(Answer($"{field.Name} {to}"));
+        try { return Text(field, ConfigStore.Read(path)); }
+        catch (Exception) { return before; }
+    }
+
+    /// <returns>What it is then, which isn't what was asked for if the file can't be written.</returns>
+    bool Set(FieldInfo field, bool on, Action<string> say)
+    {
+        say(Answer($"{field.Name} {(on ? "on" : "off")}"));
+        try { return (bool)field.GetValue(ConfigStore.Read(path))!; }
+        catch (Exception) { return !on; }
+    }
+
     static FieldInfo[] Named(string name) => settings.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } exact ? [exact]
         : [.. settings.Where(f => f.Name.Contains(name, StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Name, StringComparer.Ordinal)];
 
@@ -99,6 +154,10 @@ internal sealed class ConfigTalk(string path, string command, bool dedicated, bo
         string now = Text(field, MF.Config), next = Text(field, saved), usual = Text(field, defaults);
         return $" {field.Name}: {now}{(next == now ? "" : $", {next} {From}")}{(now == usual && next == usual ? "" : $" (default: {usual})")}";
     }
+
+    /// <summary>What differs from the defaults, in one line.</summary>
+    internal static string Changed(MikeFixConfig config) =>
+        string.Join(", ", settings.Where(f => Text(f, config) != Text(f, defaults)).Select(f => $"{f.Name} {Text(f, config)}")) is { Length: > 0 } changed ? changed : "none";
 
     static string Text(FieldInfo field, MikeFixConfig config) => field.GetValue(config) switch
     {
@@ -117,6 +176,21 @@ internal static class ConfigCommands
         bool dedicated = api is ICoreServerAPI { Server.IsDedicated: true };
         var talk = new ConfigTalk(path, api.Side == EnumAppSide.Server ? "/mikefix config" : ".mikefix config", dedicated, dedicated || api is ICoreClientAPI { IsSinglePlayer: false });
         CompatCommands.Root(api).BeginSubCommand("config").WithDescription("Shows and changes the settings of MikeFix").WithArgs(api.ChatCommands.Parsers.OptionalAll("setting and value"))
-            .HandleWith(args => TextCommandResult.Success(talk.Answer(args[0] as string))).EndSubCommand();
+            .HandleWith(args => TextCommandResult.Success(api is ICoreClientAPI capi ? InWindow(capi, talk, args[0] as string) : talk.Answer(args[0] as string))).EndSubCommand();
+    }
+
+    /// <summary>A setting together with what it should be needs no window.</summary>
+    /// <returns>For the chat. Null if the window says it.</returns>
+    static string? InWindow(ICoreClientAPI capi, ConfigTalk talk, string? words)
+    {
+        string part = (words ?? "").Trim();
+        if (part.Contains(' ')) return talk.Answer(part);
+        var window = new SwitchWindow(capi, "MikeFix settings");
+        List<SwitchWindow.Row> rows;
+        try { rows = talk.Rows(part, window.Say); }
+        catch (Exception e) { return CompatTalk.Safe($"mikefix.json can't be read: {e.Message}"); }
+        if (rows.Count == 0) return talk.Answer(part);
+        SwitchWindow.Open(capi, window, rows, talk.Hint);
+        return null;
     }
 }

@@ -311,6 +311,54 @@ public class OtherModsTests : IDisposable
         Assert.Equal(["recipemod"], ConfigStore.Load(File_).IgnorePatchesFrom);
     }
 
+    [Fact]
+    public void The_window_only_speaks_of_switches_if_there_are_any()
+    {
+        Assert.Contains("no mod here", Talk().Hint);
+        theirs.Patch(target, new HarmonyMethod(Named(nameof(Before))));
+        OtherMods.InTheWay(Patching, target);
+        Assert.DoesNotContain("Switch one on", Talk().Hint);
+        OtherMods.InTheWay(Crafting, target);
+        Assert.Contains("Switch one on", Talk().Hint);
+    }
+
+    [Fact]
+    public void A_switch_in_the_window_ignores_a_mod_for_one_feature()
+    {
+        Assert.Null(Talk().Notice);
+        Found();
+        OtherMods.InTheWay(Patching, target);
+        Assert.StartsWith("The below mods are untested.", Talk().Notice);
+        var said = new List<string>();
+        var rows = Talk().Rows(said.Add);
+        Assert.Equal("Recipe Mod 2.0", rows[0].Text);
+        Assert.Null(Assert.Single(rows, r => r.Text.Contains(Patching)).Set); // this one can't be ignored
+        var row = rows.Single(r => r.Set != null);
+        Assert.Equal((Crafting, false), (row.Text, row.On));
+
+        Assert.True(row.Set!(true));
+        Assert.Contains("Saved", said[^1]);
+        Assert.Equal(["recipemod:SpeedUpCrafting"], ConfigStore.Load(File_).IgnorePatchesFrom);
+        Assert.True(Talk().Rows(said.Add).Single(r => r.Set != null).On);
+
+        Assert.False(row.Set!(false));
+        Assert.Empty(ConfigStore.Load(File_).IgnorePatchesFrom);
+        File.WriteAllText(File_, "{ broken");
+        Assert.False(row.Set!(true));
+        Assert.Contains("Nothing has changed", said[^1]);
+    }
+
+    [Fact]
+    public void Switching_off_one_feature_leaves_the_others_and_other_mods_alone()
+    {
+        Found();
+        ConfigStore.Change(File_, c => c.IgnorePatchesFrom = ["other", "recipepatches", "recipemod:NarrowHandbookPages"]);
+        var row = Talk().Rows(_ => { }).Single(r => r.Set != null);
+        Assert.True(row.On); // all of the mod is ignored
+        Assert.False(row.Set!(false));
+        Assert.Equal(["other", "recipemod:NarrowHandbookPages"], ConfigStore.Load(File_).IgnorePatchesFrom);
+    }
+
     /// <summary>The game puts values into {these}, and crashes on {p0:a}.</summary>
     [Theory]
     [InlineData("{p0:a}")]

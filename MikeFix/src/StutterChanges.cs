@@ -10,7 +10,7 @@ using Vintagestory.Client.NoObf;
 
 namespace MikeFix;
 
-/// <summary>The settings that ".mikefix stutter fix" can change. Switches are 0 or 1.</summary>
+/// <summary>The settings that the button "Make changes" can change. Switches are 0 or 1.</summary>
 [JsonConverter(typeof(StringEnumConverter))]
 public enum StutterSetting { ViewDistance, OptimizeRam, Shadows, Ssao, ChunkLimiter, RestIdleChunkThread, LoadHandbookLazily, NarrowHandbookPages }
 
@@ -24,9 +24,12 @@ public sealed class StutterChange
 /// <param name="file">Where that is kept.</param>
 internal sealed class StutterChanges(string file, Func<StutterSetting, int> read, Action<StutterSetting, int> write)
 {
-    const string Again = "Run .mikefix stutter start again to compare.";
+    /// <summary>Whether something was applied that hasn't been taken back.</summary>
+    public bool CanUndo => File.Exists(file);
 
-    /// <summary>For the chat.</summary>
+    const string Again = "Run the test again to compare.";
+
+    /// <summary>For the window.</summary>
     public string Apply(List<StutterChange> suggested)
     {
         if (suggested.Count == 0) return "The last report has nothing that can be changed automatically.";
@@ -53,8 +56,8 @@ internal sealed class StutterChanges(string file, Func<StutterSetting, int> read
             // One that failed must not be taken back later: by then it may be the player's own choice. And what an earlier time has saved for it counts again.
             if (wanted.Any(w => !done.Any(d => d.What == w.What && d.To == w.To))) Save(Merged(before, done));
         }
-        catch (Exception e) when (IsOfFile(e)) { text.AppendLine($"{Path.GetFileName(file)} couldn't be written, so look at these settings again after .mikefix stutter undo: {e.Message}"); }
-        text.AppendLine(done.Count == 0 ? "Nothing was changed." : $"{(done.All(d => CountsAtOnce(d.What)) ? Again : "Leave the world and join it again. Then run .mikefix stutter start to compare.")} To put it all back: .mikefix stutter undo");
+        catch (Exception e) when (IsOfFile(e)) { text.AppendLine($"{Path.GetFileName(file)} couldn't be written, so look at these settings again after \"Undo changes\": {e.Message}"); }
+        text.AppendLine(done.Count == 0 ? "Nothing was changed." : $"{(done.All(d => CountsAtOnce(d.What)) ? Again : "Leave the world and join it again. Then run the test again to compare.")} To put it all back: \"Undo changes\"");
         return CompatTalk.Safe(text.ToString().TrimEnd());
     }
 

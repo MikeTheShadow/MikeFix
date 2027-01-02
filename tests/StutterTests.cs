@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Vintagestory.API.Common;
 using Xunit;
 
 namespace MikeFix.Tests;
@@ -24,6 +25,77 @@ public class StutterTests
         var tally = new StutterTally();
         for (int i = 0; i < StutterTally.Remembered; i++) tally.Count(Ordinary());
         return tally;
+    }
+
+    [Fact]
+    public void The_file_has_the_run_over_time_and_every_long_frame()
+    {
+        var tally = Warm();
+        var frame = Ordinary((FramePart.Tasks, 300));
+        frame.Pause = 12;
+        tally.CountLong(frame, new("GuiDialogInventory", false, 7, new(2027, 1, 2, 13, 5, 9)));
+        tally.Count(frame);
+        var now = tally.Result();
+        var samples = new StutterSamples();
+        string[] game = [.. Enumerable.Repeat("0", StutterSamples.Columns.Length - 8 - Frame.PartCount)];
+        samples.Write(default, 5, game); // nothing counted, so no line
+        for (int i = 0; i < 99; i++) samples.Add(Ordinary());
+        samples.AddLong(300);
+        samples.Add(frame);
+        samples.Write(new(2027, 1, 2, 13, 5, 10), 65, game);
+        Assert.False(samples.Any);
+        var row = Assert.Single(samples.Rows);
+        Assert.Equal(StutterSamples.Columns.Length, row.Length);
+        Assert.Equal(("13:05:10", "1:05", "1.9", "52.6", "3.2", "316.0", "1", "300"), (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]));
+        Assert.Equal("3.00", row[8 + (int)FramePart.Tasks]);
+        now.Samples = samples.Rows;
+        now.Problems = ["13:05:08 Error: broken"];
+
+        var lines = StutterData.Text(now, ["Mods (1): mikefix"]).Split('\n', StringSplitOptions.TrimEntries);
+        Assert.Equal(StutterData.Mark, lines[0]);
+        Assert.Contains("Mods (1): mikefix", lines);
+        Assert.Contains("13:05:08 Error: broken", lines);
+        Assert.Contains(lines, l => l.StartsWith("13:05:10  1:05  1.9 "));
+        var columns = lines.Last(l => l.StartsWith("clock ")).Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var one = lines.Single(l => l.StartsWith("13:05:09")).Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(columns.Length, one.Length);
+        Assert.Equal(("0:03", "16.0", "316.0", "12.0", "7", "Tasks", "GuiDialogInventory"), (one[1], one[2], one[3], one[4], one[^3], one[^2], one[^1]));
+        Assert.Equal(columns.Length, lines.Single(l => l.StartsWith("average ")).Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length);
+        Assert.DoesNotContain(lines, l => l.EndsWith("more are left out."));
+    }
+
+    [Fact]
+    public void The_game_still_knows_the_refresh_rate_under_these_names()
+    {
+        var type = typeof(Vintagestory.Client.NoObf.ClientPlatformWindows);
+        foreach (string name in StutterData.ToRefreshRate)
+            type = StutterData.Member(type, name) switch { System.Reflection.PropertyInfo p => p.PropertyType, System.Reflection.FieldInfo f => f.FieldType, _ => throw new MissingMemberException(type.Name, name) };
+        Assert.Equal(typeof(int), type);
+    }
+
+    [Fact]
+    public void Problems_are_kept_once_and_without_names()
+    {
+        var problems = new StutterProblems();
+        for (int i = 0; i < 2; i++) problems.OnLog(EnumLogType.Error, "{0} lost /home/some one/mods/x and /home/some%20one/y\nat line 5", "Someone");
+        problems.OnLog(EnumLogType.Notification, "all is well");
+        problems.OnLog(EnumLogType.Warning, "{broken");
+        problems.OnLog(EnumLogType.Warning, "{5}", 1);
+        problems.OnLog(EnumLogType.Error, null!);
+        problems.OnLog(EnumLogType.Warning, "no answer from 10.0.0.12:42420 or play.example.org for Saves/My world.vcdbs");
+        Assert.Equal(["Error: (player) lost ~/mods/x and ~/y", "Warning: {broken", "Warning: {5}", "Error: ", "Warning: no answer from (address) or (server) for Saves/(world).vcdbs"],
+            problems.Lines([("Someone", "(player)"), ("/home/some one", "~"), ("play.example.org", "(server)"), (null!, "?")]).Select(l => l[9..]));
+        for (int i = 0; i < 500; i++) problems.OnLog(EnumLogType.Warning, "{0}", i);
+        Assert.Equal(200, problems.Lines([]).Count);
+    }
+
+    [Fact]
+    public void Endless_stutter_does_not_fill_the_memory()
+    {
+        var tally = Warm();
+        for (int i = 0; i < StutterTally.MostFrames + 5; i++) tally.CountLong(Ordinary((FramePart.Tasks, 300)), default);
+        Assert.Equal(StutterTally.MostFrames, tally.Result().Frames.Count);
+        Assert.Contains("5 more are left out.", StutterData.Text(tally.Result(), []));
     }
 
     static StutterCause Cause(Frame frame, bool window = false)
@@ -191,8 +263,8 @@ public class StutterTests
     {
         foreach (var cause in Enum.GetValues<StutterCause>()) Assert.Empty(Suggest(Of(cause)));
         Assert.Contains("No setting is known", StutterReport.Text(Run(Of(StutterCause.Regular)), null, Setup()));
-        Assert.Contains("half of your mods", StutterReport.Text(Run(Of(StutterCause.Regular)), null, Setup()));
-        Assert.DoesNotContain("half of your mods", StutterReport.Text(Run(Of(StutterCause.Memory)), null, Setup()));
+        Assert.Contains("review what you have installed", StutterReport.Text(Run(Of(StutterCause.Regular)), null, Setup()));
+        Assert.DoesNotContain("review what you have installed", StutterReport.Text(Run(Of(StutterCause.Memory)), null, Setup()));
     }
 
     [Fact]
@@ -237,12 +309,122 @@ public class StutterTests
     [InlineData(StutterCause.Drawing)]
     public void Graphics(StutterCause cause)
     {
+        List<string> Suggest(CauseSum most, Action<StutterSetup>? change = null) => Both(Run(most, Of(StutterCause.Screen, 2500)), Setup(change)); // it waits for the card as well
         var some = Suggest(Of(cause), s => (s.Shadows, s.Ssao, s.ViewDistance) = (2, 1, 1024));
         Assert.Equal(3, some.Count);
         Assert.Contains("Shadows", some[0]);
         Assert.Contains("SSAO", some[1]);
         Assert.Contains("1024 to 768", some[2]);
         Assert.Empty(Suggest(Of(cause), s => s.Shadows = 1));
+    }
+
+    /// <summary>A mod that holds up the game while it draws looks the same as a slow graphics card, except that the game doesn't wait for the card itself.</summary>
+    [Fact]
+    public void Drawing_alone_says_nothing_about_the_graphics_card()
+    {
+        void All(StutterSetup s) => (s.Shadows, s.Ssao, s.ViewDistance) = (2, 1, 1024);
+        Assert.Empty(Suggest(Of(StutterCause.Drawing), All));
+        Assert.Contains("review what you have installed", StutterReport.Text(Run(Of(StutterCause.Drawing)), null, Setup(All)));
+        Assert.DoesNotContain("review what you have installed", StutterReport.Text(Run(Of(StutterCause.Drawing), Of(StutterCause.Screen)), null, Setup(All)));
+    }
+
+    // --- The server
+
+    static StutterNumbers Heard(Action<ServerSilence> what, double seconds = 120)
+    {
+        var silence = new ServerSilence();
+        what(silence);
+        var numbers = new StutterNumbers { Seconds = seconds, ViewDistance = 512 };
+        silence.Result(numbers);
+        return numbers;
+    }
+
+    /// <summary>Something every so many milliseconds, seen from frames of 10 ms.</summary>
+    static long Hear(ServerSilence silence, long from, int times, int every)
+    {
+        for (int i = 1; i <= times; i++) silence.Frame(from + i * every, 10, 0);
+        return from + times * every;
+    }
+
+    [Fact]
+    public void A_server_that_hangs_is_noticed()
+    {
+        var run = Heard(s =>
+        {
+            long at = Hear(s, 1000, 600, 100);
+            s.Frame(at += 1510, 10, 0);
+            at = Hear(s, at, 300, 100);
+            s.Frame(at += 1010, 10, 0);
+            Hear(s, at, 300, 100);
+        });
+        Assert.Equal((2, 1500, 0), (run.Silences, run.WorstSilence, run.SlowMs));
+        var text = StutterReport.Text(run, null, Setup());
+        Assert.Contains("It went silent 2 times, for up to 1.5s", text);
+        Assert.Contains("None: your game itself hardly stutters", text);
+        Assert.DoesNotContain("slow to answer", text);
+        Assert.Equal(text, CompatTalk.Safe(text));
+    }
+
+    [Fact]
+    public void A_slow_server_is_noticed()
+    {
+        var run = Heard(s => Hear(s, Hear(s, 1000, 1000, 100), 80, 260));
+        Assert.Equal((0, 80 * 250), (run.Silences, run.SlowMs));
+        Assert.Contains("It was slow to answer for 20s in all", StutterReport.Text(run, null, Setup()));
+    }
+
+    [Fact]
+    public void Usual_silence_long_frames_pauses_and_quiet_servers_are_not_held_against_the_server()
+    {
+        var run = Heard(s =>
+        {
+            long at = Hear(s, 1000, 600, 130);
+            s.Frame(at += 580, 10, 0); // one short silence, as measured on a good server
+            s.Frame(at += 3000, 2950, 0); // the game itself stood still, and couldn't look
+            at = Hear(s, at, 300, 100);
+            s.Skip(at); // the menu was open
+            s.Frame(at, 10, 0);
+            Hear(s, at + 60_000, 300, 100);
+        });
+        Assert.Equal(0, run.Silences);
+        Assert.DoesNotContain("The server", StutterReport.Text(run, null, Setup()));
+        Assert.Equal(0, Heard(s => Hear(s, 1000, 60, 2000)).Silences); // hardly anything ever arrives
+    }
+
+    /// <summary>First a pause in which nothing could be read, then a long frame during which the packets went on.</summary>
+    [Fact]
+    public void A_pause_and_a_long_frame_after_each_other_are_both_taken_off()
+    {
+        var run = Heard(s =>
+        {
+            long at = Hear(s, 1000, 600, 100);
+            for (int i = 0; i < 3; i++)
+            {
+                s.Frame(at, 816, 800);
+                s.Frame(at += 1610, 800, 0);
+                at = Hear(s, at, 30, 100);
+            }
+        });
+        Assert.Equal((0, 0), (run.Silences, run.SlowMs));
+    }
+
+    /// <summary>It stops the thread that reads packets as well, which may only go on after the frame with the pause.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void Cleaning_up_memory_is_not_held_against_the_server(int arrivedBeforeThePause)
+    {
+        var run = Heard(s =>
+        {
+            long at = Hear(s, 1000, 300, 100);
+            for (int i = 0; i < 20; i++)
+            {
+                s.Frame(at += arrivedBeforeThePause, 2110, 2100);
+                s.Frame(at += 2110, 16, 0);
+                at = Hear(s, at, 30, 100);
+            }
+        });
+        Assert.Equal((0, 0), (run.Silences, run.SlowMs));
     }
 
     [Fact]
@@ -276,7 +458,7 @@ public class StutterTests
         void All(StutterSetup s) { (s.OptimizeRam, s.ServerGc, s.ViewDistance, s.Shadows, s.Ssao) = (2, true, 512, 3, 2); s.Config.RestIdleChunkThread = true; }
         string Of1(StutterCause cause) => string.Join(", ", StutterReport.Suggest(Run(Of(cause)), Setup(All)).Select(s => s.Change is { } c ? $"{c.What} {c.From} {c.To}" : "by hand"));
         Assert.Equal("OptimizeRam 2 1, by hand, RestIdleChunkThread 1 0", Of1(StutterCause.Memory));
-        Assert.Equal("Shadows 3 2, Ssao 2 1, ViewDistance 512 384", Of1(StutterCause.Drawing));
+        Assert.Equal("Shadows 3 2, Ssao 2 1, ViewDistance 512 384", Of1(StutterCause.Screen));
         var land = Of(StutterCause.NewLand);
         land.ChunksWaiting = 60;
         var change = StutterReport.Suggest(Run(land), Setup())[0].Change!;
@@ -287,23 +469,23 @@ public class StutterTests
         Assert.Equal((StutterSetting.NarrowHandbookPages, 0, 1), (change.What, change.From, change.To));
 
         var text = StutterReport.Text(Run(Of(StutterCause.Memory)), null, Setup(All));
-        Assert.Contains("stutter fix", text);
+        Assert.Contains("can make these changes", text);
         Assert.Contains("Only number 2 has to be done by hand", text);
-        Assert.DoesNotContain("by hand", StutterReport.Text(Run(Of(StutterCause.Drawing)), null, Setup(All)));
+        Assert.DoesNotContain("by hand", StutterReport.Text(Run(Of(StutterCause.Screen)), null, Setup(All)));
         var full = Of(StutterCause.Memory);
         full.WithMemoryNearlyFull = 20;
         Assert.Contains("Numbers 1 and 3 have to be done by hand", StutterReport.Text(Run(full), null, Setup(All)));
-        Assert.DoesNotContain("stutter fix", StutterReport.Text(Run(Of(StutterCause.Memory)), null, Setup(s => s.ServerGc = true))); // nothing in it can be
+        Assert.DoesNotContain("can make these changes", StutterReport.Text(Run(Of(StutterCause.Memory)), null, Setup(s => s.ServerGc = true))); // nothing in it can be
     }
 
     [Fact]
     public void Small_causes_get_no_suggestion_and_the_biggest_comes_first()
     {
         void Change(StutterSetup s) => (s.OptimizeRam, s.Shadows) = (2, 4);
-        var some = Both(Run(Of(StutterCause.Drawing, 6000), Of(StutterCause.Memory, 4000)), Setup(Change));
+        var some = Both(Run(Of(StutterCause.Screen, 6000), Of(StutterCause.Memory, 4000)), Setup(Change));
         Assert.Contains("Shadows", some[0]);
         Assert.Contains("Optimize", some[1]);
-        Assert.Single(Both(Run(Of(StutterCause.Drawing, 9000), Of(StutterCause.Memory, 1000)), Setup(Change)));
+        Assert.Single(Both(Run(Of(StutterCause.Screen, 9000), Of(StutterCause.Memory, 1000)), Setup(Change)));
         Assert.Empty(Both(Run(Of(StutterCause.Memory, 400, 2)), Setup(Change)));
         var single = Of(StutterCause.Memory, 800, 1);
         single.WorstFrame = 800;
@@ -314,13 +496,13 @@ public class StutterTests
     public void A_smooth_game_is_told_so()
     {
         var run = Run(Of(StutterCause.Memory, 900));
-        Assert.Contains("hardly any stutter", StutterReport.Text(run, null, Setup(s => s.OptimizeRam = 2)));
+        Assert.Contains("No significant stutter", StutterReport.Text(run, null, Setup(s => s.OptimizeRam = 2)));
         run.Seconds = 120; // the same in two minutes is a lot
-        Assert.DoesNotContain("hardly any", StutterReport.Text(run, null, Setup()));
+        Assert.DoesNotContain("No significant", StutterReport.Text(run, null, Setup()));
         run = Run(Of(StutterCause.Memory, 800, 1));
         run.WorstFrame = run.Causes[0].WorstFrame = 800;
-        Assert.DoesNotContain("hardly any", StutterReport.Text(run, null, Setup()));
-        Assert.Contains("hardly any stutter", StutterReport.Text(Run(), null, Setup()));
+        Assert.DoesNotContain("No significant", StutterReport.Text(run, null, Setup()));
+        Assert.Contains("No significant stutter", StutterReport.Text(Run(), null, Setup()));
     }
 
     // --- Comparing and wording
@@ -366,16 +548,16 @@ public class StutterTests
             var run = Run(Of(StutterCause.Memory, 12_340));
             (run.Seconds, run.ServerStops, run.WorstServerStop) = (630, 1, 1900);
             var text = StutterReport.Text(run, run, Setup(s => (s.OptimizeRam, s.Shadows, s.ServerGc) = (2, 4, true)));
-            Assert.Contains("Stutter report: 10.5m", text);
+            Assert.Contains("Benchmark report: 10.5m", text);
             Assert.Contains("stood still once, for up to 1.9s", text);
             Assert.Contains("Longest frame: 300ms", text);
             Assert.Equal(text, CompatTalk.Safe(text));
-            // The chat has the same, with bold headings and no other tags.
+            // The window has the same, with bold headings and no other tags.
             run.Causes[0] = new() { Cause = StutterCause.Window, Window = "GuiDialogList<thing>{0}", Frames = 20, Lost = 12_340, WorstFrame = 300 };
-            var chat = StutterReport.Text(run, run, Setup(), chat: true);
-            Assert.Contains("<strong>Causes:</strong>", chat);
-            Assert.Contains("List(thing)(0)", chat);
-            var plain = chat.Replace("<strong>", "").Replace("</strong>", "");
+            var shown = StutterReport.Text(run, run, Setup(), window: true);
+            Assert.Contains("<strong>Causes:</strong>", shown);
+            Assert.Contains("List(thing)(0)", shown);
+            var plain = shown.Replace("<strong>", "").Replace("</strong>", "");
             Assert.Equal(StutterReport.Text(run, run, Setup()), plain);
             Assert.Equal(plain, CompatTalk.Safe(plain));
         }

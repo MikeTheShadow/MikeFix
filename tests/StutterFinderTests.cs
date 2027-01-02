@@ -65,6 +65,9 @@ public class StutterFinderTests : IDisposable
         Assert.Null(files.Save(numbers, "the report"));
         Assert.Null(files.Save(numbers, "the report"));
         Assert.Equal("the report", files.LastReport());
+        Assert.Null(files.Save(numbers, "the report\n", StutterData.Text(numbers, ["Processor: fast"])));
+        Assert.Equal("the report", files.LastReport()); // the window shows no run data
+        Assert.Contains("Processor: fast", File.ReadAllText(Path.Combine(folder, "benchmark.txt")));
         var before = files.Before()!;
         Assert.Equal((900, 1234.5, true), (before.Seconds, before.Lost, before.Singleplayer));
         Assert.Equal((StutterCause.Window, "GuiDialogInventory", 7), (before.Causes[0].Cause, before.Causes[0].Window, before.Causes[0].Frames));
@@ -84,7 +87,7 @@ public class StutterFinderTests : IDisposable
     public void A_broken_file_is_as_good_as_none(string text)
     {
         Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "stutter.json"), text);
+        File.WriteAllText(Path.Combine(folder, "benchmark.json"), text);
         Assert.Null(new StutterFiles(folder).Before());
     }
 
@@ -98,7 +101,7 @@ public class StutterFinderTests : IDisposable
 
     readonly Dictionary<StutterSetting, int> game = new() { [StutterSetting.ViewDistance] = 512, [StutterSetting.OptimizeRam] = 2, [StutterSetting.Shadows] = 3 };
 
-    StutterChanges Changes(Action<StutterSetting, int>? write = null) => new(Path.Combine(folder, "stutter-undo.json"), what => game[what], write ?? ((what, value) => game[what] = value));
+    StutterChanges Changes(Action<StutterSetting, int>? write = null) => new(Path.Combine(folder, "benchmark-undo.json"), what => game[what], write ?? ((what, value) => game[what] = value));
 
     static StutterChange To(StutterSetting what, int from, int to) => new() { What = what, From = from, To = to };
 
@@ -114,7 +117,7 @@ public class StutterFinderTests : IDisposable
         Assert.Contains("Shadows: already 3", said);
         Assert.Contains("join it again", said);
 
-        Assert.Contains("Run .mikefix stutter start again", Changes().Apply([To(StutterSetting.ViewDistance, 384, 288)])); // after another run
+        Assert.Contains("Run the test again", Changes().Apply([To(StutterSetting.ViewDistance, 384, 288)])); // after another run
         game[StutterSetting.OptimizeRam] = 0; // the player's own choice, which stays
         said = Changes().Undo();
         Assert.Equal((512, 0, 3), (game[StutterSetting.ViewDistance], game[StutterSetting.OptimizeRam], game[StutterSetting.Shadows]));
@@ -186,7 +189,7 @@ public class StutterFinderTests : IDisposable
     public void One_that_cannot_be_read_does_not_stop_the_others()
     {
         Changes().Apply([To(StutterSetting.OptimizeRam, 2, 1), To(StutterSetting.ViewDistance, 512, 384)]);
-        var unreadable = new StutterChanges(Path.Combine(folder, "stutter-undo.json"), what => what == StutterSetting.OptimizeRam ? throw new IOException("locked") : game[what], (what, value) => game[what] = value);
+        var unreadable = new StutterChanges(Path.Combine(folder, "benchmark-undo.json"), what => what == StutterSetting.OptimizeRam ? throw new IOException("locked") : game[what], (what, value) => game[what] = value);
         Assert.Contains("couldn't be read: locked", unreadable.Undo());
         Assert.Equal((512, 1), (game[StutterSetting.ViewDistance], game[StutterSetting.OptimizeRam]));
         Changes().Undo();
@@ -197,7 +200,7 @@ public class StutterFinderTests : IDisposable
     public void One_that_cannot_even_be_read_after_it_failed_can_still_be_put_back()
     {
         bool locked = false;
-        StutterChanges Locking() => new(Path.Combine(folder, "stutter-undo.json"), what => locked ? throw new IOException("locked") : game[what], (what, value) => { locked = true; throw new IOException("locked"); });
+        StutterChanges Locking() => new(Path.Combine(folder, "benchmark-undo.json"), what => locked ? throw new IOException("locked") : game[what], (what, value) => { locked = true; throw new IOException("locked"); });
         Changes().Apply([To(StutterSetting.OptimizeRam, 2, 1)]);
         Assert.Contains("couldn't be changed", Locking().Undo());
         Changes().Undo();
@@ -218,29 +221,18 @@ public class StutterFinderTests : IDisposable
     public void A_broken_file_of_old_values_is_named_and_kept(string text)
     {
         Directory.CreateDirectory(folder);
-        var file = Path.Combine(folder, "stutter-undo.json");
+        var file = Path.Combine(folder, "benchmark-undo.json");
         File.WriteAllText(file, text);
-        Assert.Contains("stutter-undo.json", Changes().Undo());
+        Assert.Contains("benchmark-undo.json", Changes().Undo());
         var said = Changes().Apply([To(StutterSetting.ViewDistance, 512, 384)]);
-        Assert.Contains("stutter-undo.json", said);
+        Assert.Contains("benchmark-undo.json", said);
         Assert.Contains("Nothing was changed", said);
         Assert.Equal(512, game[StutterSetting.ViewDistance]);
         Assert.Equal(text, File.ReadAllText(file));
     }
 
-    [Theory]
-    [InlineData(null, 10)]
-    [InlineData("", 10)]
-    [InlineData("10", 10)]
-    [InlineData("45", 45)]
-    [InlineData("120", 120)]
-    [InlineData("9", null)]
-    [InlineData("121", null)]
-    [InlineData("-20", null)]
-    [InlineData("1e1", null)]
-    [InlineData("99999999999", null)]
-    [InlineData("help", null)]
-    public void It_looks_for_ten_minutes_or_longer(string? word, int? minutes) => Assert.Equal(minutes, StutterCommand.Minutes(word));
+    [Fact]
+    public void Ten_minutes_to_two_hours_can_be_picked() => Assert.Equal([10, 20, 30, 60, 100, 120], StutterCommand.Times);
 
     /// <summary>A real client crashed when the SSAO was changed in the middle of a frame.</summary>
     [Fact]

@@ -32,17 +32,23 @@ internal static class StutterReport
     /// <summary>Less than a second in 15 minutes, and nothing that stands out.</summary>
     public static bool IsSmooth(StutterNumbers now) => now.LostPerMinute < 1000 / 15.0 && now.WorstFrame < VeryLong;
 
-    /// <param name="chat">With bold headings, as the chat understands them. Otherwise plain, for the file.</param>
-    public static string Text(StutterNumbers now, StutterNumbers? before, StutterSetup setup, bool chat = false)
+    /// <summary>The server hung, or was slow for a twentieth of the time. A single short one is usual.</summary>
+    static bool ServerMatters(StutterNumbers now) => now.Silences >= 2 || now.WorstSilence >= 2000 || now.SlowMs >= now.Seconds * 50;
+
+    /// <summary>Time lost while drawing may be the graphics card, or a mod that holds up the game there. Only where the game also waits for the card itself, it is likely the card.</summary>
+    static bool IsLikelyTheCard(CauseSum drawing, StutterNumbers now) => now.Causes.Where(c => c.Cause == StutterCause.Screen).Sum(c => c.Lost) * 4 >= drawing.Lost;
+
+    /// <param name="window">For the window: with bold headings, and with its buttons instead of commands. Otherwise plain, for the file.</param>
+    public static string Text(StutterNumbers now, StutterNumbers? before, StutterSetup setup, bool window = false)
     {
         var text = new StringBuilder();
         void Heading(string heading)
         {
             if (text.Length > 0) text.AppendLine();
-            text.AppendLine(chat ? $"<strong>{heading}</strong>" : heading);
+            text.AppendLine(window ? $"<strong>{heading}</strong>" : heading);
         }
 
-        Heading($"Stutter report: {N(now.Seconds / 60)}m");
+        Heading($"Benchmark report: {N(now.Seconds / 60)}m");
         text.AppendLine($"Average FPS: {N(now.AverageFps, "0")}");
         text.AppendLine($"Long frames: {now.LongFrames}");
         if (now.LongFrames > 0)
@@ -56,18 +62,18 @@ internal static class StutterReport
         Heading("Settings to try:");
         bool smooth = IsSmooth(now);
         var suggestions = smooth ? [] : Suggest(now, setup);
-        if (smooth) text.AppendLine("None: that is hardly any stutter.");
-        else if (suggestions.Count == 0) text.AppendLine("No setting is known that would help with this.");
+        if (smooth) text.AppendLine(ServerMatters(now) ? "None: your game itself hardly stutters. See below." : "None: No significant stutter was detected.");
+        else if (suggestions.Count == 0) text.AppendLine("No setting is known that would help with this. Report to @MikeTheShadow on discord if you're still experiencing issues.");
         for (int i = 0; i < suggestions.Count; i++)
         {
             text.AppendLine($"{i + 1}. {suggestions[i].Do}");
             text.AppendLine($"    {suggestions[i].Why}");
         }
-        if (!smooth && now.Causes.Any(c => c.Cause is StutterCause.Regular or StutterCause.Tasks or StutterCause.Overlays && Matters(c, now)))
-            text.AppendLine("A mod may be behind part of it. To find out which, switch off half of your mods in a copy of the world, and go on with the half that stutters.");
+        if (!smooth && now.Causes.Any(c => (c.Cause is StutterCause.Regular or StutterCause.Tasks or StutterCause.Overlays || c.Cause == StutterCause.Drawing && !IsLikelyTheCard(c, now)) && Matters(c, now)))
+            text.AppendLine("A mod may be behind part of it. It might be best to review what you have installed for anything that could cause lag.");
         if (suggestions.Any(s => s.Change != null))
         {
-            text.AppendLine().AppendLine("Run .mikefix stutter fix to make these changes automatically.");
+            text.AppendLine().AppendLine(window ? "The button \"Make changes\" does this for you." : "The window of .mikefix benchmark can make these changes automatically.");
             var byHand = suggestions.Select((s, i) => (s.Change, Number: i + 1)).Where(s => s.Change == null).Select(s => s.Number).ToList();
             if (byHand.Count > 0) text.AppendLine(byHand.Count == 1 ? $"Only number {byHand[0]} has to be done by hand." : $"Numbers {string.Join(" and ", byHand)} have to be done by hand.");
         }
@@ -76,6 +82,13 @@ internal static class StutterReport
         {
             Heading("Compared with last time:");
             text.AppendLine(Compare(before, now));
+        }
+        if (ServerMatters(now))
+        {
+            Heading("The server:");
+            if (now.Silences > 0) text.AppendLine($"It went silent {(now.Silences == 1 ? "once" : now.Silences + " times")}, for up to {Time(now.WorstSilence)}.");
+            if (now.SlowMs >= now.Seconds * 50) text.AppendLine($"It was slow to answer for {Time(now.SlowMs)} in all.");
+            text.AppendLine("Animals and blocks then jerk or react late. That is the server or your connection, so settings of your own don't help. Tell the server's admin.");
         }
         if (now.ServerStops > 0)
         {
@@ -95,7 +108,7 @@ internal static class StutterReport
         StutterCause.Window => WindowName(cause.Window),
         StutterCause.Input => "A key or click",
         StutterCause.Overlays => "Hotbar, map and displays of mods",
-        StutterCause.Drawing => "Drawing the world (may be the graphics card)",
+        StutterCause.Drawing => "Drawing the world",
         StutterCause.Regular => "Regular work of the game or a mod",
         StutterCause.Tasks => "Work left by other threads",
         _ => "Unknown",
@@ -124,7 +137,7 @@ internal static class StutterReport
     static bool Matters(CauseSum cause, StutterNumbers now) => cause.Lost >= now.Lost * Share && (cause.Frames >= 3 || cause.WorstFrame >= VeryLong);
 
     /// <param name="Do">What to change.</param>
-    /// <param name="Change">The same for ".mikefix stutter fix", or null if only the player can do it.</param>
+    /// <param name="Change">The same for the button "Make changes", or null if only the player can do it.</param>
     internal readonly record struct Suggestion(string Do, string Why, StutterChange? Change);
 
     const string NextJoin = " Counts from the next time you join a world.";
@@ -162,6 +175,7 @@ internal static class StutterReport
                     if (!full && now.Singleplayer && setup.Config.RestIdleChunkThread)
                         Add("rest", "Type: .mikefix config RestIdleChunkThread off", "Cleanups are then shorter, but more frequent." + NextJoin, StutterSetting.RestIdleChunkThread, 1, 0);
                     break;
+                case StutterCause.Drawing when !IsLikelyTheCard(cause, now): break;
                 case StutterCause.Screen or StutterCause.Drawing:
                     if (setup.Shadows > 1) Add("shadows", "Shadows: one step lower", "Less work for the graphics card. Counts at once.", StutterSetting.Shadows, setup.Shadows, setup.Shadows - 1);
                     if (setup.Ssao > 0) Add("ssao", setup.Ssao == 1 ? "SSAO: off" : "SSAO: one step lower, or off", "The game itself says that it costs a lot. Counts at once.", StutterSetting.Ssao, setup.Ssao, setup.Ssao - 1);

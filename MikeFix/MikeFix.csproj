@@ -57,6 +57,7 @@
         <Content Include="assets/**/*.json">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
+        <EmbeddedResource Include="setting-texts.md" LogicalName="setting-texts.md" />
         <EmbeddedResource Include="known-game-code.txt" LogicalName="known-game-code.txt" />
         <Content Include="modicon.png">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
