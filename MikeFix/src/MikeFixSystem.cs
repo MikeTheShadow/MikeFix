@@ -40,7 +40,7 @@ internal sealed class MenuLogger(ILogger processLogger) : LoggerBase
 
 public class MikeFixSystem : ModSystem
 {
-    const string ConfigFile = "mikefix.json";
+    internal const string ConfigFile = "mikefix.json";
 
     static readonly object patchLock = new();
     static Harmony? harmony;
@@ -102,6 +102,7 @@ public class MikeFixSystem : ModSystem
     {
         CompatCommands.Add(sapi, Path.Combine(GamePaths.ModConfig, ConfigFile));
         ConfigCommands.Add(sapi, Path.Combine(GamePaths.ModConfig, ConfigFile));
+        StutterCommand.Add(sapi);
         SessionRelease.ServerStarted(sapi);
         sapi.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () =>
         {
@@ -134,6 +135,7 @@ public class MikeFixSystem : ModSystem
     {
         CompatCommands.Add(capi, Path.Combine(GamePaths.ModConfig, ConfigFile));
         ConfigCommands.Add(capi, Path.Combine(GamePaths.ModConfig, ConfigFile));
+        stutter = StutterCommand.Add(capi);
         capi.Event.LevelFinalize += WarnOfMistakes;
         if (MF.MenuLog == null && MenuLogger.ParentOf(Mod.Logger) is { } processLogger) MF.MenuLog = new MenuLogger(processLogger);
         lock (patchLock) HandbookPatch.ApplyToCulinaryArtillery(harmony!, capi, Mod.Logger);
@@ -213,6 +215,7 @@ public class MikeFixSystem : ModSystem
     public override void Dispose()
     {
         closed = true;
+        stutter?.Dispose();
         packing?.Stop();
         ObjectCreationPatch.Forget(); // if loading was cancelled, some are left
         if (api != null)
@@ -230,4 +233,5 @@ public class MikeFixSystem : ModSystem
     ICoreAPI? api;
     volatile bool closed;
     StructurePacking? packing;
+    StutterCommand? stutter;
 }

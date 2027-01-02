@@ -89,17 +89,24 @@ internal sealed class CompatTalk(string path, string command, bool dedicated, bo
             return Safe(mod.Found.All(f => f.Answer == OtherMods.Answer.Checked) ? $"{mod.Title} has been checked and works together with MikeFix. There is nothing to ignore."
                 : $"{mod.Title} can't be ignored{(feature == null ? "" : " for " + feature)}: {(feature == null ? "what makes way for it could do lasting harm." : "that doesn't make way for it.")}");
         }
-        string entry = feature == null ? mod.Key : mod.Key + ":" + feature;
-        var text = new StringBuilder();
         if (!sure)
         {
+            var text = new StringBuilder();
             text.AppendLine($"Nobody has checked whether MikeFix works together with what {mod.Title} changes. If it doesn't:");
             foreach (var one in affected) text.AppendLine($" {one}: {OtherMods.Ignorable(one)!.Risk}");
             if (feature == null) text.AppendLine("This also counts for other parts of crafting, the handbook and the help for building where the mod turns up later.");
             text.AppendLine($"{command} restore {NumberOf(mod.Key)} undoes it. To go ahead: {command} ignore {NumberOf(mod.Key)}{(feature == null ? "" : " " + feature)} confirm");
             return Finish(text);
         }
+        return Use(mod, feature, affected);
+    }
+
+    /// <summary>Saves that a feature, or all that can (null), takes no notice of a mod.</summary>
+    string Use(Mod mod, string? feature, IEnumerable<string> affected)
+    {
+        string entry = feature == null ? mod.Key : mod.Key + ":" + feature;
         if (Save(old => Covers(old, mod.Names, feature) ? old : [.. old.Where(e => feature != null || !IsFor(e, mod.Names, null)), entry]) is { } failed) return failed;
+        var text = new StringBuilder();
         text.AppendLine($"Saved. {mod.Title} is ignored{(feature == null ? "" : " by " + feature)} {From}.");
         if (multiplayer && affected.Any(f => OtherMods.Ignorable(f)!.BothSides))
         {
@@ -123,6 +130,57 @@ internal sealed class CompatTalk(string path, string command, bool dedicated, bo
         if (whole && !any) return Safe($"All of {mod!.Title} is ignored, not only for {feature}, so nothing has changed. {command} restore {NumberOf(mod.Key)} undoes that, then features can be ignored one by one.");
         return Safe(any ? $"Saved. {feature ?? "MikeFix"} makes way for {mod!.Title} again {From}." : $"{mod!.Title}{(feature == null ? "" : " for " + feature)} isn't in IgnorePatchesFrom, so nothing has changed.");
     }
+
+    /// <summary>What a window about other mods says before anything was changed.</summary>
+    public string Hint => Mods().Any(m => m.Found.Any(f => f.Answer != OtherMods.Answer.Checked))
+        ? "These features of MikeFix step aside for a mod." + (Switchable ? $" Switch one on to use it anyway. Changes count {From}." : "")
+        : "MikeFix steps aside for no mod here so far. More can turn up while you play.";
+
+    /// <summary>Stands above the list. Null if nothing in it can be switched.</summary>
+    public string? Notice => Switchable ? "The below mods are untested. By bypassing the safety-off switch you could cause instability. If you're experiencing a crash disable these first." : null;
+
+    static bool Switchable => Mods().Any(m => m.Found.Any(f => f.Answer != OtherMods.Answer.Checked && OtherMods.Ignorable(f.Feature) != null));
+
+    /// <summary>For the window: each feature that makes way for a mod, switched on if that mod is ignored. Goes by the file, as what is in use doesn't change.</summary>
+    /// <param name="say">Is told what came of a change.</param>
+    public List<SwitchWindow.Row> Rows(Action<string> say)
+    {
+        var saved = Entries(ConfigStore.Read(path));
+        var rows = new List<SwitchWindow.Row>();
+        foreach (var mod in Mods())
+        {
+            var features = mod.Found.Where(f => f.Answer != OtherMods.Answer.Checked).Select(f => f.Feature).Distinct().ToList();
+            if (features.Count == 0) continue;
+            rows.Add(new(Safe(mod.Title)));
+            foreach (string feature in features)
+            {
+                if (OtherMods.Ignorable(feature) == null)
+                {
+                    rows.Add(new(Safe($"{feature} (always steps aside)"), Note: true, About: SettingTexts.For(feature)));
+                    continue;
+                }
+                rows.Add(new(feature, Covers(saved, mod.Names, feature), on =>
+                {
+                    say(on ? Use(mod, feature, [feature]) : MakeWay(mod, feature));
+                    try { return Covers(Entries(ConfigStore.Read(path)), mod.Names, feature); }
+                    catch (Exception) { return !on; }
+                }, About: SettingTexts.For(feature)));
+            }
+        }
+        var fine = Mods().Where(m => m.Found.All(f => f.Answer == OtherMods.Answer.Checked)).ToList();
+        if (fine.Count > 0) rows.Add(new("Checked, works together"));
+        rows.AddRange(fine.Select(m => new SwitchWindow.Row(Safe(m.Title), Note: true)));
+        return rows;
+    }
+
+    /// <summary>Also if all of the mod is ignored: then its other features stay so, one by one.</summary>
+    string MakeWay(Mod mod, string feature) => Save(old =>
+    {
+        bool Whole(string e) => IsFor(e, mod.Names, null) && OtherMods.Split(e).Feature == null;
+        string[] left = [.. old.Where(e => !Whole(e) && !IsFor(e, mod.Names, feature))];
+        if (!old.Any(Whole)) return left;
+        return [.. left, .. Mods().Where(m => m.Key == mod.Key).SelectMany(m => m.Found).Where(f => f.Answer != OtherMods.Answer.Checked).Select(f => f.Feature).Distinct().Where(f => f != feature && OtherMods.Ignorable(f) != null && !Covers(left, mod.Names, f)).Select(f => mod.Key + ":" + f)];
+    }) ?? Safe($"Saved. {feature} steps aside for {mod.Title} again {From}.");
 
     static string[] Entries(MikeFixConfig config) => [.. (config.IgnorePatchesFrom ?? []).Where(e => !string.IsNullOrWhiteSpace(e))];
 
@@ -181,10 +239,22 @@ internal static class CompatCommands
         bool dedicated = api is ICoreServerAPI { Server.IsDedicated: true };
         var talk = new CompatTalk(path, api.Side == EnumAppSide.Server ? "/mikefix compat" : ".mikefix compat", dedicated, dedicated || api is ICoreClientAPI { IsSinglePlayer: false });
         var words = api.ChatCommands.Parsers;
-        Root(api).BeginSubCommand("compat").WithDescription("Lists the mods that features of MikeFix make way for").HandleWith(_ => TextCommandResult.Success(talk.Show()))
-            .BeginSubCommand("ignore").WithDescription("Don't make way for a mod").WithArgs(words.OptionalAll("mod")).HandleWith(args => TextCommandResult.Success(talk.Ignore(args[0] as string))).EndSubCommand()
-            .BeginSubCommand("restore").WithDescription("Make way for it again").WithArgs(words.OptionalAll("mod")).HandleWith(args => TextCommandResult.Success(talk.Restore(args[0] as string))).EndSubCommand()
-            .EndSubCommand();
+        var compat = Root(api).BeginSubCommand("compat").WithDescription("Lists the mods that features of MikeFix make way for").HandleWith(_ => TextCommandResult.Success(api is ICoreClientAPI capi ? InWindow(capi, talk) : talk.Show()));
+        if (api.Side == EnumAppSide.Server) // the window has switches for it
+        {
+            compat.BeginSubCommand("ignore").WithDescription("Don't make way for a mod").WithArgs(words.OptionalAll("mod")).HandleWith(args => TextCommandResult.Success(talk.Ignore(args[0] as string))).EndSubCommand()
+                .BeginSubCommand("restore").WithDescription("Make way for it again").WithArgs(words.OptionalAll("mod")).HandleWith(args => TextCommandResult.Success(talk.Restore(args[0] as string))).EndSubCommand();
+        }
+        compat.EndSubCommand();
+    }
+
+    /// <returns>For the chat. Null if the window says it.</returns>
+    static string? InWindow(ICoreClientAPI capi, CompatTalk talk)
+    {
+        var window = new SwitchWindow(capi, "MikeFix and other mods");
+        try { SwitchWindow.Open(capi, window, talk.Rows(window.Say), talk.Hint, talk.Notice); }
+        catch (Exception e) { return CompatTalk.Safe($"mikefix.json can't be read: {e.Message}"); }
+        return null;
     }
 
     /// <summary>What all commands of MikeFix stand under. On a server they are for admins.</summary>

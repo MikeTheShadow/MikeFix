@@ -501,6 +501,10 @@ public class MikeFixConfig
     [Group(Group.Fixes)]
     public bool ConfigCommand = true;
 
+    /// <summary>The command ".mikefix benchmark" on the client: opens a window that times the parts of each frame for 10 minutes of play or longer, then says what made the long ones long and which settings could help, and can change those and put them back.</summary>
+    [Group(Group.Fixes)]
+    public bool BenchmarkCommand = true;
+
     /// <summary>
     /// When the window is closed in a singleplayer world, the game doesn't wait until the world is saved. Keep the
     /// window open until it is. Also when the computer is shut down or the user logs out; that no longer crashes the

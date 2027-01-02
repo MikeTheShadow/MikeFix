@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Xunit;
 
 namespace MikeFix.Tests;
@@ -35,6 +37,61 @@ public class ConfigCommandTests : IDisposable
         Assert.Contains("already off", Talk().Answer("CompactHeapAfterLoad off"));
         Talk().Answer("compactheapafterload DEFAULT");
         Assert.True(ConfigStore.Load(File_).CompactHeapAfterLoad);
+    }
+
+    [Fact]
+    public void The_window_has_a_switch_for_every_setting_under_headings()
+    {
+        var rows = Talk().Rows("", _ => { });
+        Assert.Equal(typeof(MikeFixConfig).GetFields().Count(f => f.FieldType == typeof(bool)), rows.Count(r => r.Set != null));
+        Assert.Equal(typeof(MikeFixConfig).GetFields().Where(f => f.FieldType == typeof(int)).Select(f => f.Name).Order(), rows.Where(r => r.Choices != null).Select(r => r.Text).Order());
+        Assert.All(rows.Where(r => r.Choices != null), r => Assert.Equal(typeof(MikeFixConfig).GetField(r.Text)!.GetValue(new MikeFixConfig())!.ToString(), r.Choice));
+        Assert.All(rows.Where(r => r.Choices != null), r => Assert.Equal(r.Choices!.Order(Comparer<string>.Create((a, b) => int.Parse(a) - int.Parse(b))), r.Choices!)); // the default is one of them, not put in front
+        Assert.Equal(["Saves memory", "Saves CPU", "Uses more cores", "Less work", "Fixes", "Mod fixes", "Graphics"], rows.Where(r => r.Set == null && r.Choices == null).Select(r => r.Text));
+        Assert.Equal("Saves memory", rows[0].Text);
+        Assert.All(Talk().Rows("handbook", _ => { }).Where(r => r.Set != null), r => Assert.Contains("handbook", r.Text, StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(Talk().Rows("nosuchthing", _ => { }));
+    }
+
+    [Fact]
+    public void A_switch_changes_the_file_and_shows_what_it_says()
+    {
+        var said = new List<string>();
+        SwitchWindow.Row Row(string name) => Talk().Rows("", said.Add).Single(r => r.Text == name);
+        Assert.True(Row("CompactHeapAfterLoad").On);
+        Assert.False(Row("CompactHeapAfterLoad").Set!(false));
+        Assert.Contains("Saved. CompactHeapAfterLoad is off from the next time you join", said[^1]);
+        Assert.False(ConfigStore.Load(File_).CompactHeapAfterLoad);
+        Assert.False(Row("CompactHeapAfterLoad").On); // what was saved, not what is in use
+        Assert.True(MF.Config.CompactHeapAfterLoad);
+        Assert.Equal("3", Row("RedrawFarShadowsEvery").Choose!("3"));
+        Assert.Equal("3", Row("RedrawFarShadowsEvery").Choice);
+
+        var row = Row("CompactHeapAfterLoad");
+        var far = Row("RedrawFarShadowsEvery");
+        Assert.Equal("2", far.Choose!("2"));
+        File.WriteAllText(File_, "{ broken");
+        Assert.Equal("2", far.Choose!("4")); // what was saved last, not what it was when the window opened
+        Assert.False(row.Set!(true)); // stays as it was
+        Assert.Contains("Nothing has changed", said[^1]);
+    }
+
+    [Fact]
+    public void Every_setting_has_a_text_and_every_text_a_setting()
+    {
+        string[] all = [.. typeof(MikeFixConfig).GetFields().Where(f => !f.IsStatic).Select(f => f.Name)];
+        Assert.All(all, name => Assert.False(string.IsNullOrWhiteSpace(SettingTexts.For(name)), name));
+        using var file = new StreamReader(typeof(SettingTexts).Assembly.GetManifestResourceStream("setting-texts.md")!);
+        Assert.Equal(all.Order(), SettingTexts.Read(file.ReadToEnd()).Keys.Order());
+        Assert.All(Talk().Rows("", _ => { }).Where(r => r.Set != null || r.Choices != null), r => Assert.NotNull(r.About));
+    }
+
+    [Fact]
+    public void A_text_is_made_fit_for_a_window()
+    {
+        var texts = SettingTexts.Read("# Title\n\nIntro\n\n## One, Two\n\nWent from 5s -> `2s`.\n\n- **Good** {0} <b>\n\n## Three\n\nLast");
+        Assert.Equal(["One", "Three", "Two"], texts.Keys.Order());
+        Assert.Equal("Went from 5s to 2s.<br>\u2022 <strong>Good</strong> (0) (b)", texts["Two"]);
     }
 
     [Fact]

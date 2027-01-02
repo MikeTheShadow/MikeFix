@@ -33,7 +33,7 @@ internal static class BrokenPagePatch
     }
 
     /// <summary>The version stays the same for many builds, so the log says which one it is.</summary>
-    static readonly string Build = Stamp(typeof(BrokenPagePatch).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+    internal static readonly string Build = Stamp(typeof(BrokenPagePatch).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
 
     internal static string Stamp(string? version) => version?.Split('+') is [_, var stamp, ..] && !string.IsNullOrWhiteSpace(stamp) ? stamp[..Math.Min(7, stamp.Length)] : "unknown";
 
