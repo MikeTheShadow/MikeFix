@@ -64,7 +64,6 @@ internal static class TypeLoadingPatch
 
         var source = baseType.jsonObject;
         var types = new RegistryObjectType?[variants.Count];
-        var safe = SafeFor(__instance, ___api);
         void Build(int from, int to)
         {
             var serializer = JsonUtil.CreateSerializerForDomain(baseType.Code.Domain);
@@ -74,7 +73,6 @@ internal static class TypeLoadingPatch
                 var json = (JObject)RegistryObjectType.Resolve(source, variant.Code.Path, variant.CodeParts);
                 if (json.ContainsKey("enabled") && !json["enabled"]!.Value<bool>()) continue;
                 types[i] = createAndPopulate(baseType, ___api, variant.Code, json, serializer, variant.CodeParts);
-                if (safe != null) ObjectCreationPatch.Prepare(types[i], ___api, safe);
             }
         }
 

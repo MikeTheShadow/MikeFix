@@ -184,25 +184,9 @@ internal static class ObjectCreationPatch
     public static SafeToCreate? ForServer(ICoreServerAPI api) =>
         MF.Config.CreateInParallel && Patches.IsOn(Name) && api.World is ServerMain ? new SafeToCreate(ServerMain.ClassRegistry, createBlock, createItem) : null;
 
-    /// <summary>Called on a loading thread as soon as a variant has been read.</summary>
-    public static void Prepare(RegistryObjectType? type, ICoreServerAPI api, SafeToCreate safe)
-    {
-        preparing = true;
-        try
-        {
-            if (type is BlockType block)
-            {
-                if (block.CropProps?.Behaviors is not { Length: > 0 } && safe.Block(block.Class, Names(block))) readyBlocks[block] = block.CreateBlock(api);
-            }
-            else if (type is ItemType item && safe.Item(item.Class, Names(item))) readyItems[item] = item.CreateItem(api);
-        }
-        catch (Exception) { } // the game runs into the same exception when it creates the object, and reports it
-        finally { preparing = false; }
-    }
-
     /// <summary>
-    /// Types without VariantGroups bypass GatherVariantsAndPopulate and were never prepared during gathering
-    /// (notably Attribute Rendering Library blocks). Create all remaining safe ones in parallel before registration.
+    /// Once all types have been read: creates the safe ones in parallel, before the game registers them one by one. Not while the types are still being read:
+    /// .NET makes much used code fast only once no new methods have turned up for a tenth of a second, and each new class brings some. Reading the types then took twice the processor time.
     /// </summary>
     static void LoadBlocksPrefix(ModRegistryObjectTypeLoader __instance, List<RegistryObjectType>[] variantLists, ICoreServerAPI ___api)
     {

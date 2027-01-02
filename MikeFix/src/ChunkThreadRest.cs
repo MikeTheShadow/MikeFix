@@ -19,6 +19,12 @@ internal static class ChunkThreadRestPatch
 {
     const long AwakeMs = 20;
 
+    /// <summary>
+    /// What the thread waits for often comes from the main thread, once per tick. Without players the game lets its threads sleep for a
+    /// whole tick at a time, and resting between two ticks then made new land take twice as long. So stay awake for a few of them.
+    /// </summary>
+    const int AwakeSleeps = 3;
+
     static readonly AccessTools.FieldRef<object, ServerMain> serverOf = AccessTools.FieldRefAccess<ServerMain>(System, "server");
     static readonly AccessTools.FieldRef<ServerMain, UniqueQueue<ClientChunkRequest>> requestsOf = AccessTools.FieldRefAccess<ServerMain, UniqueQueue<ClientChunkRequest>>("requestedChunkColumns");
     static readonly AccessTools.FieldRef<ServerMain, ConcurrentQueue<KeyValuePair<HorRectanglei, ChunkLoadOptions>>> fastRequestsOf =
@@ -43,10 +49,10 @@ internal static class ChunkThreadRestPatch
         if (__result >= 0 || !MF.Config.RestIdleChunkThread) return;
         var server = serverOf(__instance);
         bool waiting = requestsOf(server).Count > 0 || !fastRequestsOf(server).IsEmpty;
-        __result = Interval(__result, waiting, Environment.TickCount64, lastProgress.GetOrCreateValue(__instance).Value);
+        __result = Interval(__result, waiting, Environment.TickCount64, lastProgress.GetOrCreateValue(__instance).Value, ServerThread.SleepMs);
     }
 
     /// <summary>Milliseconds until the next look. The game's -1 means at once, without sleeping.</summary>
-    public static int Interval(int game, bool requestsWaiting, long now, long lastProgress) =>
-        game >= 0 || requestsWaiting || now - lastProgress < AwakeMs ? game : MagicNum.ChunkThreadTickTime;
+    public static int Interval(int game, bool requestsWaiting, long now, long lastProgress, int sleepMs) =>
+        game >= 0 || requestsWaiting || now - lastProgress < Math.Max(AwakeMs, AwakeSleeps * sleepMs) ? game : MagicNum.ChunkThreadTickTime;
 }

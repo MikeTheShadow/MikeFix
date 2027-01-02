@@ -138,7 +138,7 @@ public class MikeFixConfig
 
     /// <summary>
     /// Don't let the server's chunk thread keep a core busy while the chunks it has left can't be worked on. Off, because the
-    /// garbage that thread makes also has .NET clean up more often: without it the game takes about 0.6 GB more on average.
+    /// garbage that thread makes also has .NET clean up more often: without it the game takes 0.6 to 0.9 GB more on average, and its rare clean-ups take longer.
     /// </summary>
     [Group(Group.SavesCpuCostsMemory)]
     public bool RestIdleChunkThread = false;

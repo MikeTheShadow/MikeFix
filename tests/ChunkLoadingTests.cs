@@ -24,15 +24,18 @@ public class ChunkLoadingTests
     // The chunk thread
 
     [Theory]
-    [InlineData(-1, false, 100, 90, -1)] // busy a moment ago
-    [InlineData(-1, true, 1000, 0, -1)]  // something new to do
-    [InlineData(5, false, 1000, 0, 5)]   // the game lets it sleep anyway
-    public void The_chunk_thread_keeps_the_games_pace_while_there_is_work(int game, bool waiting, long now, long progress, int expected) =>
-        Assert.Equal(expected, ChunkThreadRestPatch.Interval(game, waiting, now, progress));
+    [InlineData(-1, false, 100, 90, 2, -1)]  // busy a moment ago
+    [InlineData(-1, true, 1000, 0, 2, -1)]   // something new to do
+    [InlineData(5, false, 1000, 0, 2, 5)]    // the game lets it sleep anyway
+    [InlineData(-1, false, 100, 40, 33, -1)] // without players: the main thread may not have had its turn since
+    public void The_chunk_thread_keeps_the_games_pace_while_there_is_work(int game, bool waiting, long now, long progress, int sleep, int expected) =>
+        Assert.Equal(expected, ChunkThreadRestPatch.Interval(game, waiting, now, progress, sleep));
 
-    [Fact]
-    public void The_chunk_thread_rests_when_nothing_moves() =>
-        Assert.Equal(MagicNum.ChunkThreadTickTime, ChunkThreadRestPatch.Interval(-1, false, 1000, 0));
+    [Theory]
+    [InlineData(25, 2)]
+    [InlineData(1000, 33)]
+    public void The_chunk_thread_rests_when_nothing_moves(long now, int sleep) =>
+        Assert.Equal(MagicNum.ChunkThreadTickTime, ChunkThreadRestPatch.Interval(-1, false, now, 0, sleep));
 
     // Looking ahead
 

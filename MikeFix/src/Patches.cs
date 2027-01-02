@@ -109,7 +109,8 @@ internal static class Patches
     {
         try
         {
-            var platform = AccessTools.TypeByName("MonoMod.Core.Platforms.PlatformTriple");
+            // Harmony loads this with its first patch, and there may not have been one yet.
+            var platform = Assembly.Load(typeof(Harmony).Assembly.GetReferencedAssemblies().First(a => a.Name == "MonoMod.Core")).GetType("MonoMod.Core.Platforms.PlatformTriple");
             var forbid = AccessTools.Method(platform, "TryDisableInlining", [typeof(MethodBase)]);
             object? current = AccessTools.Property(platform, "Current").GetValue(null);
             bool all = true;
@@ -148,7 +149,7 @@ internal static class Patches
 
     internal static List<string> Apply(IEnumerable<(string Name, Action<Harmony, ILogger> Apply)> wanted, Harmony harmony, ILogger log)
     {
-        KeepCalledApart();
+        if (!KeepCalledApart()) log.Warning("Small methods could not be kept apart: some of the speed may be lost");
         List<string> off = [.. wanted.Where(f => !Try(harmony, log, f.Name, f.Apply)).Select(f => f.Name)];
         foreach (var (name, other) in needs)
         {
