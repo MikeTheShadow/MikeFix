@@ -89,6 +89,24 @@ public class MikeFixConfig
     [Group(Group.SavesMemoryCostsCpu)]
     public bool ReturnFreedMemory = true;
 
+    /// <summary>
+    /// Video memory: the land is kept on the graphics card in pools of 10 MB or more, even for kinds of blocks of which there are only a few around. Let them start small, grow when needed,
+    /// and shrink when they have been almost empty for ten seconds.
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool GrowMeshPools = false;
+
+    /// <summary>
+    /// Video memory: unloaded land leaves holes in those pools, which can make up half of them after some walking. Let the graphics card move the meshes in a pool together when that makes it
+    /// half as large. Needs GrowMeshPools, and SSBOs (allowSSBOs in clientsettings.json, on by default).
+    /// </summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool PackMeshPools = false;
+
+    /// <summary>Video memory: don't keep the pictures for bloom and god rays while these effects are off.</summary>
+    [Group(Group.SavesMemoryCostsCpu)]
+    public bool SkipUnusedEffectBuffers = false;
+
     /// <summary>With optimizeRamMode 2, don't freeze for a memory clean-up at the moment the world is entered.</summary>
     [Group(Group.SavesCpuCostsMemory)]
     public bool SkipCompactionOnEntry = true;
@@ -452,6 +470,43 @@ public class MikeFixConfig
     /// </summary>
     [Group(Group.Fixes)]
     public bool DrawChunksAfterPause = true;
+
+    /// <summary>
+    /// The graphics card reads shadows on land with 4 instead of 18 lookups per pixel, and not at all where a slope is darker than any shadow could be. Looks the same.
+    /// Needs OpenGL 4, so it does nothing on a Mac.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool FasterShadowReads = false;
+
+    /// <summary>The graphics card works out the tint of the climate once per face instead of in every pixel. Looks the same.</summary>
+    [Group(Group.LessWork)]
+    public bool LeanerChunkShaders = false;
+
+    /// <summary>The graphics card no longer waits between two creatures because their poses are written to the same place. Looks the same.</summary>
+    [Group(Group.LessWork)]
+    public bool FasterAnimationUploads = false;
+
+    /// <summary>
+    /// Among trees, the game paints each pixel about twelve times. This draws only the depth of the leaves and plants nearby first, so that the graphics card can skip most of what
+    /// ends up behind other leaves. Looks the same. Now and then, a few frames are timed with and without it, and the faster way is kept.
+    /// </summary>
+    [Group(Group.LessWork)]
+    public bool DrawLeafDepthFirst = false;
+
+    /// <summary>Chunks whose shadow can't fall on anything in view, such as most of those behind you, aren't drawn into the shadow pictures. Looks the same.</summary>
+    [Group(Group.LessWork)]
+    public bool SkipUnseenShadows = false;
+
+    /// <summary>The pictures that shadows are read from show the land all around you. Only the part that something in view can be on is drawn. Looks the same.</summary>
+    [Group(Group.LessWork)]
+    public bool CropShadowPictures = false;
+
+    /// <summary>
+    /// Decode the sounds of creeks, waterfalls and beehives on the thread that finds them nearby. With "Optimize RAM" on its strongest level, the game decodes each on the
+    /// main thread when it is first heard, and stands still for 10 to 50 ms.
+    /// </summary>
+    [Group(Group.UsesMoreCores)]
+    public bool DecodeAmbientSoundsEarly = true;
 
     /// <summary>
     /// A recipe that needs a liquid of a mod that isn't there crashed the game as soon as the handbook drew it. Draw the container empty instead.

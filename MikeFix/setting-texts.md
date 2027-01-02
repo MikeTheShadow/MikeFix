@@ -32,6 +32,20 @@ We compress the contents if they haven't been used in ~1m, and only unzip if we 
 Each piece of clutter in ruins, rubble and each bookshelf keeps a 3D model of its own, even though it's only needed while its land is being drawn.
 This drops it afterwards, and makes it again when the land is drawn the next time.
 
+## GrowMeshPools
+
+Saves video memory. The game puts all the land on your graphics card in blocks of 10MB, and water, ice, etc each get their own even if there's only a tiny bit of it.
+Now they start small and only grow when they're needed.
+
+## PackMeshPools
+
+Saves video memory. When you walk away from land it gets unloaded, which leaves holes between the land that's still there. After a while half of it can be holes.
+This moves everything together again. It needs GrowMeshPools to be on.
+
+## SkipUnusedEffectBuffers
+
+Saves video memory if you have bloom or god rays turned off. The game still kept space for them.
+
 ## ReturnFreedMemory
 
 This is a Linux issue that sometimes the game frees memory and yet it will stay assigned to it.
@@ -292,6 +306,35 @@ This keeps the window open until the save is done. It also works when you log ou
 Sometimes a piece of land just never shows up, or it keeps showing old blocks after something there changed. This one is a vanilla bug.
 When a lot of lights change at once, the game pauses drawing for a split second. If it had just grabbed a piece of land to draw, it drops it and never picks it up again. Sigh.
 Now it waits for the pause to end and then draws it.
+
+## FasterAnimationUploads
+
+Every animal and drifter you see writes its pose to the same spot on your graphics card, so the card has to wait for the last one to be drawn.
+It can get a lot worse once you change a graphics option, and then it stays that way until you restart.
+Now each one gets its own spot.
+
+## FasterShadowReads, LeanerChunkShaders
+
+Your graphics card does the same math over and over for every pixel of the land.
+These cut out the parts that always give the same result. It looks exactly the same, just a bit more FPS.
+They start working the next time you join a world.
+
+## DrawLeafDepthFirst
+
+In a forest, the game paints every pixel about 12 times, because leaves are behind leaves that are behind leaves.
+This quickly checks which leaves are in front first, so your graphics card can skip most of the ones you can't see.
+Out in the open that wouldn't help, so it keeps checking which way is faster for you and uses that one.
+It starts working the next time you join a world.
+
+## SkipUnseenShadows, CropShadowPictures
+
+The game also draws shadows of stuff behind you that you can't see anyway.
+These skip them, unless the shadow falls on something you're looking at. Helps the most in forests.
+
+## DecodeAmbientSoundsEarly
+
+The first time you get near a creek, a waterfall or a beehive, the game stops for a moment to get the sound ready. Up to 50ms each.
+Now that happens in the background.
 
 ## FreeMenuMusic, FreeSentChunks
 

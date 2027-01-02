@@ -24,6 +24,9 @@ Uses less memory. In return, things are read or unpacked again when they are nee
 | `PutAwayClutterMeshes` | Each piece of clutter in ruins, rubble and each bookshelf keeps a mesh of its own, though it is only needed while its chunk is being drawn. Drops it afterwards, and makes the same one again when the chunk is drawn the next time. | Client, near ruins |
 | `ReleaseUnusedSounds` | Decodes most sounds when first played instead of all of them after entering a world, and drops those not played for five minutes. | Client |
 | `PackUnusedStructures` | The server keeps every structure it has ever considered for a place unpacked, in each direction. Compresses the contents of those not used for a minute, and brings them back when they are needed. Sizes, entrances and connectors stay, so choosing a place works as before. The structures themselves are the same. Only together with `ScopeGlobalUnpatchAll`. |
+| `GrowMeshPools` | Off by default. Video memory: the game keeps the land on the graphics card in pools of 10 MB or more, one at least for every kind of block, and keeps them when they are empty. Here they start small, grow when needed, and shrink when they have been almost empty for ten seconds. | Client |
+| `PackMeshPools` | Off by default. Video memory: unloaded land leaves holes in those pools, which can make up half of them after some walking. Lets the graphics card move the meshes in a pool together when that makes it half as large. Needs `GrowMeshPools`, and `allowSSBOs` in `clientsettings.json` (on by default). | Client |
+| `SkipUnusedEffectBuffers` | Off by default. Video memory: doesn't keep the pictures for bloom and god rays while these effects are off. | Client |
 | `ReturnFreedMemory` | Linux only: gives memory that libraries outside of .NET have freed back to the system, after a clean-up and every five minutes. Linux otherwise leaves it with the game. |
 
 ### `SavesCpuCostsMemory`
@@ -75,6 +78,7 @@ Finishes sooner because more cores are busy for a moment, mostly while a world l
 | `SmallWorldBackupKeepNewest` | How many of the newest ones stay: 1. Each takes as much room as the small world itself. The newest always stays. | Singleplayer/host/server |
 | `SmallWorldBackupKeepDays` | Besides those, the last one of each day stays, for this many days that have any: 0, so none. | Singleplayer/host/server |
 | `SmallWorldBackupFolder` | Where they go, best on another disk. Empty: `Backups/MikeFix` in the data folder. If the disk isn't connected later, no backup is made and you are told. | Singleplayer/host/server |
+| `DecodeAmbientSoundsEarly` | The sounds of creeks, waterfalls and beehives are decoded on the thread that finds them nearby. With "Optimize RAM" on its strongest level, the game decodes each on the main thread when it is first heard, a stutter of 10 to 50 ms. | Client |
 
 ### `LessWork`
 
@@ -109,6 +113,12 @@ Leaves out work or copies that nobody needs. No real cost while playing.
 | `LazyInventoryMeshes` | Tesselates and uploads block and item inventory meshes on demand instead of building GPU buffers for all ~80,000 blocks and items during loading (matching how the game already handles world block meshes). | Client, loading a world |
 | `SpeedUpAssetLocations` | Eliminates `string.Intern` global lock contention and redundant lowercase/substring allocations in `AssetLocation`, creative tabs, variant parts and `TreeAttribute`. | Both, loading a world |
 | `SpeedUpLaunchTasks` | The client did one loading step per drawn frame, however short. Now several, for up to 40 ms. | Client, loading a world |
+| `FasterShadowReads` | Off by default. The graphics card reads shadows on land with 4 instead of 18 lookups per pixel, and not at all where a slope is darker than any shadow could be. Looks the same. Needs OpenGL 4, so it does nothing on a Mac. Changes count from the next time you join a world. | Client |
+| `LeanerChunkShaders` | Off by default. The graphics card works out the tint of the climate once per face of a block instead of in every pixel. Looks the same. Changes count from the next time you join a world. | Client |
+| `FasterAnimationUploads` | Off by default. The graphics card no longer waits between two creatures because their poses are written to the same place. Helps most at large view distances after changing graphics options, which can make the game itself slower until you restart it. Looks the same. | Client |
+| `DrawLeafDepthFirst` | Off by default. Among trees, the game paints each pixel about twelve times. This draws only the depth of the leaves and plants nearby first, so that the graphics card can skip most of what ends up behind other leaves. Looks the same. It measures now and then whether that is faster for what you see right now, and only does it then. Turning it on counts from the next time you join a world. | Client |
+| `SkipUnseenShadows` | Off by default. Chunks whose shadow can't fall on anything in view, such as most of those behind you, aren't drawn into the shadow pictures. Looks the same. | Client |
+| `CropShadowPictures` | Off by default. The pictures that shadows are read from show the land all around you. Only the part that something in view can be on is drawn, which helps most among trees. Looks the same. | Client |
 
 ### `Fixes`
 
