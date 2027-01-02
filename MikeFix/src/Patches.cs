@@ -80,6 +80,7 @@ internal static class Patches
         ("saving map regions", (harmony, log) => RegionSavingPatch.Apply(harmony)),
         ("pause before saving", (harmony, log) => PauseSoonerPatch.Apply(harmony)),
         ("copies of chunk meshes", (harmony, log) => ChunkMeshCopiesPatch.Apply(harmony)),
+        (StutterPatch.Name, (harmony, log) => StutterPatch.Apply(harmony)),
     ];
 
     /// <summary>Features that are only safe while another one is on, too.</summary>

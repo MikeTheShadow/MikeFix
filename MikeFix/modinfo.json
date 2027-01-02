@@ -7,7 +7,7 @@
     "MikeTheShadow"
   ],
   "description": "A mod that fixes a lot of issues that start to appear in larger modpacks and long playthrus",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "side": "Universal",
   "requiredOnClient": false,
   "requiredOnServer": false,
